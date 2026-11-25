@@ -35,6 +35,7 @@ import {
   MAX_STORAGE_IMAGE_BYTES,
 } from './receiptImageStore';
 import { calculateSessionBill } from './calculationEngine';
+import { DEFAULT_PUBLIC_HUB_ORIGIN, isAiStudioPreviewHost } from '../utils/hubRoute';
 import {
   BillSession,
   PaymentStatus,
@@ -86,9 +87,33 @@ export function generateProofId(): string {
   return `prf_${suffix}`;
 }
 
+export function getConfiguredPublicHubOrigin(
+  hostnameOverride?: string,
+  envOriginOverride?: string
+): string | null {
+  const configured =
+    envOriginOverride ??
+    (typeof import.meta !== 'undefined'
+      ? (import.meta as any).env?.VITE_PUBLIC_HUB_ORIGIN
+      : undefined);
+  const trimmed = configured ? String(configured).trim().replace(/\/+$/, '') : '';
+  if (trimmed && /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const host = (
+    hostnameOverride ?? (typeof window !== 'undefined' ? window.location.hostname : '')
+  ).trim();
+  if (isAiStudioPreviewHost(host)) {
+    return DEFAULT_PUBLIC_HUB_ORIGIN;
+  }
+  return null;
+}
+
 export function buildPublicHubUrl(shareToken: string, originOverride?: string | null): string {
   const cleanOrigin = originOverride ? String(originOverride).replace(/\/+$/, '') : '';
   if (cleanOrigin) return `${cleanOrigin}/?hub=${encodeURIComponent(shareToken)}`;
+  const configuredOrigin = getConfiguredPublicHubOrigin();
+  if (configuredOrigin) return `${configuredOrigin}/?hub=${encodeURIComponent(shareToken)}`;
   if (typeof window === 'undefined') return `/?hub=${encodeURIComponent(shareToken)}`;
   return `${window.location.origin}/?hub=${encodeURIComponent(shareToken)}`;
 }
@@ -993,6 +1018,7 @@ let activeBackgroundHubSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const PaymentHubService = {
   buildPublicHubUrl,
+  getConfiguredPublicHubOrigin,
 
   async checkPublicOriginStatus(): Promise<PublicOriginStatus> {
     if (typeof window === 'undefined') {
@@ -1002,9 +1028,17 @@ export const PaymentHubService = {
         isSuggestedPublicOriginLive: true,
       };
     }
+    const configuredPublicOrigin = getConfiguredPublicHubOrigin();
     const isLocalDevMatch = /^ais-dev-([a-z0-9-]+)\.([a-z0-9-]+)\.run\.app$/i.test(
       window.location.hostname
     );
+    if (configuredPublicOrigin) {
+      return {
+        isDevPreviewHost: isLocalDevMatch || isAiStudioPreviewHost(window.location.hostname),
+        suggestedPublicOrigin: configuredPublicOrigin,
+        isSuggestedPublicOriginLive: true,
+      };
+    }
     try {
       const resp = await fetchWithTimeout('/api/public-origin-status', { method: 'GET' }, 4500, 'cek origin publik');
       if (resp.ok) {

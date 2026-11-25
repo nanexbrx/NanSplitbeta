@@ -4,8 +4,12 @@ import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
 
-import { PaymentHubPage } from './components/PaymentHubPage';
-import { detectPublicHubRoute, PublicHubRouteMatch } from './utils/hubRoute';
+import { PaymentHubPage, PublicHubPortal } from './components/PaymentHubPage';
+import {
+  detectPublicHubRoute,
+  isPublicHubOnlyDeployment,
+  PublicHubRouteMatch,
+} from './utils/hubRoute';
 
 // Lazy load non-home owner views and modals to optimize initial bundle size & load speed
 const SessionSetupStep = lazy(() => import('./components/SessionSetupStep').then((m) => ({ default: m.SessionSetupStep })));
@@ -38,6 +42,7 @@ type ViewMode =
 
 export default function App() {
   const [hubRoute, setHubRoute] = useState<PublicHubRouteMatch>(() => detectPublicHubRoute());
+  const publicHubOnly = isPublicHubOnlyDeployment();
 
   useEffect(() => {
     const handlePopState = () => {
@@ -46,6 +51,30 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  if (publicHubOnly) {
+    if (hubRoute.isPublicHubRoute) {
+      return (
+        <PaymentHubPage
+          shareToken={hubRoute.shareToken}
+          initialMemberId={hubRoute.memberId}
+          onOpenPortal={() => {
+            window.history.pushState({}, '', '/');
+            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+          }}
+        />
+      );
+    }
+
+    return (
+      <PublicHubPortal
+        onOpenToken={(token) => {
+          window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
+          setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+        }}
+      />
+    );
+  }
 
   if (hubRoute.isPublicHubRoute) {
     return (

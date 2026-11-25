@@ -98,9 +98,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   if (!isOpen) return null;
 
   const preferredOrigin =
-    originStatus?.isDevPreviewHost &&
-    originStatus.isSuggestedPublicOriginLive &&
-    originStatus.suggestedPublicOrigin
+    originStatus?.isSuggestedPublicOriginLive && originStatus.suggestedPublicOrigin
       ? originStatus.suggestedPublicOrigin
       : undefined;
   const publicUrl = shareToken ? buildPublicHubUrl(shareToken, preferredOrigin) : '';
@@ -438,9 +436,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </button>
               </div>
 
+              {originStatus?.isDevPreviewHost && originStatus.isSuggestedPublicOriginLive && (
+                <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-[11px] leading-relaxed">
+                  <strong>Tautan Publik Independen:</strong> Link di atas langsung membuka halaman Payment Hub publik (<span className="font-mono">{originStatus.suggestedPublicOrigin}</span>) tanpa login Google bagi teman Anda, sementara Anda tetap mengelola &amp; mengonfirmasi pembayaran dari Google AI Studio.
+                </div>
+              )}
+
               {originStatus?.isDevPreviewHost && !originStatus.isSuggestedPublicOriginLive && (
                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
-                  <strong>Info Preview Privat (`ais-dev`):</strong> URL preview editor AI Studio meminta login AI Studio jika dibuka di jendela Incognito atau perangkat teman. Untuk akses publik tanpa login Google sama sekali, klik <strong>Share / Deploy App</strong> di AI Studio agar domain publik (<span className="font-mono">ais-pre-...</span>) aktif, lalu salin ulang link dari halaman publik tersebut.
+                  <strong>Info Preview Privat (`ais-dev`):</strong> URL preview editor AI Studio meminta login Google jika dibuka teman Anda. Gunakan origin Payment Hub publik di Vercel untuk akses tanpa login.
                 </div>
               )}
 

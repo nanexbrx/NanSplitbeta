@@ -11,7 +11,13 @@ import {
   type ProofReservationRecord,
 } from '../../server/paymentHubHelpers';
 import { verifyFirebaseIdTokenWithCerts } from '../../server/firebaseJwtVerifier';
-import { detectPublicHubRoute } from '../utils/hubRoute';
+import {
+  DEFAULT_PUBLIC_HUB_ORIGIN,
+  detectPublicHubRoute,
+  extractShareTokenFromInput,
+  isAiStudioPreviewHost,
+  isPublicHubOnlyDeployment,
+} from '../utils/hubRoute';
 
 // Helper to craft a minimal valid JPEG buffer (FF D8 FF E0 ... FF D9)
 function makeFakeJpeg(sizeBytes = 256, fillByte = 0x42): Buffer {
@@ -297,6 +303,7 @@ async function runPaymentHubResilienceTests() {
     withTimeout,
     formatPaymentHubError,
     buildPublicHubUrl,
+    getConfiguredPublicHubOrigin,
     getOrCreatePendingShareToken,
     clearPendingShareToken,
     generateProofId,
@@ -634,6 +641,37 @@ async function runPaymentHubResilienceTests() {
     buildPublicHubUrl(validShareToken, 'https://ais-pre-abc.asia-southeast1.run.app/'),
     `https://ais-pre-abc.asia-southeast1.run.app/?hub=${validShareToken}`
   );
+
+  // 13. Dual-role deployment helpers (AI Studio Owner vs Vercel Public Payment Hub)
+  assert.equal(isAiStudioPreviewHost('ais-dev-abc123.asia-southeast1.run.app'), true);
+  assert.equal(isAiStudioPreviewHost('ais-pre-abc123.asia-southeast1.run.app'), true);
+  assert.equal(isAiStudioPreviewHost('nansplitbeta.vercel.app'), false);
+  assert.equal(isAiStudioPreviewHost('localhost'), false);
+
+  assert.equal(isPublicHubOnlyDeployment('nansplitbeta.vercel.app', ''), true);
+  assert.equal(isPublicHubOnlyDeployment('custom-hub.example.com', 'true'), true);
+  assert.equal(isPublicHubOnlyDeployment('ais-dev-abc123.asia-southeast1.run.app', ''), false);
+  assert.equal(isPublicHubOnlyDeployment('localhost', ''), false);
+
+  assert.equal(
+    getConfiguredPublicHubOrigin('ais-dev-abc123.asia-southeast1.run.app', ''),
+    DEFAULT_PUBLIC_HUB_ORIGIN
+  );
+  assert.equal(
+    getConfiguredPublicHubOrigin('ais-pre-abc123.asia-southeast1.run.app', 'https://hub.example.com/'),
+    'https://hub.example.com'
+  );
+  assert.equal(getConfiguredPublicHubOrigin('localhost', ''), null);
+
+  assert.equal(
+    extractShareTokenFromInput(`https://nansplitbeta.vercel.app/?hub=${validShareToken}&member=mem_1`),
+    validShareToken
+  );
+  assert.equal(
+    extractShareTokenFromInput(`https://nansplitbeta.vercel.app/hub/${validShareToken}`),
+    validShareToken
+  );
+  assert.equal(extractShareTokenFromInput(validShareToken), validShareToken);
 
   console.log('ALL PAYMENT HUB RESILIENCE & DEDUP TESTS PASSED.');
 }
