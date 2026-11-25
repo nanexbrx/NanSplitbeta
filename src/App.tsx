@@ -1,0 +1,634 @@
+import React, { useState, useEffect, Suspense, lazy } from 'react';
+import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQrisAccount } from './types';
+import { StorageService } from './services/storage';
+import { Navbar } from './components/Navbar';
+import { HomeScreen } from './components/HomeScreen';
+
+import { PaymentHubPage } from './components/PaymentHubPage';
+import { detectPublicHubRoute, PublicHubRouteMatch } from './utils/hubRoute';
+
+// Lazy load non-home owner views and modals to optimize initial bundle size & load speed
+const SessionSetupStep = lazy(() => import('./components/SessionSetupStep').then((m) => ({ default: m.SessionSetupStep })));
+const MembersStep = lazy(() => import('./components/MembersStep').then((m) => ({ default: m.MembersStep })));
+const ReceiptScannerStep = lazy(() => import('./components/ReceiptScannerStep').then((m) => ({ default: m.ReceiptScannerStep })));
+const ReceiptReviewStep = lazy(() => import('./components/ReceiptReviewStep').then((m) => ({ default: m.ReceiptReviewStep })));
+const ItemAllocationStep = lazy(() => import('./components/ItemAllocationStep').then((m) => ({ default: m.ItemAllocationStep })));
+const MultiReceiptOverview = lazy(() => import('./components/MultiReceiptOverview').then((m) => ({ default: m.MultiReceiptOverview })));
+const ConsolidatedBillingStep = lazy(() => import('./components/ConsolidatedBillingStep').then((m) => ({ default: m.ConsolidatedBillingStep })));
+const QrisSettingsModal = lazy(() => import('./components/QrisSettingsModal').then((m) => ({ default: m.QrisSettingsModal })));
+const HistoryModal = lazy(() => import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal })));
+const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal').then((m) => ({ default: m.GoogleAuthModal })));
+
+const StepLoadingFallback: React.FC = () => (
+  <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
+    <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+    <p className="text-xs font-semibold text-slate-500">Memuat modul...</p>
+  </div>
+);
+
+type ViewMode =
+  | 'home'
+  | 'setup'
+  | 'members'
+  | 'add_receipt'
+  | 'review_receipt'
+  | 'allocate'
+  | 'multi_receipts'
+  | 'consolidated_billing';
+
+export default function App() {
+  const [hubRoute, setHubRoute] = useState<PublicHubRouteMatch>(() => detectPublicHubRoute());
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setHubRoute(detectPublicHubRoute());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  if (hubRoute.isPublicHubRoute) {
+    return (
+      <PaymentHubPage
+        shareToken={hubRoute.shareToken}
+        initialMemberId={hubRoute.memberId}
+        onExitToApp={() => {
+          window.history.pushState({}, '', '/');
+          setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+        }}
+      />
+    );
+  }
+
+  return (
+    <OwnerSplitBillApp
+      onPreviewPublicHub={(token) => {
+        window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
+        setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+      }}
+    />
+  );
+}
+
+function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token: string) => void }) {
+  // Saved sessions and active state
+  const [sessions, setSessions] = useState<BillSession[]>([]);
+  const [activeSession, setActiveSession] = useState<BillSession | null>(null);
+  const [currentView, setCurrentView] = useState<ViewMode>('home');
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('synced');
+
+  // Currently editing receipt inside session
+  const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
+
+  // Host QRIS configuration (empty by default until configured by user)
+  const [hostQrisPayload, setHostQrisPayload] = useState<string>('');
+
+  // Google User & Cloud Sync
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [showGoogleAuth, setShowGoogleAuth] = useState(false);
+
+  // Modals
+  const [showQrisSettings, setShowQrisSettings] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  // Load initial data instantly from local cache, then sync in background
+  useEffect(() => {
+    // 1. Instant local render (0ms block)
+    const cachedProfile = StorageService.getUserProfile();
+    if (cachedProfile) {
+      setCurrentUser(cachedProfile);
+    }
+
+    const loadedSessions = StorageService.getSessions();
+    const storedQris = StorageService.getDefaultQris();
+    if (storedQris) {
+      setHostQrisPayload(storedQris);
+    }
+    setSessions(loadedSessions);
+
+    // 2. Non-blocking background network synchronization (lazy-loads Firebase SDK after initial paint)
+    let cancelled = false;
+    let unsubscribeSessions: (() => void) | undefined;
+    let unsubscribeAuth: (() => void) | undefined;
+
+    const startBackgroundSync = () => {
+      import('./services/firebase')
+        .then(({ FirebaseService }) => {
+          if (cancelled) return;
+
+          // Auth state listener (supports initial hydration, cloud subscription & safe identity switching)
+          unsubscribeAuth = FirebaseService.subscribeAuth((fbUser) => {
+            if (unsubscribeSessions) {
+              unsubscribeSessions();
+              unsubscribeSessions = undefined;
+            }
+
+            if (fbUser && !fbUser.isAnonymous) {
+              const profile = {
+                uid: fbUser.uid,
+                displayName: fbUser.displayName,
+                email: fbUser.email,
+                photoURL: fbUser.photoURL,
+              };
+              setCurrentUser(profile);
+              StorageService.saveUserProfile(profile);
+              StorageService.syncSettingsFromCloud();
+              StorageService.syncFromCloud().then((merged) => {
+                if (!cancelled) setSessions(merged);
+              });
+
+              unsubscribeSessions = FirebaseService.subscribeSessions((cloudSessions) => {
+                const cleaned = cloudSessions.filter(
+                  (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
+                );
+                setSessions(cleaned);
+                StorageService.saveSessions(cleaned);
+                setCloudSyncStatus('synced');
+              }, fbUser.uid);
+            } else {
+              setCurrentUser(null);
+              StorageService.onUserLogout();
+              setSessions(StorageService.getSessions());
+            }
+          });
+        })
+        .catch(() => {});
+    };
+
+    const bgTimer = setTimeout(startBackgroundSync, 150);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(bgTimer);
+      if (unsubscribeSessions) unsubscribeSessions();
+      if (unsubscribeAuth) unsubscribeAuth();
+    };
+  }, []);
+
+  // Update session and persist to storage (+ background Payment Hub sync if active)
+  const handleUpdateActiveSession = (updatedSession: BillSession) => {
+    setActiveSession(updatedSession);
+    StorageService.saveSession(updatedSession);
+    setSessions(StorageService.getSessions());
+    if (updatedSession.paymentHub?.shareToken) {
+      import('./services/paymentHubService')
+        .then(({ PaymentHubService }) => PaymentHubService.scheduleBackgroundSyncIfActive(updatedSession))
+        .catch(() => {});
+    }
+  };
+
+  // Navigation handlers
+  const handleStartNewSplit = () => {
+    const defQris = StorageService.getDefaultQrisAccount();
+    const freshSession: BillSession = {
+      id: `sess_${Date.now()}`,
+      name: '',
+      date: new Date().toISOString().split('T')[0],
+      currency: 'IDR',
+      members: [],
+      receipts: [],
+      merchantQrisPayload: defQris?.payload || hostQrisPayload || StorageService.getDefaultQris(),
+      merchantQrisName: defQris?.name || 'QRIS Utama',
+      selectedQrisId: defQris?.id,
+      bankPaymentInfo: StorageService.getBankPaymentInfo(),
+      paymentStatuses: {},
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    setActiveSession(freshSession);
+    setActiveReceiptId(null);
+    setCurrentView('setup');
+  };
+
+  const handleResumeSession = (session: BillSession) => {
+    setActiveSession(session);
+    if (session.receipts.length > 0) {
+      setCurrentView('consolidated_billing');
+    } else if (session.members.length > 0) {
+      setCurrentView('add_receipt');
+    } else {
+      setCurrentView('members');
+    }
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    StorageService.deleteSession(sessionId);
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (activeSession?.id === sessionId) {
+      setActiveSession(null);
+      setCurrentView('home');
+    }
+  };
+
+  // Step 1: Save Setup
+  const handleSaveSetup = (data: {
+    name: string;
+    location?: string;
+    date: string;
+    currency: CurrencyCode;
+    selectedBankAccountIds?: string[];
+    selectedEWalletIds?: string[];
+    includeQris?: boolean;
+  }) => {
+    if (!activeSession) return;
+
+    const allBanks = StorageService.getBankAccounts();
+    const allWallets = StorageService.getEWallets();
+    const selectedBankIds = data.selectedBankAccountIds ?? activeSession.selectedBankAccountIds;
+    const selectedWalletIds = data.selectedEWalletIds ?? activeSession.selectedEWalletIds;
+
+    const activeBanks = selectedBankIds !== undefined
+      ? allBanks.filter((b) => selectedBankIds.includes(b.id))
+      : activeSession.bankAccounts || allBanks;
+    const activeWallets = selectedWalletIds !== undefined
+      ? allWallets.filter((w) => selectedWalletIds.includes(w.id))
+      : activeSession.eWallets || allWallets;
+
+    const formattedInfo = StorageService.formatPaymentSummary(activeBanks, activeWallets);
+
+    const updated: BillSession = {
+      ...activeSession,
+      name: data.name,
+      location: data.location,
+      date: data.date,
+      currency: data.currency,
+      selectedBankAccountIds: selectedBankIds,
+      selectedEWalletIds: selectedWalletIds,
+      bankAccounts: activeBanks,
+      eWallets: activeWallets,
+      bankPaymentInfo: formattedInfo,
+      merchantQrisPayload: hostQrisPayload,
+      includeQris: data.includeQris ?? activeSession.includeQris,
+      updatedAt: Date.now(),
+    };
+    handleUpdateActiveSession(updated);
+    setCurrentView('members');
+  };
+
+  // Step 2: Save Members
+  const handleUpdateMembers = (members: Member[]) => {
+    if (!activeSession) return;
+    const updated: BillSession = {
+      ...activeSession,
+      members,
+      updatedAt: Date.now(),
+    };
+    handleUpdateActiveSession(updated);
+  };
+
+  const handleUpdatePayer = (payerMemberId: string | undefined) => {
+    if (!activeSession) return;
+    const updated: BillSession = {
+      ...activeSession,
+      payerMemberId,
+      updatedAt: Date.now(),
+    };
+    handleUpdateActiveSession(updated);
+  };
+
+  const handleFinishMembers = () => {
+    if (!activeSession || activeSession.members.length === 0) {
+      return;
+    }
+
+    // Ensure there is a payer assigned if not yet set
+    if (!activeSession.payerMemberId && activeSession.members.length > 0) {
+      handleUpdateActiveSession({
+        ...activeSession,
+        payerMemberId: activeSession.members[0].id,
+        updatedAt: Date.now(),
+      });
+    }
+
+    if (activeSession.receipts.length > 0) {
+      setCurrentView('multi_receipts');
+    } else {
+      setCurrentView('add_receipt');
+    }
+  };
+
+  // Step 3: Receipt Ready from Scanner / Demo / Manual
+  const handleReceiptReady = (receipt: Receipt) => {
+    if (!activeSession) return;
+
+    // Check if receipt already exists or is new
+    const existingIndex = activeSession.receipts.findIndex((r) => r.id === receipt.id);
+    let updatedReceipts: Receipt[];
+
+    if (existingIndex >= 0) {
+      updatedReceipts = activeSession.receipts.map((r) => (r.id === receipt.id ? receipt : r));
+    } else {
+      updatedReceipts = [...activeSession.receipts, receipt];
+    }
+
+    // Automatically fill or update session name from this photographed bill!
+    let updatedSessionName = activeSession.name?.trim() || '';
+    const isAutoOrGeneric =
+      !updatedSessionName ||
+      updatedSessionName === 'Untitled Split Bill' ||
+      updatedSessionName.toLowerCase().startsWith('untitled') ||
+      activeSession.receipts.length === 0;
+
+    const validMerchant =
+      receipt.merchantName &&
+      receipt.merchantName !== 'Resto / Merchant' &&
+      receipt.merchantName !== 'Merchant' &&
+      receipt.merchantName !== 'Resto'
+        ? receipt.merchantName
+        : (!receipt.name.startsWith('Struk #') ? receipt.name : '');
+
+    if (validMerchant && isAutoOrGeneric) {
+      updatedSessionName = validMerchant;
+    } else if (!updatedSessionName) {
+      updatedSessionName = `Split Bill ${receipt.date || new Date().toISOString().split('T')[0]}`;
+    }
+
+    const updatedLocation = activeSession.location?.trim()
+      ? activeSession.location
+      : (validMerchant || activeSession.location);
+
+    const updatedSession: BillSession = {
+      ...activeSession,
+      name: updatedSessionName,
+      location: updatedLocation,
+      receipts: updatedReceipts,
+      updatedAt: Date.now(),
+    };
+
+    setActiveReceiptId(receipt.id);
+    handleUpdateActiveSession(updatedSession);
+    setCurrentView('review_receipt');
+  };
+
+  // Step 4: Receipt Reviewed and Confirmed
+  const handleSaveReviewedReceipt = (reviewedReceipt: Receipt) => {
+    if (!activeSession) return;
+
+    const updatedReceipts = activeSession.receipts.map((r) =>
+      r.id === reviewedReceipt.id ? reviewedReceipt : r
+    );
+
+    // Keep session name in sync if it matched previous receipt or was generic
+    let updatedSessionName = activeSession.name?.trim() || '';
+    const prevReceipt = activeSession.receipts.find((r) => r.id === reviewedReceipt.id);
+    const wasAutoFromPrev = prevReceipt && (updatedSessionName === prevReceipt.merchantName || updatedSessionName === prevReceipt.name);
+    const isGeneric = !updatedSessionName || updatedSessionName === 'Untitled Split Bill' || updatedSessionName.toLowerCase().startsWith('untitled');
+
+    if ((wasAutoFromPrev || isGeneric) && reviewedReceipt.merchantName && reviewedReceipt.merchantName !== 'Resto / Merchant') {
+      updatedSessionName = reviewedReceipt.merchantName;
+    }
+
+    const updatedSession: BillSession = {
+      ...activeSession,
+      name: updatedSessionName,
+      receipts: updatedReceipts,
+      updatedAt: Date.now(),
+    };
+
+    setActiveReceiptId(reviewedReceipt.id);
+    handleUpdateActiveSession(updatedSession);
+    setCurrentView('allocate');
+  };
+
+  // Step 5: Updating Allocations
+  const handleUpdateReceiptInSession = (updatedReceipt: Receipt) => {
+    if (!activeSession) return;
+
+    const updatedReceipts = activeSession.receipts.map((r) =>
+      r.id === updatedReceipt.id ? updatedReceipt : r
+    );
+
+    const updatedSession: BillSession = {
+      ...activeSession,
+      receipts: updatedReceipts,
+      updatedAt: Date.now(),
+    };
+
+    handleUpdateActiveSession(updatedSession);
+  };
+
+  const handleAddAnotherReceipt = () => {
+    setActiveReceiptId(null);
+    setCurrentView('add_receipt');
+  };
+
+  // Manage Host QRIS
+  const handleSaveHostQris = (newPayload: string, info: MerchantQrisInfo, account?: SavedQrisAccount) => {
+    setHostQrisPayload(newPayload);
+    const qrisName = account?.name || info.merchantName || 'QRIS Utama';
+    StorageService.saveDefaultQris(newPayload, qrisName);
+    if (activeSession) {
+      handleUpdateActiveSession({
+        ...activeSession,
+        merchantQrisPayload: newPayload,
+        merchantQrisInfo: info,
+        merchantQrisName: qrisName,
+        selectedQrisId: account?.id || activeSession.selectedQrisId,
+        includeQris: true,
+        updatedAt: Date.now(),
+      });
+    }
+  };
+
+  // Find currently active receipt object
+  const currentReceipt =
+    activeSession?.receipts.find((r) => r.id === activeReceiptId) ||
+    activeSession?.receipts[activeSession.receipts.length - 1];
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col font-sans selection:bg-indigo-600 selection:text-white">
+      {/* Top Navigation */}
+      <Navbar
+        activeSession={activeSession}
+        currentView={currentView}
+        cloudSyncStatus={cloudSyncStatus}
+        currentUser={currentUser}
+        onLoginGoogle={() => setShowGoogleAuth(true)}
+        onLogout={() => {
+          StorageService.onUserLogout();
+          setCurrentUser(null);
+          setActiveSession(null);
+          setSessions(StorageService.getSessions());
+          setCurrentView('home');
+          import('./services/firebase').then(({ FirebaseService }) => FirebaseService.logout()).catch(() => {});
+        }}
+        onNavigateHome={() => setCurrentView('home')}
+        onOpenHistory={() => setShowHistory(true)}
+        onOpenQrisSettings={() => setShowQrisSettings(true)}
+        onNewSplit={handleStartNewSplit}
+      />
+
+      {/* Main View Router */}
+      <main className="flex-1">
+        {currentView === 'home' && (
+          <HomeScreen
+            sessions={sessions}
+            activeSession={activeSession}
+            currentUser={currentUser}
+            onLoginGoogle={() => setShowGoogleAuth(true)}
+            onNewSplit={handleStartNewSplit}
+            onResumeSession={(session) => {
+              setActiveSession(session);
+              setCurrentView('consolidated_billing');
+            }}
+            onDeleteSession={handleDeleteSession}
+            onOpenQrisSettings={() => setShowQrisSettings(true)}
+          />
+        )}
+
+        <Suspense fallback={<StepLoadingFallback />}>
+          {currentView === 'setup' && activeSession && (
+            <SessionSetupStep
+              initialSession={activeSession}
+              onSave={handleSaveSetup}
+              onCancel={() => setCurrentView('home')}
+              onOpenPaymentSettings={() => setShowQrisSettings(true)}
+            />
+          )}
+
+          {currentView === 'members' && activeSession && (
+            <MembersStep
+              session={activeSession}
+              onUpdateMembers={handleUpdateMembers}
+              onUpdatePayer={handleUpdatePayer}
+              onContinue={handleFinishMembers}
+              onBack={() => setCurrentView('setup')}
+            />
+          )}
+
+          {currentView === 'add_receipt' && activeSession && (
+            <ReceiptScannerStep
+              session={activeSession}
+              receiptNumber={activeSession.receipts.length + 1}
+              onReceiptReady={handleReceiptReady}
+              onBack={() => {
+                if (activeSession.receipts.length > 0) {
+                  setCurrentView('multi_receipts');
+                } else {
+                  setCurrentView('members');
+                }
+              }}
+            />
+          )}
+
+          {currentView === 'review_receipt' && currentReceipt && (
+            <ReceiptReviewStep
+              initialReceipt={currentReceipt}
+              members={activeSession?.members || []}
+              onSaveReceipt={handleSaveReviewedReceipt}
+              onBack={() => setCurrentView('add_receipt')}
+            />
+          )}
+
+          {currentView === 'allocate' && activeSession && currentReceipt && (
+            <ItemAllocationStep
+              session={activeSession}
+              receipt={currentReceipt}
+              onUpdateReceipt={handleUpdateReceiptInSession}
+              onAddAnotherReceipt={handleAddAnotherReceipt}
+              onFinishAndReviewBills={() => setCurrentView('consolidated_billing')}
+              onBackToReview={() => setCurrentView('review_receipt')}
+            />
+          )}
+
+          {currentView === 'multi_receipts' && activeSession && (
+            <MultiReceiptOverview
+              session={activeSession}
+              onAddReceipt={handleAddAnotherReceipt}
+              onEditReceipt={(recId) => {
+                setActiveReceiptId(recId);
+                setCurrentView('review_receipt');
+              }}
+              onAllocateReceipt={(recId) => {
+                setActiveReceiptId(recId);
+                setCurrentView('allocate');
+              }}
+              onDeleteReceipt={(recId) => {
+                const updated = activeSession.receipts.filter((r) => r.id !== recId);
+                handleUpdateActiveSession({ ...activeSession, receipts: updated });
+              }}
+              onContinueToBilling={() => setCurrentView('consolidated_billing')}
+              onBack={() => setCurrentView('members')}
+            />
+          )}
+
+          {currentView === 'consolidated_billing' && activeSession && (
+            <ConsolidatedBillingStep
+              session={{
+                ...activeSession,
+                merchantQrisPayload: activeSession.merchantQrisPayload || hostQrisPayload,
+              }}
+              onUpdateSession={handleUpdateActiveSession}
+              onEditMembers={() => setCurrentView('members')}
+              onEditReceipts={() => setCurrentView('multi_receipts')}
+              onNewSplit={handleStartNewSplit}
+              onOpenQrisSettings={() => setShowQrisSettings(true)}
+              onRequestGoogleLogin={() => setShowGoogleAuth(true)}
+              onPreviewPublicHub={onPreviewPublicHub}
+            />
+          )}
+
+          {/* QRIS Host Configuration Modal */}
+          {showQrisSettings && (
+            <QrisSettingsModal
+              currentPayload={hostQrisPayload}
+              onSavePayload={handleSaveHostQris}
+              onClose={() => {
+                setShowQrisSettings(false);
+                const defAcc = StorageService.getDefaultQrisAccount();
+                const defPayload = StorageService.getDefaultQris();
+                if (defPayload) {
+                  setHostQrisPayload(defPayload);
+                }
+                if (activeSession) {
+                  const methods = StorageService.resolveSessionPaymentMethods(activeSession);
+                  handleUpdateActiveSession({
+                    ...activeSession,
+                    merchantQrisPayload: methods.qrisPayload || defPayload || activeSession.merchantQrisPayload,
+                    merchantQrisName: methods.qrisName || defAcc?.name || activeSession.merchantQrisName,
+                    selectedQrisId: methods.qrisAccount?.id || defAcc?.id || activeSession.selectedQrisId,
+                    includeQris: methods.hasQris,
+                    updatedAt: Date.now(),
+                  });
+                }
+              }}
+            />
+          )}
+
+          {/* History Modal */}
+          {showHistory && (
+            <HistoryModal
+              sessions={sessions}
+              onSelectSession={(session) => {
+                setActiveSession(session);
+                setCurrentView('consolidated_billing');
+              }}
+              onDeleteSession={handleDeleteSession}
+              onClose={() => setShowHistory(false)}
+            />
+          )}
+
+          {/* Google Cloud Auth Modal */}
+          {showGoogleAuth && (
+            <GoogleAuthModal
+              currentUser={currentUser}
+              isOpen={showGoogleAuth}
+              onClose={() => setShowGoogleAuth(false)}
+              onLoginSuccess={(user) => {
+                setCurrentUser(user);
+                setSessions(StorageService.getSessions());
+                setHostQrisPayload(StorageService.getDefaultQris());
+              }}
+              onLogoutSuccess={() => {
+                setCurrentUser(null);
+                setActiveSession(null);
+                setSessions(StorageService.getSessions());
+                setCurrentView('home');
+              }}
+            />
+          )}
+        </Suspense>
+      </main>
+    </div>
+  );
+}

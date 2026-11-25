@@ -1,0 +1,573 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  getFirestore,
+  collection,
+  doc,
+  setDoc,
+  getDoc,
+  getDocs,
+  deleteDoc,
+  onSnapshot,
+  query,
+  where,
+  limit,
+  getDocFromServer,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  getAuth,
+  signInWithPopup,
+  signInAnonymously,
+  GoogleAuthProvider,
+  signOut,
+  onAuthStateChanged,
+  User,
+} from 'firebase/auth';
+import { getDatabase } from 'firebase/database';
+import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  getToken as fetchAppCheckToken,
+  type AppCheck,
+} from 'firebase/app-check';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { BillSession, BankAccount, EWalletAccount } from '../types';
+
+// Initialize Firebase App singleton
+export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const firebaseProjectId = firebaseConfig.projectId;
+
+export const auth = getAuth(firebaseApp);
+export const db = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(firebaseApp);
+
+const resolvedDatabaseUrl =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL) ||
+  (firebaseConfig as any).databaseURL ||
+  '';
+export const rtdbDatabaseUrl = resolvedDatabaseUrl
+  ? String(resolvedDatabaseUrl).replace(/\/+$/, '')
+  : `https://${firebaseConfig.projectId}-default-rtdb.asia-southeast1.firebasedatabase.app`;
+
+export const rtdb = rtdbDatabaseUrl
+  ? getDatabase(firebaseApp, rtdbDatabaseUrl)
+  : getDatabase(firebaseApp);
+
+export function isGoogleOwnerUser(user: User | null | undefined): user is User {
+  return Boolean(user && !user.isAnonymous);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err: any = new Error(`Operasi ${label} melewati batas waktu (${Math.round(ms / 1000)} dtk).`);
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+// Optional Firebase App Check (gradual rollout when recaptchaSiteKey is configured)
+let appCheckInstance: AppCheck | null = null;
+try {
+  const siteKey =
+    (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) ||
+    (firebaseConfig as any).recaptchaSiteKey ||
+    '';
+  if (typeof window !== 'undefined' && siteKey && String(siteKey).trim().length > 0) {
+    appCheckInstance = initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaV3Provider(String(siteKey).trim()),
+      isTokenAutoRefreshEnabled: true,
+    });
+  }
+} catch (err) {
+  console.warn('App Check initialization skipped:', err);
+}
+
+export async function getOptionalAppCheckToken(): Promise<string | null> {
+  if (!appCheckInstance) return null;
+  try {
+    const res = await fetchAppCheckToken(appCheckInstance, false);
+    return res?.token || null;
+  } catch {
+    return null;
+  }
+}
+
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.warn('Firestore Error Context:', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+// Stable local client UID for unauthenticated users on this browser/device
+export function getClientUserId(): string {
+  try {
+    const key = 'nansplit_client_uid';
+    let uid = localStorage.getItem(key);
+    if (!uid) {
+      uid = 'user_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+      localStorage.setItem(key, uid);
+    }
+    return uid;
+  } catch {
+    return 'user_device_' + Date.now();
+  }
+}
+
+export function getEffectiveUserId(): string {
+  if (isGoogleOwnerUser(auth.currentUser)) return auth.currentUser.uid;
+  return getClientUserId();
+}
+
+// Deep clean undefined values so Firestore doesn't reject them
+export function sanitizeForFirestore<T>(obj: T): T {
+  if (obj === null || obj === undefined) return null as any;
+  if (Array.isArray(obj)) {
+    return obj.map(sanitizeForFirestore) as any;
+  }
+  if (typeof obj === 'object') {
+    const res: Record<string, any> = {};
+    for (const [key, val] of Object.entries(obj)) {
+      if (val !== undefined) {
+        res[key] = sanitizeForFirestore(val);
+      }
+    }
+    return res as any;
+  }
+  return obj;
+}
+
+// Guarantee no Base64 data URIs or client-only transient fields are ever written into Firestore
+export function sanitizeSessionForFirestore(session: BillSession, ownerUid: string): Record<string, any> {
+  const { syncState: _ignoredSyncState, ...rest } = session;
+  const cleanReceipts = (rest.receipts || []).map((rec) => {
+    const isBase64 = typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:');
+    const { imageUrl, ...recRest } = rec;
+    return {
+      ...recRest,
+      ...(imageUrl && !isBase64 ? { imageUrl } : {}),
+      ...(rec.hasReceiptImage || isBase64 ? { hasReceiptImage: true } : {}),
+    };
+  });
+
+  return sanitizeForFirestore({
+    ...rest,
+    receipts: cleanReceipts,
+    userId: ownerUid,
+    createdAt: rest.createdAt || Date.now(),
+    updatedAt: rest.updatedAt || Date.now(),
+  });
+}
+
+const SESSIONS_COLLECTION = 'sessions';
+const SETTINGS_COLLECTION = 'settings';
+
+// Write queues & debouncers to protect Firestore write stream from exhaustion
+const sessionWriteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightSessionWrites = new Set<string>();
+const pendingSessionUpdates = new Map<string, BillSession>();
+
+let settingsWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let inFlightSettingsWrite = false;
+let pendingSettingsData: any = null;
+
+const inFlightSessionWritePromises = new Map<string, Promise<void>>();
+
+async function executeSessionWrite(sessionId: string, throwOnError = false): Promise<void> {
+  const session = pendingSessionUpdates.get(sessionId);
+  if (!session) return;
+  pendingSessionUpdates.delete(sessionId);
+
+  const authUser = auth.currentUser;
+  if (!isGoogleOwnerUser(authUser)) {
+    // Guests & anonymous visitors persist locally until Google sign-in; never attempt owner Firestore writes
+    return;
+  }
+
+  // Never overwrite a session belonging to another Google account
+  if (session.userId && !session.userId.startsWith('user_') && session.userId !== authUser.uid) {
+    return;
+  }
+
+  inFlightSessionWrites.add(sessionId);
+  const writeTask = (async () => {
+    try {
+      const sessionRef = doc(db, SESSIONS_COLLECTION, sessionId);
+      const cleanSession = sanitizeSessionForFirestore(session, authUser.uid);
+      await withTimeout(
+        setDoc(sessionRef, cleanSession, { merge: true }),
+        12000,
+        `simpan sesi ${sessionId}`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${SESSIONS_COLLECTION}/${sessionId}`);
+      if (throwOnError) {
+        throw error;
+      }
+    } finally {
+      inFlightSessionWrites.delete(sessionId);
+      inFlightSessionWritePromises.delete(sessionId);
+      if (pendingSessionUpdates.has(sessionId)) {
+        setTimeout(() => {
+          executeSessionWrite(sessionId);
+        }, 350);
+      }
+    }
+  })();
+
+  inFlightSessionWritePromises.set(sessionId, writeTask);
+  await writeTask;
+}
+
+async function executeSettingsWrite(): Promise<void> {
+  if (!pendingSettingsData) return;
+  const data = pendingSettingsData;
+  pendingSettingsData = null;
+
+  const authUser = auth.currentUser;
+  if (!isGoogleOwnerUser(authUser)) {
+    return;
+  }
+
+  inFlightSettingsWrite = true;
+  try {
+    const settingsRef = doc(db, SETTINGS_COLLECTION, authUser.uid);
+    await setDoc(
+      settingsRef,
+      sanitizeForFirestore({
+        userId: authUser.uid,
+        userEmail: authUser.email || undefined,
+        userDisplayName: authUser.displayName || undefined,
+        ...data,
+        updatedAt: Date.now(),
+      }),
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${SETTINGS_COLLECTION}/${authUser.uid}`);
+  } finally {
+    inFlightSettingsWrite = false;
+    if (pendingSettingsData) {
+      setTimeout(() => {
+        executeSettingsWrite();
+      }, 400);
+    }
+  }
+}
+
+export const FirebaseService = {
+  // Google Authentication
+  async loginWithGoogle(): Promise<User> {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  },
+
+  async logout(): Promise<void> {
+    // Cancel pending debounced writes before signing out so they don't run for wrong identity
+    for (const timer of sessionWriteTimers.values()) {
+      clearTimeout(timer);
+    }
+    sessionWriteTimers.clear();
+    pendingSessionUpdates.clear();
+    if (settingsWriteTimer) {
+      clearTimeout(settingsWriteTimer);
+      settingsWriteTimer = null;
+    }
+    pendingSettingsData = null;
+    await signOut(auth);
+  },
+
+  getCurrentUser(): User | null {
+    return isGoogleOwnerUser(auth.currentUser) ? auth.currentUser : null;
+  },
+
+  async ensureAnonymousVisitorAuth(): Promise<User> {
+    if (auth.currentUser) {
+      return auth.currentUser;
+    }
+    const result = await withTimeout(
+      signInAnonymously(auth),
+      12000,
+      'membuat sesi pengunjung sementara'
+    );
+    return result.user;
+  },
+
+  async getIdToken(forceRefresh = false): Promise<string | null> {
+    if (!isGoogleOwnerUser(auth.currentUser)) return null;
+    return withTimeout(
+      auth.currentUser.getIdToken(forceRefresh),
+      10000,
+      'verifikasi token sesi Google'
+    );
+  },
+
+  subscribeAuth(callback: (user: User | null) => void): () => void {
+    return onAuthStateChanged(auth, (fbUser) => {
+      callback(isGoogleOwnerUser(fbUser) ? fbUser : null);
+    });
+  },
+
+  // Test Firestore connection
+  async testConnection(): Promise<boolean> {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.warn('Firestore connection: operating in offline mode.');
+      }
+      return false;
+    }
+  },
+
+  // Save session directly to Google Cloud Firestore with coalesced write debouncing
+  async saveSession(
+    session: BillSession,
+    immediate = false,
+    options?: { throwOnError?: boolean }
+  ): Promise<void> {
+    if (!session || !session.id || !isGoogleOwnerUser(auth.currentUser)) return;
+    pendingSessionUpdates.set(session.id, session);
+
+    const existingTimer = sessionWriteTimers.get(session.id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      sessionWriteTimers.delete(session.id);
+    }
+
+    if (immediate) {
+      const existingInFlight = inFlightSessionWritePromises.get(session.id);
+      if (existingInFlight) {
+        await existingInFlight.catch(() => {});
+      }
+      if (pendingSessionUpdates.has(session.id)) {
+        await executeSessionWrite(session.id, Boolean(options?.throwOnError));
+      }
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      sessionWriteTimers.delete(session.id);
+      if (!inFlightSessionWrites.has(session.id)) {
+        executeSessionWrite(session.id);
+      }
+    }, 450);
+
+    sessionWriteTimers.set(session.id, timer);
+  },
+
+  // Batch save multiple sessions using an atomic writeBatch to avoid stream exhaustion
+  async saveSessionsBatch(sessions: BillSession[]): Promise<void> {
+    const authUser = auth.currentUser;
+    if (!sessions || sessions.length === 0 || !isGoogleOwnerUser(authUser)) return;
+    try {
+      const batch = writeBatch(db);
+      const slice = sessions.slice(0, 100);
+      let count = 0;
+      for (const sess of slice) {
+        if (!sess.id) continue;
+        if (sess.userId && !sess.userId.startsWith('user_') && sess.userId !== authUser.uid) {
+          continue;
+        }
+        const sessionRef = doc(db, SESSIONS_COLLECTION, sess.id);
+        const cleanSession = sanitizeSessionForFirestore(sess, authUser.uid);
+        batch.set(sessionRef, cleanSession, { merge: true });
+        count++;
+      }
+      if (count > 0) {
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, SESSIONS_COLLECTION);
+    }
+  },
+
+  // Delete session from Firestore
+  async deleteSession(sessionId: string): Promise<void> {
+    if (!isGoogleOwnerUser(auth.currentUser)) return;
+    try {
+      const timer = sessionWriteTimers.get(sessionId);
+      if (timer) {
+        clearTimeout(timer);
+        sessionWriteTimers.delete(sessionId);
+      }
+      pendingSessionUpdates.delete(sessionId);
+
+      const sessionRef = doc(db, SESSIONS_COLLECTION, sessionId);
+      await deleteDoc(sessionRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${SESSIONS_COLLECTION}/${sessionId}`);
+    }
+  },
+
+  // Fetch recent sessions for the authenticated user from Firestore
+  async getSessions(filterUserId?: string): Promise<BillSession[]> {
+    const activeUserId = filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
+    if (!activeUserId) return [];
+    try {
+      const q = query(
+        collection(db, SESSIONS_COLLECTION),
+        where('userId', '==', activeUserId),
+        limit(50)
+      );
+      const snapshot = await getDocs(q);
+      const sessions: BillSession[] = [];
+      snapshot.forEach((d) => {
+        const data = d.data() as BillSession;
+        sessions.push({ ...data, syncState: 'synced' });
+      });
+      sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      return sessions;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, SESSIONS_COLLECTION);
+      return [];
+    }
+  },
+
+  // Real-time listener for authenticated user's sessions
+  subscribeSessions(callback: (sessions: BillSession[]) => void, filterUserId?: string): () => void {
+    const targetUser = filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
+    if (!targetUser) {
+      return () => {};
+    }
+    try {
+      const q = query(
+        collection(db, SESSIONS_COLLECTION),
+        where('userId', '==', targetUser),
+        limit(50)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const list: BillSession[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as BillSession;
+            list.push({ ...data, syncState: 'synced' });
+          });
+          list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          callback(list);
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+        }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+      return () => {};
+    }
+  },
+
+  // Save host settings to Firestore (debounced)
+  async saveUserSettings(
+    data: {
+      defaultQrisPayload?: string;
+      defaultQrisMerchantName?: string;
+      defaultQrisId?: string;
+      qrisAccounts?: any[];
+      bankAccounts?: BankAccount[];
+      eWallets?: EWalletAccount[];
+      bankPaymentInfo?: string;
+      recentMembers?: string[];
+      savedPersons?: any[];
+      savedCircles?: any[];
+    },
+    immediate = false
+  ): Promise<void> {
+    if (!isGoogleOwnerUser(auth.currentUser)) return;
+    pendingSettingsData = { ...(pendingSettingsData || {}), ...data };
+
+    if (settingsWriteTimer) {
+      clearTimeout(settingsWriteTimer);
+      settingsWriteTimer = null;
+    }
+
+    if (immediate && !inFlightSettingsWrite) {
+      await executeSettingsWrite();
+      return;
+    }
+
+    settingsWriteTimer = setTimeout(() => {
+      settingsWriteTimer = null;
+      if (!inFlightSettingsWrite) {
+        executeSettingsWrite();
+      }
+    }, 600);
+  },
+
+  // Load user settings from Firestore
+  async getUserSettings(targetUserId?: string): Promise<any | null> {
+    const userId = targetUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
+    if (!userId) return null;
+    try {
+      const settingsRef = doc(db, SETTINGS_COLLECTION, userId);
+      const snapshot = await getDoc(settingsRef);
+      if (snapshot.exists()) {
+        return snapshot.data();
+      }
+      return null;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `${SETTINGS_COLLECTION}/${userId}`);
+      return null;
+    }
+  },
+};

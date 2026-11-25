@@ -1,0 +1,367 @@
+export type CurrencyCode = 'IDR' | 'USD' | 'SGD' | 'MYR' | 'EUR' | 'GBP' | 'JPY';
+
+export interface Member {
+  id: string;
+  name: string;
+  avatar?: string;
+  color: string;
+}
+
+export interface ItemAllocation {
+  memberId: string;
+  portions: number; // For equal split, portions = 1; for custom split, e.g. 2, 3, etc.
+}
+
+export interface ReceiptItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  allocations: ItemAllocation[];
+  confidence?: 'high' | 'medium' | 'low';
+}
+
+export type FeeDistributionMethod = 'proportional' | 'equal';
+
+export type ChargeCategory =
+  | 'tax'
+  | 'service_charge'
+  | 'discount'
+  | 'additional_fee'
+  | 'rounding'
+  | 'other_charge';
+
+export type ChargeType = 'charge' | 'discount';
+
+export interface ReceiptCharge {
+  id: string;
+  name: string; // Original name as printed on receipt (e.g. "PB1 10%", "Takeaway Box", "Promo Bank BCA")
+  category: ChargeCategory;
+  type: ChargeType; // 'charge' (+) or 'discount' (-)
+  amount: number;
+  confidence?: 'high' | 'medium' | 'low';
+  distributionMethod: FeeDistributionMethod;
+  notes?: string;
+  isInclusive?: boolean; // True if price was tax-inclusive (informational / no double count)
+}
+
+export interface ReceiptAiInterpretations {
+  appliedInterpretations?: string[];
+  unresolvedAmbiguities?: string[];
+  validationWarnings?: string[];
+}
+
+export interface Receipt {
+  id: string;
+  name: string;
+  merchantName: string;
+  date: string;
+  currency: string;
+  imageUrl?: string;
+  items: ReceiptItem[];
+  subtotal: number;
+  // Legacy fields (kept synchronized for backwards compatibility)
+  tax: number;
+  serviceCharge: number;
+  discount: number;
+  memberDiscounts?: Record<string, number>; // Per-person discount on this receipt (memberId -> discount amount)
+  additionalFees: number;
+  // New dynamic charges collection
+  charges?: ReceiptCharge[];
+  // Contextual OCR processing info
+  userContext?: string;
+  aiInterpretations?: ReceiptAiInterpretations;
+  grandTotal: number;
+  feeDistribution: FeeDistributionMethod;
+  discountDistribution: FeeDistributionMethod;
+  hasReceiptImage?: boolean;
+  notes?: string;
+}
+
+export interface MerchantQrisInfo {
+  merchantName: string;
+  merchantCity: string;
+  postalCode?: string;
+  currencyCode?: string;
+  pointOfInitiation: '11' | '12' | 'unknown'; // 11 = static, 12 = dynamic
+  isValid: boolean;
+  rawPayload: string;
+  crc: string;
+  crcValid: boolean;
+  validationError?: string;
+}
+
+export type PaymentStatus = 'unpaid' | 'qr_generated' | 'manually_paid';
+
+export type SyncState = 'local_only' | 'pending_sync' | 'synced';
+
+export interface PaymentHubConfig {
+  shareToken: string;
+  isActive: boolean;
+  publishedAt: number;
+  updatedAt: number;
+  lastSyncedAt?: number;
+}
+
+export interface PublicHubMemberSummary {
+  memberId: string;
+  name: string;
+  color: string;
+  finalTotal: number;
+  paymentStatus: PaymentStatus;
+  isPayer: boolean;
+}
+
+export interface PublicHubReceiptMeta {
+  receiptId: string;
+  name: string;
+  merchantName: string;
+  date: string;
+  grandTotal: number;
+  hasImage: boolean;
+}
+
+export interface PublicPaymentHubSummary {
+  shareToken: string;
+  sessionId: string;
+  ownerUid: string;
+  sessionName: string;
+  location?: string | null;
+  date: string;
+  currency: string;
+  grandTotal: number;
+  isActive: boolean;
+  payerMemberId?: string | null;
+  payerName?: string | null;
+  membersSummary: PublicHubMemberSummary[];
+  receiptsMeta: PublicHubReceiptMeta[];
+  bankAccounts: BankAccount[];
+  eWallets: EWalletAccount[];
+  hasQris: boolean;
+  qrisMerchantName?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PublicMemberPaymentDetail {
+  shareToken: string;
+  sessionId: string;
+  ownerUid: string;
+  memberId: string;
+  memberName: string;
+  color: string;
+  isPayer: boolean;
+  finalTotal: number;
+  paymentStatus: PaymentStatus;
+  qrisPayload?: string | null;
+  receiptBreakdowns: MemberReceiptBreakdown[];
+  totalItemSubtotal: number;
+  totalTax: number;
+  totalService: number;
+  totalDiscount: number;
+  totalFees: number;
+  updatedAt: number;
+}
+
+export interface TransferProofAiHint {
+  detectedAmount?: number | null;
+  detectedSender?: string | null;
+  detectedBankOrWallet?: string | null;
+  detectedTimestamp?: string | null;
+  confidence?: 'high' | 'medium' | 'low';
+  notes?: string | null;
+}
+
+export type ProofReviewStatus = 'pending_review' | 'approved' | 'rejected';
+
+export interface TransferProofSubmission {
+  proofId: string;
+  reservationId?: string;
+  shareToken: string;
+  sessionId: string;
+  ownerUid: string;
+  memberId: string;
+  memberName: string;
+  visitorUid: string;
+  slotId: string;
+  imageDataUrl?: string;
+  storagePath?: string;
+  mimeType: 'image/jpeg';
+  sizeBytes: number;
+  payloadSha256: string;
+  status: ProofReviewStatus;
+  senderNote?: string | null;
+  aiHint?: TransferProofAiHint | null;
+  aiHintStatus: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
+  submittedAt: number;
+  reviewedByUid?: string | null;
+  reviewedAt?: number | null;
+  reviewNote?: string | null;
+}
+
+export interface BankAccount {
+  id: string;
+  bankName: string; // e.g. BCA, Mandiri, BRI, BNI, Jago, SeaBank, dll
+  accountNumber: string;
+  accountHolder: string;
+  isDefault?: boolean;
+}
+
+export interface EWalletAccount {
+  id: string;
+  walletType: string; // e.g. GoPay, OVO, DANA, ShopeePay, LinkAja
+  accountNumber: string; // phone number / user ID
+  accountHolder: string;
+  isDefault?: boolean;
+}
+
+export interface SavedQrisAccount {
+  id: string;
+  name: string; // User-assigned custom name / label (e.g. "QRIS GoPay Pribadi", "QRIS Toko BCA")
+  payload: string; // Raw EMVCo payload string
+  merchantName: string; // Decoded merchant name from tag 59
+  merchantCity?: string; // Decoded merchant city from tag 60
+  isDefault?: boolean;
+  createdAt: number;
+}
+
+export interface UserPaymentSettings {
+  bankAccounts: BankAccount[];
+  eWallets: EWalletAccount[];
+  qrisAccounts?: SavedQrisAccount[]; // Multiple saved QRIS accounts with user-assigned names
+  bankPaymentInfo?: string;
+  defaultQrisPayload?: string;
+  defaultQrisMerchantName?: string;
+  defaultQrisId?: string;
+  updatedAt?: number;
+}
+
+export interface BillSession {
+  id: string;
+  name: string;
+  location?: string;
+  date: string;
+  currency: string;
+  members: Member[];
+  receipts: Receipt[];
+  payerMemberId?: string; // Member who fronted/paid the bill (auto lunas)
+  merchantQrisPayload?: string;
+  merchantQrisInfo?: MerchantQrisInfo;
+  merchantQrisName?: string; // Custom label / name of the chosen QRIS for this session
+  selectedQrisId?: string; // ID of the saved QRIS selected for this session
+  includeQris?: boolean; // Option to include or exclude QRIS in this bill session
+  paymentStatuses: Record<string, PaymentStatus>; // memberId -> status
+  bankPaymentInfo?: string; // e.g. BCA 123456789 a.n. Nama
+  bankAccounts?: BankAccount[];
+  eWallets?: EWalletAccount[];
+  selectedBankAccountIds?: string[]; // Custom selected bank accounts for this session
+  selectedEWalletIds?: string[]; // Custom selected e-wallets for this session
+  paymentHub?: PaymentHubConfig;
+  syncState?: SyncState;
+  userId?: string;
+  userEmail?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SavedPerson {
+  id: string;
+  name: string;
+  color: string;
+  phoneNumber?: string;
+  bankAccount?: string;
+  bankInfo?: string; // e.g. "BCA 827192831 a/n Budi"
+  createdAt: number;
+}
+
+export interface SavedCircle {
+  id: string;
+  name: string;
+  emoji?: string;
+  color?: string;
+  members: Member[];
+  createdAt: number;
+}
+
+export interface MemberChargeShare {
+  chargeId: string;
+  name: string;
+  category: ChargeCategory;
+  type: ChargeType;
+  amount: number;
+  isInclusive?: boolean;
+}
+
+export interface MemberReceiptBreakdown {
+  receiptId: string;
+  receiptName: string;
+  merchantName: string;
+  items: {
+    itemId: string;
+    itemName: string;
+    quantity: number;
+    unitPrice: number;
+    portions: number;
+    totalPortions: number;
+    amount: number;
+    isShared: boolean;
+    memberQuantity?: number;
+  }[];
+  itemSubtotal: number;
+  taxShare: number;
+  serviceShare: number;
+  discountShare: number;
+  personalDiscount?: number;
+  totalDiscount: number;
+  feeShare: number;
+  chargeShares?: MemberChargeShare[];
+  netTotal: number;
+}
+
+export interface MemberConsolidatedBill {
+  memberId: string;
+  memberName: string;
+  avatar?: string;
+  color: string;
+  isPayer?: boolean;
+  receiptBreakdowns: MemberReceiptBreakdown[];
+  totalItemSubtotal: number;
+  totalTax: number;
+  totalService: number;
+  totalDiscount: number;
+  totalPersonalDiscount?: number;
+  totalFees: number;
+  finalTotal: number;
+  paymentStatus: PaymentStatus;
+  qrisPayload?: string;
+  qrisError?: string;
+}
+
+export interface ReceiptCalculationResult {
+  receiptId: string;
+  merchantName: string;
+  receiptGrandTotal: number;
+  membersAllocatedSum: number;
+  unallocatedItemsCount: number;
+  isReceiptReconciled: boolean;
+  discrepancy: number;
+}
+
+export interface SessionCalculationResult {
+  totalReceipts: number;
+  grandTotal: number;
+  allocatedGrandTotal: number;
+  isReconciled: boolean;
+  discrepancy: number;
+  members: MemberConsolidatedBill[];
+  receiptCalculations: ReceiptCalculationResult[];
+  unallocatedItemsTotal: number;
+}
+
+// TLV types for EMVCo / QRIS
+export interface TLVNode {
+  tag: string;
+  length: number;
+  value: string;
+}

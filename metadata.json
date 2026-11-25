@@ -1,0 +1,10 @@
+{
+  "name": "NanSplit",
+  "description": "Smart AI-powered bill splitting application with multi-receipt consolidation, proportional tax & service calculations, and dynamic QRIS payment generation.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

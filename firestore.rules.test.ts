@@ -1,0 +1,880 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+// Standalone parser, structural invariant spec, and deterministic rule-logic regression suite
+// for firestore.rules & database.rules.json (Spark Architecture: Named Firestore + RTDB).
+// Full Firebase Emulator runtime execution requires Java (JDK 17+); when Java is installed,
+// run @firebase/rules-unit-testing against emulators as well.
+
+function runStaticRulesAudit(
+  firestoreRules: string,
+  databaseRulesRaw: string,
+  serverTs: string
+) {
+  const appletConfig = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+  );
+  const databaseRules = JSON.parse(databaseRulesRaw);
+
+  const receiptMetaFn = firestoreRules.match(/function isValidReceiptMeta[\s\S]*?\n    \}/)?.[0] || '';
+  const memberSummaryFn = firestoreRules.match(/function isValidMemberSummary[\s\S]*?\n    \}/)?.[0] || '';
+  const isHubOwnerAfterFn = firestoreRules.match(/function isHubOwnerAfter[\s\S]*?\n    \}/)?.[0] || '';
+  const isOwnerFn = firestoreRules.match(/function isOwner[\s\S]*?\n    \}/)?.[0] || '';
+  const memberDetailsBlock =
+    firestoreRules.match(/match \/member_details\/\{memberId\}[\s\S]*?\n      \}/)?.[0] || '';
+  const sessionsBlock =
+    firestoreRules.match(/match \/sessions\/\{sessionId\}[\s\S]*?\n    \}/)?.[0] || '';
+
+  const proofSlotRule = databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.$slotId;
+  const receiptRule = databaseRules.rules?.hub_receipts?.$ownerUid?.$shareToken?.$receiptId;
+
+  const assertions: Array<[string, boolean]> = [
+    ['firestore.rules exists and under 256KB', firestoreRules.length > 0 && firestoreRules.length < 256 * 1024],
+    ['database.rules.json is valid JSON', Boolean(databaseRules && databaseRules.rules)],
+    ['storage.rules is removed in Spark migration', !fs.existsSync(path.join(process.cwd(), 'storage.rules'))],
+    [
+      'firebase-applet-config preserves named Firestore DB, removes storageBucket, and sets databaseURL',
+      appletConfig.projectId === 'gen-lang-client-0572992469' &&
+        appletConfig.firestoreDatabaseId === 'ai-studio-nansplit-13c23953-f165-4c2f-a37b-b046b22cb190' &&
+        !('storageBucket' in appletConfig) &&
+        typeof appletConfig.databaseURL === 'string' &&
+        appletConfig.databaseURL.startsWith('https://'),
+    ],
+    ['server.ts removes all firebase-admin dependencies', !/firebase-admin/.test(serverTs)],
+    ['no permissive allow read, write: if true', !/allow\s+read\s*,\s*write\s*:\s*if\s+true/.test(firestoreRules)],
+    [
+      'firestore.rules rejects anonymous auth on owner helpers & sessions create',
+      firestoreRules.includes("request.auth.token.firebase.sign_in_provider != 'anonymous'") &&
+        isOwnerFn.includes('isNonAnonymousUser()') &&
+        sessionsBlock.includes('allow create: if isNonAnonymousUser()'),
+    ],
+    [
+      'sessions enforces immutable id/userId/createdAt on update',
+      firestoreRules.includes('request.resource.data.id == resource.data.id') &&
+        firestoreRules.includes('request.resource.data.createdAt == resource.data.createdAt'),
+    ],
+    ['payment_hubs restricts list to ownerUid', firestoreRules.includes('allow list: if isOwner(resource.data.ownerUid);')],
+    ['member_details restricts list to hub owner', firestoreRules.includes('allow list: if isHubOwner(shareToken);')],
+    [
+      'isHubOwnerAfter uses existsAfter and getAfter on named database path',
+      isHubOwnerAfterFn.includes('existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
+        isHubOwnerAfterFn.includes('getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid == request.auth.uid'),
+    ],
+    [
+      'member_details splits create (isHubOwnerAfter) and update (isHubOwner + immutable keys)',
+      memberDetailsBlock.includes('allow create:') &&
+        memberDetailsBlock.includes('isHubOwnerAfter(shareToken)') &&
+        memberDetailsBlock.includes('allow update:') &&
+        memberDetailsBlock.includes('isHubOwner(shareToken)') &&
+        memberDetailsBlock.includes('request.resource.data.ownerUid == request.auth.uid') &&
+        memberDetailsBlock.includes('resource.data.ownerUid == request.auth.uid'),
+    ],
+    [
+      'proofs Firestore subcollection denies client writes',
+      firestoreRules.includes('allow get, list: if isOwner(resource.data.ownerUid);') &&
+        firestoreRules.includes('allow create, update, delete: if false;'),
+    ],
+    ['receiptsMeta allowlist excludes storagePath and imageUrl', receiptMetaFn.length > 0 && !/(storagePath|imageUrl)/.test(receiptMetaFn)],
+    ['membersSummary allowlist excludes email and qrisPayload', memberSummaryFn.length > 0 && !/(email|qrisPayload)/.test(memberSummaryFn)],
+    [
+      'list validators avoid unrolled 15x20 loops that exceed Firestore 1000-expression cap',
+      !firestoreRules.includes('isValidBreakdownItem(arr[19])') &&
+        !firestoreRules.includes('isValidReceiptMeta(arr[14])') &&
+        !firestoreRules.includes('isValidMemberSummary(arr[19])'),
+    ],
+    [
+      'database.rules.json locks root and gates hub_receipts reads on isActive === true with 200KB limit',
+      databaseRules.rules['.read'] === false &&
+        databaseRules.rules['.write'] === false &&
+        String(receiptRule?.['.read'] || '').includes("isActive').val() === true") &&
+        String(receiptRule?.['.validate'] || '').includes('204800') &&
+        String(receiptRule?.['.validate'] || '').includes('data:image/jpeg;base64,'),
+    ],
+    [
+      'database.rules.json isolates hub_proofs reads to owner or uploading visitor and enforces create-only 3-slot schema',
+      String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes("sign_in_provider != 'anonymous'") &&
+        String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.['.read'] || '').includes('auth.uid === $visitorUid') &&
+        String(proofSlotRule?.['.write'] || '').includes('!data.exists() && newData.exists()') &&
+        String(proofSlotRule?.['.write'] || '').includes("slot_3'") &&
+        String(proofSlotRule?.['.validate'] || '').includes("val() === 'pending_review'") &&
+        String(proofSlotRule?.['.validate'] || '').includes("val() === 'not_requested'") &&
+        String(proofSlotRule?.['.validate'] || '').includes("!newData.child('aiHint').exists()"),
+    ],
+  ];
+
+  let failed = 0;
+  for (const [label, ok] of assertions) {
+    if (!ok) {
+      console.error(`FAIL: ${label}`);
+      failed++;
+    } else {
+      console.log(`PASS: ${label}`);
+    }
+  }
+  if (failed > 0) {
+    process.exit(1);
+  }
+  console.log(`All ${assertions.length} firestore.rules / database.rules.json static security invariants passed.`);
+}
+
+// =============================================================================
+// Deterministic Batch & Ownership Regression Model Matching firestore.rules & database.rules.json
+// =============================================================================
+interface BatchOp {
+  type: 'create' | 'update';
+  path: string;
+  data: Record<string, any>;
+}
+
+interface AuthContext {
+  uid: string;
+  provider: 'google.com' | 'anonymous';
+}
+
+const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
+
+function hasExactKeys(obj: Record<string, any>, required: string[], allowed: string[]): boolean {
+  const keys = Object.keys(obj);
+  return required.every((k) => keys.includes(k)) && keys.every((k) => allowed.includes(k));
+}
+
+function isOptStr(data: Record<string, any>, key: string, maxLen: number): boolean {
+  return !(key in data) || data[key] == null || (typeof data[key] === 'string' && data[key].length <= maxLen);
+}
+
+function isOptNum(data: Record<string, any>, key: string): boolean {
+  return !(key in data) || data[key] == null || typeof data[key] === 'number';
+}
+
+function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string): boolean {
+  const required = [
+    'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'date', 'currency',
+    'grandTotal', 'isActive', 'membersSummary', 'receiptsMeta',
+    'bankAccounts', 'eWallets', 'hasQris', 'createdAt', 'updatedAt',
+  ];
+  const allowed = [
+    ...required,
+    'location', 'payerMemberId', 'payerName', 'qrisMerchantName',
+  ];
+  if (
+    !hasExactKeys(data, required, allowed) ||
+    data.shareToken !== shareToken ||
+    !SHARE_TOKEN_RE.test(shareToken) ||
+    typeof data.sessionId !== 'string' || data.sessionId.length < 1 || data.sessionId.length > 100 ||
+    typeof data.ownerUid !== 'string' || data.ownerUid.length < 1 || data.ownerUid.length > 128 ||
+    typeof data.sessionName !== 'string' || data.sessionName.length > 200 ||
+    !isOptStr(data, 'location', 200) ||
+    typeof data.date !== 'string' || data.date.length > 40 ||
+    typeof data.currency !== 'string' || data.currency.length < 1 || data.currency.length > 12 ||
+    typeof data.grandTotal !== 'number' || data.grandTotal < 0 ||
+    typeof data.isActive !== 'boolean' ||
+    !isOptStr(data, 'payerMemberId', 80) ||
+    !isOptStr(data, 'payerName', 100) ||
+    typeof data.hasQris !== 'boolean' ||
+    !isOptStr(data, 'qrisMerchantName', 120) ||
+    typeof data.createdAt !== 'number' ||
+    typeof data.updatedAt !== 'number'
+  ) {
+    return false;
+  }
+  if (!Array.isArray(data.membersSummary) || data.membersSummary.length > 20) return false;
+  for (const m of data.membersSummary) {
+    if (
+      !m || typeof m !== 'object' ||
+      !hasExactKeys(m, ['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer'], ['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer']) ||
+      typeof m.memberId !== 'string' || m.memberId.length < 1 || m.memberId.length > 80 ||
+      typeof m.name !== 'string' || m.name.length < 1 || m.name.length > 100 ||
+      typeof m.color !== 'string' || m.color.length < 1 || m.color.length > 32 ||
+      typeof m.finalTotal !== 'number' || m.finalTotal < 0 ||
+      !['unpaid', 'qr_generated', 'manually_paid'].includes(m.paymentStatus) ||
+      typeof m.isPayer !== 'boolean'
+    ) {
+      return false;
+    }
+  }
+  if (!Array.isArray(data.receiptsMeta) || data.receiptsMeta.length > 15) return false;
+  for (const r of data.receiptsMeta) {
+    if (
+      !r || typeof r !== 'object' ||
+      !hasExactKeys(r, ['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage'], ['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage']) ||
+      typeof r.receiptId !== 'string' || r.receiptId.length < 1 || r.receiptId.length > 80 ||
+      typeof r.name !== 'string' || r.name.length > 160 ||
+      typeof r.merchantName !== 'string' || r.merchantName.length > 160 ||
+      typeof r.date !== 'string' || r.date.length > 40 ||
+      typeof r.grandTotal !== 'number' || r.grandTotal < 0 ||
+      typeof r.hasImage !== 'boolean'
+    ) {
+      return false;
+    }
+  }
+  if (!Array.isArray(data.bankAccounts) || data.bankAccounts.length > 10) return false;
+  if (!Array.isArray(data.eWallets) || data.eWallets.length > 10) return false;
+  return true;
+}
+
+function isValidMemberDetailPayload(data: Record<string, any>, shareToken: string, memberId: string): boolean {
+  const required = [
+    'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
+    'color', 'isPayer', 'finalTotal', 'paymentStatus', 'receiptBreakdowns', 'updatedAt',
+  ];
+  const allowed = [
+    ...required,
+    'qrisPayload', 'totalItemSubtotal', 'totalTax', 'totalService', 'totalDiscount', 'totalFees',
+  ];
+  if (
+    !hasExactKeys(data, required, allowed) ||
+    data.shareToken !== shareToken ||
+    !SHARE_TOKEN_RE.test(shareToken) ||
+    data.memberId !== memberId ||
+    typeof data.memberId !== 'string' || data.memberId.length < 1 || data.memberId.length > 80 ||
+    typeof data.sessionId !== 'string' || data.sessionId.length < 1 || data.sessionId.length > 100 ||
+    typeof data.ownerUid !== 'string' || data.ownerUid.length < 1 || data.ownerUid.length > 128 ||
+    typeof data.memberName !== 'string' || data.memberName.length < 1 || data.memberName.length > 100 ||
+    typeof data.color !== 'string' || data.color.length < 1 || data.color.length > 32 ||
+    typeof data.isPayer !== 'boolean' ||
+    typeof data.finalTotal !== 'number' || data.finalTotal < 0 ||
+    !['unpaid', 'qr_generated', 'manually_paid'].includes(data.paymentStatus) ||
+    !isOptStr(data, 'qrisPayload', 1024) ||
+    !isOptNum(data, 'totalItemSubtotal') ||
+    !isOptNum(data, 'totalTax') ||
+    !isOptNum(data, 'totalService') ||
+    !isOptNum(data, 'totalDiscount') ||
+    !isOptNum(data, 'totalFees') ||
+    typeof data.updatedAt !== 'number' ||
+    !Array.isArray(data.receiptBreakdowns) || data.receiptBreakdowns.length > 15
+  ) {
+    return false;
+  }
+  for (const rb of data.receiptBreakdowns) {
+    const rbReq = [
+      'receiptId', 'receiptName', 'merchantName', 'items',
+      'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
+      'totalDiscount', 'feeShare', 'netTotal',
+    ];
+    const rbAllowed = [...rbReq, 'personalDiscount', 'chargeShares'];
+    if (
+      !rb || typeof rb !== 'object' ||
+      !hasExactKeys(rb, rbReq, rbAllowed) ||
+      typeof rb.receiptId !== 'string' || rb.receiptId.length < 1 || rb.receiptId.length > 80 ||
+      typeof rb.receiptName !== 'string' || rb.receiptName.length > 160 ||
+      typeof rb.merchantName !== 'string' || rb.merchantName.length > 160 ||
+      typeof rb.itemSubtotal !== 'number' || rb.itemSubtotal < 0 ||
+      typeof rb.taxShare !== 'number' || rb.taxShare < 0 ||
+      typeof rb.serviceShare !== 'number' || rb.serviceShare < 0 ||
+      typeof rb.discountShare !== 'number' || rb.discountShare < 0 ||
+      !isOptNum(rb, 'personalDiscount') ||
+      typeof rb.totalDiscount !== 'number' || rb.totalDiscount < 0 ||
+      typeof rb.feeShare !== 'number' ||
+      !Array.isArray(rb.items) || rb.items.length > 20 ||
+      typeof rb.netTotal !== 'number' || rb.netTotal < 0
+    ) {
+      return false;
+    }
+    if ('chargeShares' in rb && rb.chargeShares != null && (!Array.isArray(rb.chargeShares) || rb.chargeShares.length > 20)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function evaluateBatchCommit(
+  preDb: Map<string, Record<string, any>>,
+  auth: AuthContext | null,
+  ops: BatchOp[]
+): { allowed: boolean; reason?: string } {
+  const postDb = new Map(preDb);
+  for (const op of ops) {
+    postDb.set(op.path, op.data);
+  }
+
+  const isNonAnon = Boolean(auth && auth.provider !== 'anonymous');
+
+  for (const op of ops) {
+    const sessMatch = op.path.match(/^sessions\/([^/]+)$/);
+    if (sessMatch) {
+      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated session write' };
+      if (op.data.userId !== auth.uid) return { allowed: false, reason: 'session userId mismatch' };
+      continue;
+    }
+
+    const hubMatch = op.path.match(/^payment_hubs\/([^/]+)$/);
+    if (hubMatch) {
+      const shareToken = hubMatch[1];
+      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated hub write' };
+      if (op.type === 'create') {
+        if (preDb.has(op.path)) return { allowed: false, reason: 'hub already exists' };
+        if (op.data.ownerUid !== auth.uid || !isValidPaymentHubPayload(op.data, shareToken)) {
+          return { allowed: false, reason: 'invalid hub payload or ownerUid mismatch' };
+        }
+      } else {
+        const existing = preDb.get(op.path);
+        if (!existing || existing.ownerUid !== auth.uid || op.data.ownerUid !== existing.ownerUid) {
+          return { allowed: false, reason: 'non-owner hub update' };
+        }
+      }
+      continue;
+    }
+
+    const detailMatch = op.path.match(/^payment_hubs\/([^/]+)\/member_details\/([^/]+)$/);
+    if (detailMatch) {
+      const [, shareToken, memberId] = detailMatch;
+      if (!auth || !isNonAnon || !SHARE_TOKEN_RE.test(shareToken)) {
+        return { allowed: false, reason: 'unauthenticated, anonymous, or bad token' };
+      }
+
+      if (op.type === 'create') {
+        const hubAfter = postDb.get(`payment_hubs/${shareToken}`);
+        if (!hubAfter) {
+          return { allowed: false, reason: 'permission-denied: parent hub does not existAfter' };
+        }
+        if (hubAfter.ownerUid !== auth.uid || hubAfter.shareToken !== shareToken) {
+          return { allowed: false, reason: 'permission-denied: caller is not hub owner (getAfter)' };
+        }
+        if (op.data.ownerUid !== auth.uid || op.data.sessionId !== hubAfter.sessionId) {
+          return { allowed: false, reason: 'permission-denied: ownerUid or sessionId mismatch' };
+        }
+        if (!isValidMemberDetailPayload(op.data, shareToken, memberId)) {
+          return { allowed: false, reason: 'permission-denied: invalid member detail schema' };
+        }
+      } else {
+        const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+        const existingDetail = preDb.get(op.path);
+        if (!hubBefore || hubBefore.ownerUid !== auth.uid) {
+          return { allowed: false, reason: 'permission-denied: not pre-existing hub owner' };
+        }
+        if (!existingDetail || existingDetail.ownerUid !== auth.uid) {
+          return { allowed: false, reason: 'permission-denied: not existing member_detail owner' };
+        }
+        if (
+          op.data.ownerUid !== existingDetail.ownerUid ||
+          op.data.shareToken !== existingDetail.shareToken ||
+          op.data.sessionId !== existingDetail.sessionId ||
+          op.data.memberId !== existingDetail.memberId ||
+          !isValidMemberDetailPayload(op.data, shareToken, memberId)
+        ) {
+          return { allowed: false, reason: 'permission-denied: immutable field or invalid schema on update' };
+        }
+      }
+      continue;
+    }
+
+    return { allowed: false, reason: `unhandled path ${op.path}` };
+  }
+
+  return { allowed: true };
+}
+
+function evaluateRtdbReceiptAccess(params: {
+  action: 'read' | 'write';
+  auth: AuthContext | null;
+  ownerUid: string;
+  shareToken: string;
+  receiptId: string;
+  hubActive: boolean;
+  sizeBytes?: number;
+  dataUrl?: string;
+}): boolean {
+  const isGoogleOwner = Boolean(
+    params.auth && params.auth.uid === params.ownerUid && params.auth.provider !== 'anonymous'
+  );
+  if (params.action === 'read') {
+    return params.hubActive || isGoogleOwner;
+  }
+  return (
+    isGoogleOwner &&
+    SHARE_TOKEN_RE.test(params.shareToken) &&
+    /^rec_[A-Za-z0-9_-]{1,76}$/.test(params.receiptId) &&
+    typeof params.sizeBytes === 'number' &&
+    params.sizeBytes > 0 &&
+    params.sizeBytes <= 204800 &&
+    typeof params.dataUrl === 'string' &&
+    params.dataUrl.startsWith('data:image/jpeg;base64,') &&
+    params.dataUrl.length >= 160 &&
+    params.dataUrl.length <= 285000
+  );
+}
+
+function evaluateRtdbProofSlotAccess(params: {
+  action: 'read' | 'write';
+  auth: AuthContext | null;
+  ownerUid: string;
+  shareToken: string;
+  memberId: string;
+  visitorUid: string;
+  slotId: string;
+  existingSlotExists: boolean;
+  hubActive: boolean;
+  memberRegistered: boolean;
+  payload?: Record<string, any>;
+}): boolean {
+  const isGoogleOwner = Boolean(
+    params.auth && params.auth.uid === params.ownerUid && params.auth.provider !== 'anonymous'
+  );
+  const isSelfVisitor = Boolean(params.auth && params.auth.uid === params.visitorUid);
+
+  if (params.action === 'read') {
+    return isGoogleOwner || isSelfVisitor;
+  }
+
+  const p = params.payload;
+  if (!p) return false;
+
+  const baseValid =
+    /^prf_[A-Za-z0-9_-]{12,80}$/.test(String(p.proofId || '')) &&
+    p.shareToken === params.shareToken &&
+    p.ownerUid === params.ownerUid &&
+    p.memberId === params.memberId &&
+    p.visitorUid === params.visitorUid &&
+    p.slotId === params.slotId &&
+    ['slot_1', 'slot_2', 'slot_3'].includes(params.slotId) &&
+    p.mimeType === 'image/jpeg' &&
+    typeof p.sizeBytes === 'number' &&
+    p.sizeBytes > 0 &&
+    p.sizeBytes <= 204800 &&
+    typeof p.imageDataUrl === 'string' &&
+    p.imageDataUrl.startsWith('data:image/jpeg;base64,') &&
+    p.imageDataUrl.length >= 160 &&
+    p.imageDataUrl.length <= 285000 &&
+    /^[a-f0-9]{64}$/.test(String(p.payloadSha256 || ''));
+
+  if (!baseValid) return false;
+
+  if (isGoogleOwner) {
+    return SHARE_TOKEN_RE.test(params.shareToken);
+  }
+
+  return (
+    isSelfVisitor &&
+    !params.existingSlotExists &&
+    SHARE_TOKEN_RE.test(params.shareToken) &&
+    params.hubActive &&
+    params.memberRegistered &&
+    p.status === 'pending_review' &&
+    p.aiHintStatus === 'not_requested' &&
+    !('aiHint' in p) &&
+    !('reviewedByUid' in p) &&
+    !('reviewedAt' in p) &&
+    !('reviewNote' in p)
+  );
+}
+
+function runRegressionScenarios() {
+  const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+  const sessionId = 'sess_1700000001';
+  const ownerUid = 'uid_owner_adnan';
+  const attackerUid = 'uid_other_user';
+  const anonUid = 'uid_anon_visitor_1';
+  const ownerAuth: AuthContext = { uid: ownerUid, provider: 'google.com' };
+  const attackerAuth: AuthContext = { uid: attackerUid, provider: 'google.com' };
+  const anonAuth: AuthContext = { uid: anonUid, provider: 'anonymous' };
+  const anonOtherAuth: AuthContext = { uid: 'uid_anon_visitor_2', provider: 'anonymous' };
+  const now = Date.now();
+
+  const makeHub = (uid: string) => ({
+    shareToken: token,
+    sessionId,
+    ownerUid: uid,
+    sessionName: "McDonald's Ada Swalayan",
+    date: '2026-11-20',
+    currency: 'IDR',
+    grandTotal: 120000,
+    isActive: true,
+    membersSummary: [],
+    receiptsMeta: [],
+    bankAccounts: [],
+    eWallets: [],
+    hasQris: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const makeMemberDetail = (uid: string, memberId: string, name: string, total: number) => ({
+    shareToken: token,
+    sessionId,
+    ownerUid: uid,
+    memberId,
+    memberName: name,
+    color: '#4F46E5',
+    isPayer: memberId === 'mem_1',
+    finalTotal: total,
+    paymentStatus: memberId === 'mem_1' ? 'manually_paid' : 'unpaid',
+    receiptBreakdowns: [],
+    updatedAt: now,
+  });
+
+  // Scenario 1: Batch create hub + member_details by Google owner succeeds
+  const preDbEmpty = new Map<string, Record<string, any>>();
+  const hubDoc = makeHub(ownerUid);
+  const m1Doc = makeMemberDetail(ownerUid, 'mem_1', 'Adnan', 70000);
+  const m2Doc = makeMemberDetail(ownerUid, 'mem_2', 'Budi', 50000);
+
+  const scenario1 = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${token}`, data: hubDoc },
+    { type: 'create', path: `payment_hubs/${token}/member_details/mem_1`, data: m1Doc },
+    { type: 'create', path: `payment_hubs/${token}/member_details/mem_2`, data: m2Doc },
+  ]);
+  assert.equal(scenario1.allowed, true, `Scenario 1 failed: ${scenario1.reason}`);
+  console.log('PASS: Regression 1 - Batch create hub + multiple member_details by Google owner succeeds');
+
+  // Scenario 2: Anonymous auth CANNOT create sessions or payment_hubs (even using own anon UID)
+  const scenario2AnonSession = evaluateBatchCommit(preDbEmpty, anonAuth, [
+    { type: 'create', path: `sessions/sess_anon`, data: { id: 'sess_anon', userId: anonUid } },
+  ]);
+  assert.equal(scenario2AnonSession.allowed, false);
+
+  const scenario2AnonHub = evaluateBatchCommit(preDbEmpty, anonAuth, [
+    { type: 'create', path: `payment_hubs/${token}`, data: makeHub(anonUid) },
+  ]);
+  assert.equal(scenario2AnonHub.allowed, false);
+  console.log('PASS: Regression 2 - Anonymous visitor auth cannot create owner Firestore documents');
+
+  // Scenario 3: Creating member_details without parent hub fails
+  const scenario3NoHub = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${token}/member_details/mem_1`, data: m1Doc },
+  ]);
+  assert.equal(scenario3NoHub.allowed, false);
+  console.log('PASS: Regression 3 - Creating member_details without parent hub is denied');
+
+  // Scenario 4: Other user cannot create or update member_details on another owner's hub
+  const dbWithHubAndMember = new Map<string, Record<string, any>>([
+    [`payment_hubs/${token}`, hubDoc],
+    [`payment_hubs/${token}/member_details/mem_2`, m2Doc],
+  ]);
+  const scenario4AttackerUpdate = evaluateBatchCommit(dbWithHubAndMember, attackerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/member_details/mem_2`,
+      data: { ...m2Doc, finalTotal: 0, updatedAt: now + 1000 },
+    },
+  ]);
+  assert.equal(scenario4AttackerUpdate.allowed, false);
+
+  const scenario4OwnerUpdate = evaluateBatchCommit(dbWithHubAndMember, ownerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/member_details/mem_2`,
+      data: { ...m2Doc, finalTotal: 55000, updatedAt: now + 1000 },
+    },
+  ]);
+  assert.equal(scenario4OwnerUpdate.allowed, true);
+  console.log('PASS: Regression 4 - Non-owner update denied while Google owner update succeeds');
+
+  // Scenario 5: Public share-link read gated on isActive == true, and visitors cannot mutate owner data
+  const evaluatePublicHubGet = (dbMap: Map<string, Record<string, any>>, authCtx: AuthContext | null, tok: string) => {
+    if (!SHARE_TOKEN_RE.test(tok)) return false;
+    const h = dbMap.get(`payment_hubs/${tok}`);
+    if (!h) return false;
+    return h.isActive === true || Boolean(authCtx && authCtx.provider !== 'anonymous' && authCtx.uid === h.ownerUid);
+  };
+  assert.equal(evaluatePublicHubGet(dbWithHubAndMember, null, token), true);
+  assert.equal(evaluatePublicHubGet(dbWithHubAndMember, anonAuth, token), true);
+  const dbInactiveHub = new Map<string, Record<string, any>>([
+    [`payment_hubs/${token}`, { ...hubDoc, isActive: false }],
+  ]);
+  assert.equal(evaluatePublicHubGet(dbInactiveHub, null, token), false);
+  assert.equal(evaluatePublicHubGet(dbInactiveHub, ownerAuth, token), true);
+
+  const visitorMutateHub = evaluateBatchCommit(dbWithHubAndMember, anonAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}`,
+      data: { ...hubDoc, isActive: false, updatedAt: now + 1000 },
+    },
+  ]);
+  assert.equal(visitorMutateHub.allowed, false);
+  console.log('PASS: Regression 5 - Public share-link get obeys isActive and visitors cannot mutate owner hub');
+
+  // Scenario 6: Owner manual payment confirmation update on hub + member_detail succeeds
+  const hubWithSummary = {
+    ...hubDoc,
+    membersSummary: [
+      { memberId: 'mem_1', name: 'Adnan', color: '#4F46E5', finalTotal: 70000, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 50000, paymentStatus: 'manually_paid', isPayer: false },
+    ],
+  };
+  const ownerManualConfirm = evaluateBatchCommit(dbWithHubAndMember, ownerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}`,
+      data: { ...hubWithSummary, updatedAt: now + 2000 },
+    },
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/member_details/mem_2`,
+      data: { ...m2Doc, paymentStatus: 'manually_paid', updatedAt: now + 2000 },
+    },
+  ]);
+  assert.equal(ownerManualConfirm.allowed, true, `Scenario 6 failed: ${ownerManualConfirm.reason}`);
+  console.log('PASS: Regression 6 - Owner manual payment confirmation batch update succeeds');
+
+  // Scenario 7: Exact live failing payload shape (2 members + 1 receipt + optional auth fields + 2 member_details with breakdowns/items)
+  const fullLiveHub = {
+    ...hubDoc,
+    location: 'Mall Jakarta',
+    payerMemberId: 'mem_1',
+    payerName: 'Adnan',
+    membersSummary: [
+      { memberId: 'mem_1', name: 'Adnan', color: '#4F46E5', finalTotal: 70000, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 50000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [
+      { receiptId: 'rec_1', name: 'Struk Ramen', merchantName: 'Ichiran', date: '2026-11-22', grandTotal: 120000, hasImage: false },
+    ],
+  };
+  const fullM1 = {
+    ...m1Doc,
+    receiptBreakdowns: [
+      {
+        receiptId: 'rec_1',
+        receiptName: 'Struk Ramen',
+        merchantName: 'Ichiran',
+        items: [
+          { itemId: 'itm_1', itemName: 'Ramen', quantity: 1, unitPrice: 70000, portions: 1, totalPortions: 1, amount: 70000, isShared: false },
+        ],
+        itemSubtotal: 70000,
+        taxShare: 0,
+        serviceShare: 0,
+        discountShare: 0,
+        totalDiscount: 0,
+        feeShare: 0,
+        netTotal: 70000,
+      },
+    ],
+  };
+  const fullM2 = {
+    ...m2Doc,
+    receiptBreakdowns: [
+      {
+        receiptId: 'rec_1',
+        receiptName: 'Struk Ramen',
+        merchantName: 'Ichiran',
+        items: [
+          { itemId: 'itm_2', itemName: 'Gyoza', quantity: 1, unitPrice: 25000, portions: 1, totalPortions: 1, amount: 25000, isShared: false },
+          { itemId: 'itm_3', itemName: 'Ocha', quantity: 1, unitPrice: 25000, portions: 1, totalPortions: 1, amount: 25000, isShared: false },
+        ],
+        itemSubtotal: 50000,
+        taxShare: 0,
+        serviceShare: 0,
+        discountShare: 0,
+        totalDiscount: 0,
+        feeShare: 0,
+        netTotal: 50000,
+      },
+    ],
+  };
+  const scenario7 = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${token}`, data: fullLiveHub },
+    { type: 'create', path: `payment_hubs/${token}/member_details/mem_1`, data: fullM1 },
+    { type: 'create', path: `payment_hubs/${token}/member_details/mem_2`, data: fullM2 },
+  ]);
+  assert.equal(scenario7.allowed, true, `Scenario 7 failed: ${scenario7.reason}`);
+
+  // Reject unsanitized receiptsMeta containing imageUrl or storagePath
+  const unsanitizedReceiptsHub = {
+    ...fullLiveHub,
+    receiptsMeta: [
+      { ...fullLiveHub.receiptsMeta[0], imageUrl: 'https://evil.example/a.jpg' },
+    ],
+  };
+  const badReceiptScenario = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${token}`, data: unsanitizedReceiptsHub },
+  ]);
+  assert.equal(badReceiptScenario.allowed, false);
+  console.log('PASS: Regression 7 - 2-member + 1-receipt + optional metadata + member_details batch succeeds while unsanitized receiptsMeta is denied');
+
+  // RTDB Receipts Checks (<= 200 KB JPEG, instant revocation on isActive = false)
+  const sampleDataUrl = 'data:image/jpeg;base64,' + 'A'.repeat(200);
+  assert.equal(
+    evaluateRtdbReceiptAccess({
+      action: 'write',
+      auth: ownerAuth,
+      ownerUid,
+      shareToken: token,
+      receiptId: 'rec_17000001',
+      hubActive: true,
+      sizeBytes: 180000,
+      dataUrl: sampleDataUrl,
+    }),
+    true
+  );
+  assert.equal(
+    evaluateRtdbReceiptAccess({
+      action: 'write',
+      auth: ownerAuth,
+      ownerUid,
+      shareToken: token,
+      receiptId: 'rec_17000001',
+      hubActive: true,
+      sizeBytes: 220000, // > 200 KB rejected
+      dataUrl: sampleDataUrl,
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbReceiptAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      shareToken: token,
+      receiptId: 'rec_17000001',
+      hubActive: true,
+      sizeBytes: 10000,
+      dataUrl: sampleDataUrl,
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbReceiptAccess({
+      action: 'read',
+      auth: null,
+      ownerUid,
+      shareToken: token,
+      receiptId: 'rec_17000001',
+      hubActive: false,
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbReceiptAccess({
+      action: 'read',
+      auth: null,
+      ownerUid,
+      shareToken: token,
+      receiptId: 'rec_17000001',
+      hubActive: true,
+    }),
+    true
+  );
+  console.log('PASS: RTDB hub_receipts rules invariants verified (owner <= 200KB, public read gated on isActive)');
+
+  // RTDB Proofs Checks (anonymous 3-slot create-only, visitor isolation, no self-approval)
+  const validProofPayload = {
+    proofId: 'prf_AbCdEfGhIjKl1234',
+    shareToken: token,
+    sessionId,
+    ownerUid,
+    memberId: 'mem_2',
+    memberName: 'Budi',
+    visitorUid: anonUid,
+    slotId: 'slot_1',
+    imageDataUrl: sampleDataUrl,
+    mimeType: 'image/jpeg',
+    sizeBytes: 95000,
+    payloadSha256: 'a'.repeat(64),
+    status: 'pending_review',
+    aiHintStatus: 'not_requested',
+    submittedAt: now,
+  };
+
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_1',
+      existingSlotExists: false,
+      hubActive: true,
+      memberRegistered: true,
+      payload: validProofPayload,
+    }),
+    true
+  );
+  // Overwrite existing slot rejected
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_1',
+      existingSlotExists: true,
+      hubActive: true,
+      memberRegistered: true,
+      payload: validProofPayload,
+    }),
+    false
+  );
+  // Slot_4 rejected
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_4',
+      existingSlotExists: false,
+      hubActive: true,
+      memberRegistered: true,
+      payload: { ...validProofPayload, slotId: 'slot_4' },
+    }),
+    false
+  );
+  // Visitor trying to self-approve rejected
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_2',
+      existingSlotExists: false,
+      hubActive: true,
+      memberRegistered: true,
+      payload: { ...validProofPayload, slotId: 'slot_2', status: 'approved' },
+    }),
+    false
+  );
+  // Other anonymous visitor CANNOT read first visitor's proof
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'read',
+      auth: anonOtherAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_1',
+      existingSlotExists: true,
+      hubActive: true,
+      memberRegistered: true,
+    }),
+    false
+  );
+  // Google owner CAN read
+  assert.equal(
+    evaluateRtdbProofSlotAccess({
+      action: 'read',
+      auth: ownerAuth,
+      ownerUid,
+      shareToken: token,
+      memberId: 'mem_2',
+      visitorUid: anonUid,
+      slotId: 'slot_1',
+      existingSlotExists: true,
+      hubActive: true,
+      memberRegistered: true,
+    }),
+    true
+  );
+  console.log('PASS: RTDB hub_proofs rules invariants verified (3-slot create-only, read isolation, no self-approval)');
+}
+
+async function main() {
+  const firestoreRules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+  const databaseRules = fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8');
+  const serverTs = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  runStaticRulesAudit(firestoreRules, databaseRules, serverTs);
+  runRegressionScenarios();
+}
+
+main();

@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "sessions": {
+      "title": "Bill Sessions",
+      "description": "Consolidated bill splitting sessions including receipts, allocations, QRIS payments, and Payment Hub reference",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "location": { "type": "string" },
+        "date": { "type": "string" },
+        "currency": { "type": "string" },
+        "members": { "type": "array" },
+        "receipts": { "type": "array" },
+        "payerMemberId": { "type": "string" },
+        "merchantQrisPayload": { "type": "string" },
+        "merchantQrisInfo": { "type": "object" },
+        "merchantQrisName": { "type": "string" },
+        "selectedQrisId": { "type": "string" },
+        "includeQris": { "type": "boolean" },
+        "paymentStatuses": { "type": "object" },
+        "bankPaymentInfo": { "type": "string" },
+        "bankAccounts": { "type": "array" },
+        "eWallets": { "type": "array" },
+        "selectedBankAccountIds": { "type": "array" },
+        "selectedEWalletIds": { "type": "array" },
+        "paymentHub": { "type": "object" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "members", "receipts", "userId", "createdAt", "updatedAt"]
+    },
+    "settings": {
+      "title": "User Settings",
+      "description": "User specific settings including host QRIS accounts, bank accounts, e-wallets, and circles",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "userName": { "type": "string" },
+        "defaultQrisPayload": { "type": "string" },
+        "defaultQrisMerchantName": { "type": "string" },
+        "defaultQrisId": { "type": "string" },
+        "qrisAccounts": { "type": "array" },
+        "bankPaymentInfo": { "type": "string" },
+        "bankAccounts": { "type": "array" },
+        "eWallets": { "type": "array" },
+        "recentMembers": { "type": "array" },
+        "savedPersons": { "type": "array" },
+        "savedCircles": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "updatedAt"]
+    },
+    "payment_hubs": {
+      "title": "Public Payment Hubs",
+      "description": "Public bill summary keyed by CSPRNG shareToken (no sensitive member payment details)",
+      "type": "object",
+      "properties": {
+        "shareToken": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "sessionName": { "type": "string" },
+        "location": { "type": "string" },
+        "date": { "type": "string" },
+        "currency": { "type": "string" },
+        "grandTotal": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "payerMemberId": { "type": "string" },
+        "payerName": { "type": "string" },
+        "membersSummary": { "type": "array" },
+        "receiptsMeta": { "type": "array" },
+        "bankAccounts": { "type": "array" },
+        "eWallets": { "type": "array" },
+        "hasQris": { "type": "boolean" },
+        "qrisMerchantName": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "shareToken",
+        "sessionId",
+        "ownerUid",
+        "sessionName",
+        "date",
+        "currency",
+        "grandTotal",
+        "isActive",
+        "membersSummary",
+        "receiptsMeta",
+        "bankAccounts",
+        "eWallets",
+        "hasQris",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "member_details": {
+      "title": "Member Payment Details",
+      "description": "Per-member breakdown and personal dynamic QRIS payload fetched lazily for selected member only",
+      "type": "object",
+      "properties": {
+        "shareToken": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "color": { "type": "string" },
+        "isPayer": { "type": "boolean" },
+        "finalTotal": { "type": "number" },
+        "paymentStatus": { "type": "string" },
+        "qrisPayload": { "type": "string" },
+        "receiptBreakdowns": { "type": "array" },
+        "totalItemSubtotal": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "totalService": { "type": "number" },
+        "totalDiscount": { "type": "number" },
+        "totalFees": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "shareToken",
+        "sessionId",
+        "ownerUid",
+        "memberId",
+        "memberName",
+        "color",
+        "isPayer",
+        "finalTotal",
+        "paymentStatus",
+        "receiptBreakdowns",
+        "updatedAt"
+      ]
+    },
+    "rtdb_hub_receipts": {
+      "title": "Receipt Photos (Firebase RTDB)",
+      "description": "Compressed <= 200 KB JPEG receipt photos stored in Realtime Database at /hub_receipts/{ownerUid}/{shareToken}/{receiptId} gated by /hub_registry isActive",
+      "type": "object",
+      "properties": {
+        "receiptId": { "type": "string" },
+        "dataUrl": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["receiptId", "dataUrl", "mimeType", "sizeBytes", "updatedAt"]
+    },
+    "rtdb_hub_proofs": {
+      "title": "Transfer Proofs (Firebase RTDB)",
+      "description": "Private visitor-submitted <= 200 KB JPEG transfer proofs stored in Realtime Database at /hub_proofs/{ownerUid}/{shareToken}/{memberId}/{visitorUid}/{slotId} readable only by ownerUid or uploading visitorUid",
+      "type": "object",
+      "properties": {
+        "proofId": { "type": "string" },
+        "shareToken": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "visitorUid": { "type": "string" },
+        "slotId": { "type": "string" },
+        "imageDataUrl": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "number" },
+        "payloadSha256": { "type": "string" },
+        "status": { "type": "string" },
+        "senderNote": { "type": "string" },
+        "aiHint": { "type": "object" },
+        "aiHintStatus": { "type": "string" },
+        "submittedAt": { "type": "number" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedAt": { "type": "number" },
+        "reviewNote": { "type": "string" }
+      },
+      "required": [
+        "proofId",
+        "shareToken",
+        "sessionId",
+        "ownerUid",
+        "memberId",
+        "memberName",
+        "visitorUid",
+        "slotId",
+        "imageDataUrl",
+        "mimeType",
+        "sizeBytes",
+        "payloadSha256",
+        "status",
+        "aiHintStatus",
+        "submittedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/sessions/{sessionId}": {
+      "schema": "sessions",
+      "description": "Owner-isolated bill splitting sessions (non-anonymous Google owner)"
+    },
+    "/settings/{userId}": {
+      "schema": "settings",
+      "description": "Owner-isolated payment and contact preferences (non-anonymous Google owner)"
+    },
+    "/payment_hubs/{shareToken}": {
+      "schema": "payment_hubs",
+      "description": "Public Payment Hub summary indexed by CSPRNG shareToken"
+    },
+    "/payment_hubs/{shareToken}/member_details/{memberId}": {
+      "schema": "member_details",
+      "description": "Per-member breakdown and QRIS payload readable by active link visitors via direct document get only"
+    },
+    "/payment_hubs/{shareToken}/proofs/{proofId}": {
+      "schema": "rtdb_hub_proofs",
+      "description": "Locked in Firestore; active transfer proofs are stored in RTDB under /hub_proofs"
+    }
+  }
+}

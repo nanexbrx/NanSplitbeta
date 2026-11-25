@@ -1,0 +1,1023 @@
+import {
+  BillSession,
+  SavedPerson,
+  SavedCircle,
+  BankAccount,
+  EWalletAccount,
+  SavedQrisAccount,
+  PaymentStatus,
+} from '../types';
+import { ReceiptImageStore } from './receiptImageStore';
+
+let firebaseModulePromise: Promise<typeof import('./firebase')> | null = null;
+function getFirebaseService() {
+  if (!firebaseModulePromise) {
+    firebaseModulePromise = import('./firebase');
+  }
+  return firebaseModulePromise.then((m) => m.FirebaseService);
+}
+
+const LEGACY_KEYS = {
+  SESSIONS: 'nansplit_sessions_v1',
+  ACTIVE_SESSION: 'nansplit_active_session_v1',
+  DEFAULT_QRIS: 'nansplit_default_qris_v1',
+  DEFAULT_QRIS_MERCHANT: 'nansplit_default_qris_merchant_v1',
+  QRIS_ACCOUNTS: 'nansplit_qris_accounts_v1',
+  DEFAULT_QRIS_ID: 'nansplit_default_qris_id_v1',
+  BANK_PAYMENT_INFO: 'nansplit_bank_info_v1',
+  BANK_ACCOUNTS: 'nansplit_bank_accounts_v1',
+  E_WALLETS: 'nansplit_e_wallets_v1',
+  RECENT_MEMBERS: 'nansplit_recent_members_v1',
+  SAVED_PERSONS: 'nansplit_saved_persons_v1',
+  SAVED_CIRCLES: 'nansplit_saved_circles_v1',
+  USER_PROFILE: 'nansplit_user_profile_v1',
+  MIGRATED_V2: 'nansplit_ns_migrated_v2',
+  CLIENT_UID: 'nansplit_client_uid',
+};
+
+const BASE_KEYS = {
+  SESSIONS: 'sessions',
+  ACTIVE_SESSION: 'active_session',
+  DEFAULT_QRIS: 'default_qris',
+  DEFAULT_QRIS_MERCHANT: 'default_qris_merchant',
+  QRIS_ACCOUNTS: 'qris_accounts',
+  DEFAULT_QRIS_ID: 'default_qris_id',
+  BANK_PAYMENT_INFO: 'bank_info',
+  BANK_ACCOUNTS: 'bank_accounts',
+  E_WALLETS: 'e_wallets',
+  RECENT_MEMBERS: 'recent_members',
+  SAVED_PERSONS: 'saved_persons',
+  SAVED_CIRCLES: 'saved_circles',
+};
+
+function getDeviceClientUid(): string {
+  try {
+    let uid = localStorage.getItem(LEGACY_KEYS.CLIENT_UID);
+    if (!uid) {
+      uid = 'user_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+      localStorage.setItem(LEGACY_KEYS.CLIENT_UID, uid);
+    }
+    return uid;
+  } catch {
+    return 'user_device_local';
+  }
+}
+
+function getStoredUserProfile(): {
+  uid: string;
+  displayName?: string | null;
+  email?: string | null;
+  photoURL?: string | null;
+} | null {
+  try {
+    const data = localStorage.getItem(LEGACY_KEYS.USER_PROFILE);
+    return data ? JSON.parse(data) : null;
+  } catch {
+    return null;
+  }
+}
+
+let activeGoogleUid: string | null = getStoredUserProfile()?.uid || null;
+
+function namespacePrefixForUid(googleUid: string | null): string {
+  if (googleUid) {
+    return `nansplit_u_${googleUid}_`;
+  }
+  return `nansplit_g_${getDeviceClientUid()}_`;
+}
+
+function nsKey(baseKey: string, overrideGoogleUid?: string | null): string {
+  const uidToUse = overrideGoogleUid !== undefined ? overrideGoogleUid : activeGoogleUid;
+  return `${namespacePrefixForUid(uidToUse)}${baseKey}`;
+}
+
+function filterOutDemos(sessions: BillSession[]): BillSession[] {
+  return sessions.filter((s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_'));
+}
+
+// Strip legacy Base64 data URLs from receipts and offload them to IndexedDB ReceiptImageStore
+function offloadLegacyReceiptImages(sessions: BillSession[]): BillSession[] {
+  let changed = false;
+  const cleaned = sessions.map((sess) => {
+    let sessChanged = false;
+    const receipts = (sess.receipts || []).map((rec) => {
+      if (typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:')) {
+        sessChanged = true;
+        changed = true;
+        const dataUri = rec.imageUrl;
+        ReceiptImageStore.saveReceiptImage(rec.id, dataUri).catch(() => {});
+        const { imageUrl: _removed, ...rest } = rec;
+        return { ...rest, hasReceiptImage: true };
+      }
+      return rec;
+    });
+    return sessChanged ? { ...sess, receipts } : sess;
+  });
+  return changed ? cleaned : sessions;
+}
+
+// One-time safe migration from shared v1 keys into identity-isolated namespaces
+function ensureNamespaceMigration(): void {
+  try {
+    if (localStorage.getItem(LEGACY_KEYS.MIGRATED_V2) === '1') return;
+
+    const legacySessionsRaw = localStorage.getItem(LEGACY_KEYS.SESSIONS);
+    if (legacySessionsRaw) {
+      const parsed = JSON.parse(legacySessionsRaw);
+      if (Array.isArray(parsed)) {
+        const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed));
+        const guestSessions: BillSession[] = [];
+        const byGoogleUid = new Map<string, BillSession[]>();
+
+        for (const sess of cleaned) {
+          if (sess.userId && !sess.userId.startsWith('user_')) {
+            const list = byGoogleUid.get(sess.userId) || [];
+            list.push(sess);
+            byGoogleUid.set(sess.userId, list);
+          } else {
+            guestSessions.push({ ...sess, syncState: sess.syncState || 'local_only' });
+          }
+        }
+
+        if (guestSessions.length > 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, null), JSON.stringify(guestSessions));
+        }
+        for (const [uid, list] of byGoogleUid.entries()) {
+          localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, uid), JSON.stringify(list));
+        }
+      }
+    }
+
+    const targetUid = activeGoogleUid;
+    const keyMap: Array<[string, string]> = [
+      [LEGACY_KEYS.ACTIVE_SESSION, BASE_KEYS.ACTIVE_SESSION],
+      [LEGACY_KEYS.DEFAULT_QRIS, BASE_KEYS.DEFAULT_QRIS],
+      [LEGACY_KEYS.DEFAULT_QRIS_MERCHANT, BASE_KEYS.DEFAULT_QRIS_MERCHANT],
+      [LEGACY_KEYS.QRIS_ACCOUNTS, BASE_KEYS.QRIS_ACCOUNTS],
+      [LEGACY_KEYS.DEFAULT_QRIS_ID, BASE_KEYS.DEFAULT_QRIS_ID],
+      [LEGACY_KEYS.BANK_PAYMENT_INFO, BASE_KEYS.BANK_PAYMENT_INFO],
+      [LEGACY_KEYS.BANK_ACCOUNTS, BASE_KEYS.BANK_ACCOUNTS],
+      [LEGACY_KEYS.E_WALLETS, BASE_KEYS.E_WALLETS],
+      [LEGACY_KEYS.RECENT_MEMBERS, BASE_KEYS.RECENT_MEMBERS],
+      [LEGACY_KEYS.SAVED_PERSONS, BASE_KEYS.SAVED_PERSONS],
+      [LEGACY_KEYS.SAVED_CIRCLES, BASE_KEYS.SAVED_CIRCLES],
+    ];
+    for (const [legacyKey, baseKey] of keyMap) {
+      const val = localStorage.getItem(legacyKey);
+      if (val && !localStorage.getItem(nsKey(baseKey, targetUid))) {
+        localStorage.setItem(nsKey(baseKey, targetUid), val);
+      }
+    }
+
+    localStorage.setItem(LEGACY_KEYS.MIGRATED_V2, '1');
+  } catch (err) {
+    console.warn('Legacy namespace migration notice:', err);
+  }
+}
+
+ensureNamespaceMigration();
+
+function readSessionsForIdentity(googleUid: string | null): BillSession[] {
+  try {
+    const data = localStorage.getItem(nsKey(BASE_KEYS.SESSIONS, googleUid));
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return [];
+    const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed));
+    if (cleaned !== parsed) {
+      localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, googleUid), JSON.stringify(cleaned));
+    }
+    return cleaned;
+  } catch {
+    return [];
+  }
+}
+
+function writeSessionsForIdentity(sessions: BillSession[], googleUid: string | null): void {
+  try {
+    const cleaned = offloadLegacyReceiptImages(filterOutDemos(sessions));
+    localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, googleUid), JSON.stringify(cleaned));
+  } catch (e) {
+    console.error('Failed to persist sessions locally:', e);
+  }
+}
+
+export const StorageService = {
+  getDeviceClientUid,
+
+  getActiveGoogleUid(): string | null {
+    return activeGoogleUid;
+  },
+
+  // User Profile & Identity switching
+  getUserProfile(): {
+    uid: string;
+    displayName?: string | null;
+    email?: string | null;
+    photoURL?: string | null;
+  } | null {
+    return getStoredUserProfile();
+  },
+
+  saveUserProfile(
+    user: {
+      uid: string;
+      displayName?: string | null;
+      email?: string | null;
+      photoURL?: string | null;
+    } | null
+  ): void {
+    try {
+      if (user) {
+        activeGoogleUid = user.uid;
+        localStorage.setItem(LEGACY_KEYS.USER_PROFILE, JSON.stringify(user));
+      } else {
+        // Never wipe user's offline/pending_sync cache on logout; simply switch active namespace to guest
+        activeGoogleUid = null;
+        localStorage.removeItem(LEGACY_KEYS.USER_PROFILE);
+      }
+    } catch (e) {
+      console.error('Failed to save user profile:', e);
+    }
+  },
+
+  onUserLogout(): void {
+    this.saveUserProfile(null);
+  },
+
+  // Safely migrate ONLY local guest sessions created on this device to the newly logged-in Google user
+  async migrateGuestDataToGoogleUser(user: {
+    uid: string;
+    displayName?: string | null;
+    email?: string | null;
+    photoURL?: string | null;
+  }): Promise<BillSession[]> {
+    const deviceUid = getDeviceClientUid();
+    const guestSessions = readSessionsForIdentity(null).filter(
+      (s) => !s.userId || s.userId === deviceUid || s.userId.startsWith('user_')
+    );
+    const guestBanks = this.getBankAccountsForIdentity(null);
+    const guestWallets = this.getEWalletsForIdentity(null);
+    const guestQris = this.getQrisAccountsForIdentity(null);
+
+    // Switch namespace to the authenticated Google user BEFORE cloud merge
+    this.saveUserProfile(user);
+
+    // Preserve any existing local settings in the user's namespace; seed from guest only if empty
+    if (this.getBankAccounts().length === 0 && guestBanks.length > 0) {
+      localStorage.setItem(nsKey(BASE_KEYS.BANK_ACCOUNTS), JSON.stringify(guestBanks));
+    }
+    if (this.getEWallets().length === 0 && guestWallets.length > 0) {
+      localStorage.setItem(nsKey(BASE_KEYS.E_WALLETS), JSON.stringify(guestWallets));
+    }
+    if (this.getQrisAccounts().length === 0 && guestQris.length > 0) {
+      localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify(guestQris));
+    }
+
+    const fb = await getFirebaseService();
+    const cloudSessions = filterOutDemos(await fb.getSessions(user.uid));
+    const userLocalSessions = readSessionsForIdentity(user.uid);
+
+    const cloudIds = new Set(cloudSessions.map((s) => s.id));
+    const claimableGuestSessions: BillSession[] = [];
+
+    for (const gs of guestSessions) {
+      // Do not overwrite an existing cloud session with stale guest data
+      if (!cloudIds.has(gs.id)) {
+        claimableGuestSessions.push({
+          ...gs,
+          userId: user.uid,
+          userEmail: user.email || gs.userEmail,
+          syncState: 'pending_sync',
+        });
+      }
+    }
+
+    if (claimableGuestSessions.length > 0) {
+      await fb.saveSessionsBatch(claimableGuestSessions);
+      claimableGuestSessions.forEach((s) => {
+        s.syncState = 'synced';
+      });
+    }
+
+    // Clear migrated guest session bucket so another Google user on same browser cannot re-claim them
+    const remainingGuest = readSessionsForIdentity(null).filter(
+      (s) => !guestSessions.some((m) => m.id === s.id)
+    );
+    writeSessionsForIdentity(remainingGuest, null);
+    localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION, null));
+
+    const mergedMap = new Map<string, BillSession>();
+    for (const s of userLocalSessions) {
+      mergedMap.set(s.id, s);
+    }
+    for (const s of claimableGuestSessions) {
+      mergedMap.set(s.id, s);
+    }
+    for (const s of cloudSessions) {
+      const existing = mergedMap.get(s.id);
+      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+        mergedMap.set(s.id, { ...s, syncState: 'synced' });
+      }
+    }
+
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+    );
+    writeSessionsForIdentity(merged, user.uid);
+    await this.syncSettingsFromCloud();
+    return merged;
+  },
+
+  // Get all saved sessions for active identity
+  getSessions(): BillSession[] {
+    return readSessionsForIdentity(activeGoogleUid);
+  },
+
+  saveSessions(sessions: BillSession[]): void {
+    writeSessionsForIdentity(sessions, activeGoogleUid);
+  },
+
+  // Save or update a single session (local + Firebase Cloud Firestore if authenticated)
+  saveSession(session: BillSession): void {
+    const sessions = this.getSessions();
+    const index = sessions.findIndex((s) => s.id === session.id);
+    const updated: BillSession = {
+      ...session,
+      updatedAt: Date.now(),
+      syncState: activeGoogleUid ? 'pending_sync' : 'local_only',
+    };
+
+    if (index !== -1) {
+      sessions[index] = updated;
+    } else {
+      sessions.unshift(updated);
+    }
+    this.saveSessions(sessions);
+    this.setActiveSession(updated);
+
+    if (activeGoogleUid) {
+      getFirebaseService()
+        .then((fb) => fb.saveSession(updated))
+        .catch((err) => {
+          console.warn('Firebase background save notice:', err);
+        });
+    }
+  },
+
+  // Update a specific member's payment status locally after verified backend change
+  updateSessionPaymentStatusesLocally(
+    sessionId: string,
+    memberId: string,
+    status: PaymentStatus
+  ): BillSession | null {
+    const sessions = this.getSessions();
+    const idx = sessions.findIndex((s) => s.id === sessionId);
+    if (idx === -1) return null;
+    const current = sessions[idx];
+    const updated: BillSession = {
+      ...current,
+      paymentStatuses: {
+        ...(current.paymentStatuses || {}),
+        [memberId]: status,
+      },
+      updatedAt: Date.now(),
+      syncState: 'synced',
+    };
+    sessions[idx] = updated;
+    this.saveSessions(sessions);
+    const active = this.getActiveSession();
+    if (active?.id === sessionId) {
+      this.setActiveSession(updated);
+    }
+    return updated;
+  },
+
+  // Delete a session (local + Firebase Cloud Firestore)
+  deleteSession(sessionId: string): void {
+    const sessions = this.getSessions().filter((s) => s.id !== sessionId);
+    this.saveSessions(sessions);
+    const active = this.getActiveSession();
+    if (active?.id === sessionId) {
+      localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+    }
+
+    if (activeGoogleUid) {
+      getFirebaseService()
+        .then((fb) => fb.deleteSession(sessionId))
+        .catch((err) => {
+          console.warn('Firebase background delete notice:', err);
+        });
+    }
+  },
+
+  // Synchronize between Google Cloud Firestore and local identity cache
+  async syncFromCloud(): Promise<BillSession[]> {
+    if (!activeGoogleUid) {
+      return this.getSessions();
+    }
+    try {
+      const fb = await getFirebaseService();
+      const cloudSessions = await fb.getSessions(activeGoogleUid);
+      const localSessions = this.getSessions();
+      const cleanedCloud = filterOutDemos(cloudSessions);
+
+      const pendingLocal = localSessions.filter(
+        (s) => s.syncState === 'pending_sync' && (!s.userId || s.userId === activeGoogleUid)
+      );
+      if (pendingLocal.length > 0) {
+        const cloudById = new Map(cleanedCloud.map((c) => [c.id, c]));
+        const toPush = pendingLocal.filter((l) => {
+          const c = cloudById.get(l.id);
+          return !c || (l.updatedAt || 0) > (c.updatedAt || 0);
+        });
+        if (toPush.length > 0) {
+          await fb.saveSessionsBatch(toPush);
+        }
+      }
+
+      const sessionMap = new Map<string, BillSession>();
+      for (const s of localSessions) {
+        sessionMap.set(s.id, s);
+      }
+      for (const s of cleanedCloud) {
+        const existing = sessionMap.get(s.id);
+        if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          sessionMap.set(s.id, { ...s, syncState: 'synced' });
+        }
+      }
+
+      const merged = Array.from(sessionMap.values()).sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+      );
+      this.saveSessions(merged);
+      return merged;
+    } catch (err) {
+      console.error('Cloud sync error:', err);
+      return this.getSessions();
+    }
+  },
+
+  // Get active session
+  getActiveSession(): BillSession | null {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+      if (!data) return null;
+      const parsed = JSON.parse(data);
+      if (parsed.id?.startsWith('session_demo_') || parsed.id?.startsWith('sample_session_')) {
+        localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  },
+
+  // Set active session
+  setActiveSession(session: BillSession | null): void {
+    try {
+      if (session) {
+        localStorage.setItem(nsKey(BASE_KEYS.ACTIVE_SESSION), JSON.stringify(session));
+      } else {
+        localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+      }
+    } catch (e) {
+      console.error('Failed to set active session:', e);
+    }
+  },
+
+  getDefaultQris(): string {
+    try {
+      const direct = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      if (direct) return direct;
+      const defAcc = this.getDefaultQrisAccount();
+      return defAcc ? defAcc.payload : '';
+    } catch {
+      return '';
+    }
+  },
+
+  getDefaultQrisMerchant(): string {
+    try {
+      const direct = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+      if (direct) return direct;
+      const defAcc = this.getDefaultQrisAccount();
+      return defAcc ? defAcc.merchantName : '';
+    } catch {
+      return '';
+    }
+  },
+
+  saveDefaultQris(payload: string, merchantName?: string): void {
+    try {
+      localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), payload);
+      if (merchantName) {
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), merchantName);
+      }
+      const accounts = this.getQrisAccounts();
+      const existing = accounts.find((a) => a.payload === payload);
+      if (existing) {
+        this.setDefaultQrisAccount(existing.id);
+      } else if (payload.trim()) {
+        this.addQrisAccount({
+          name: merchantName || 'QRIS Utama',
+          payload: payload.trim(),
+          merchantName: merchantName || 'Merchant',
+          isDefault: true,
+        });
+      }
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save default QRIS:', e);
+    }
+  },
+
+  getQrisAccountsForIdentity(googleUid: string | null): SavedQrisAccount[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS, googleUid));
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  },
+
+  getQrisAccounts(): SavedQrisAccount[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS));
+      if (data) {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+      const legacyPayload = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      if (legacyPayload) {
+        const legacyMerchant = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT)) || 'QRIS Utama';
+        const migrated: SavedQrisAccount = {
+          id: `qris_${Date.now()}`,
+          name: legacyMerchant,
+          payload: legacyPayload,
+          merchantName: legacyMerchant,
+          isDefault: true,
+          createdAt: Date.now(),
+        };
+        localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify([migrated]));
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), migrated.id);
+        return [migrated];
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveQrisAccounts(accounts: SavedQrisAccount[]): void {
+    try {
+      localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify(accounts));
+      const defaultAcc = accounts.find((a) => a.isDefault) || accounts[0];
+      if (defaultAcc) {
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), defaultAcc.payload);
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defaultAcc.merchantName);
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defaultAcc.id);
+      } else {
+        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
+        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
+      }
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save QRIS accounts:', e);
+    }
+  },
+
+  addQrisAccount(data: {
+    name: string;
+    payload: string;
+    merchantName?: string;
+    merchantCity?: string;
+    isDefault?: boolean;
+  }): SavedQrisAccount {
+    const accounts = this.getQrisAccounts();
+    const isFirst = accounts.length === 0;
+    const shouldBeDefault = data.isDefault ?? isFirst;
+
+    const newAccount: SavedQrisAccount = {
+      id: `qris_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      name: data.name.trim() || data.merchantName || 'QRIS Baru',
+      payload: data.payload.trim(),
+      merchantName: data.merchantName || 'Merchant',
+      merchantCity: data.merchantCity,
+      isDefault: shouldBeDefault,
+      createdAt: Date.now(),
+    };
+
+    const updatedList = shouldBeDefault
+      ? [newAccount, ...accounts.map((a) => ({ ...a, isDefault: false }))]
+      : [...accounts, newAccount];
+
+    this.saveQrisAccounts(updatedList);
+    return newAccount;
+  },
+
+  updateQrisAccount(id: string, updates: Partial<SavedQrisAccount>): void {
+    const accounts = this.getQrisAccounts();
+    const index = accounts.findIndex((a) => a.id === id);
+    if (index === -1) return;
+    if (updates.isDefault) {
+      accounts.forEach((a) => (a.isDefault = false));
+    }
+    accounts[index] = { ...accounts[index], ...updates };
+    this.saveQrisAccounts(accounts);
+  },
+
+  deleteQrisAccount(id: string): void {
+    const accounts = this.getQrisAccounts();
+    const deleted = accounts.find((a) => a.id === id);
+    const updated = accounts.filter((a) => a.id !== id);
+    if (deleted?.isDefault && updated.length > 0) {
+      updated[0].isDefault = true;
+    }
+    this.saveQrisAccounts(updated);
+  },
+
+  setDefaultQrisAccount(id: string): void {
+    const accounts = this.getQrisAccounts();
+    const updated = accounts.map((a) => ({ ...a, isDefault: a.id === id }));
+    this.saveQrisAccounts(updated);
+  },
+
+  getDefaultQrisAccount(): SavedQrisAccount | null {
+    const accounts = this.getQrisAccounts();
+    if (accounts.length === 0) return null;
+    return accounts.find((a) => a.isDefault) || accounts[0];
+  },
+
+  getBankAccountsForIdentity(googleUid: string | null): BankAccount[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.BANK_ACCOUNTS, googleUid));
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  getBankAccounts(): BankAccount[] {
+    return this.getBankAccountsForIdentity(activeGoogleUid);
+  },
+
+  saveBankAccounts(accounts: BankAccount[]): void {
+    try {
+      localStorage.setItem(nsKey(BASE_KEYS.BANK_ACCOUNTS), JSON.stringify(accounts));
+      this.updateFormattedPaymentInfo();
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save bank accounts:', e);
+    }
+  },
+
+  getEWalletsForIdentity(googleUid: string | null): EWalletAccount[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.E_WALLETS, googleUid));
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  getEWallets(): EWalletAccount[] {
+    return this.getEWalletsForIdentity(activeGoogleUid);
+  },
+
+  saveEWallets(wallets: EWalletAccount[]): void {
+    try {
+      localStorage.setItem(nsKey(BASE_KEYS.E_WALLETS), JSON.stringify(wallets));
+      this.updateFormattedPaymentInfo();
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save e-wallets:', e);
+    }
+  },
+
+  formatPaymentSummary(banks?: BankAccount[], ewallets?: EWalletAccount[]): string {
+    const bList = banks || this.getBankAccounts();
+    const wList = ewallets || this.getEWallets();
+    const parts: string[] = [];
+
+    bList.forEach((b) => {
+      parts.push(`${b.bankName}: ${b.accountNumber} (a.n. ${b.accountHolder})`);
+    });
+
+    wList.forEach((w) => {
+      parts.push(`${w.walletType}: ${w.accountNumber} (a.n. ${w.accountHolder})`);
+    });
+
+    return parts.join(' • ');
+  },
+
+  resolveSessionPaymentMethods(session?: Partial<BillSession> | null): {
+    bankAccounts: BankAccount[];
+    eWallets: EWalletAccount[];
+    formattedInfo: string;
+    isCustomSelection: boolean;
+    includeQris: boolean;
+    hasQris: boolean;
+    qrisPayload: string | null;
+    qrisName: string | null;
+    qrisAccount: SavedQrisAccount | null;
+    allQrisAccounts: SavedQrisAccount[];
+  } {
+    const allBanks = this.getBankAccounts();
+    const allWallets = this.getEWallets();
+    const allQris = this.getQrisAccounts();
+
+    let activeBanks: BankAccount[];
+    let activeWallets: EWalletAccount[];
+    let isCustomSelection = false;
+
+    if (session?.selectedBankAccountIds !== undefined) {
+      isCustomSelection = true;
+      const selectedIds = new Set(session.selectedBankAccountIds);
+      const fromSettings = allBanks.filter((b) => selectedIds.has(b.id));
+      activeBanks =
+        fromSettings.length > 0
+          ? fromSettings
+          : (session.bankAccounts || []).filter((b) => selectedIds.has(b.id));
+    } else if (session?.bankAccounts && session.bankAccounts.length > 0) {
+      activeBanks = session.bankAccounts;
+    } else {
+      activeBanks = allBanks;
+    }
+
+    if (session?.selectedEWalletIds !== undefined) {
+      isCustomSelection = true;
+      const selectedIds = new Set(session.selectedEWalletIds);
+      const fromSettings = allWallets.filter((w) => selectedIds.has(w.id));
+      activeWallets =
+        fromSettings.length > 0
+          ? fromSettings
+          : (session.eWallets || []).filter((w) => selectedIds.has(w.id));
+    } else if (session?.eWallets && session.eWallets.length > 0) {
+      activeWallets = session.eWallets;
+    } else {
+      activeWallets = allWallets;
+    }
+
+    const formattedInfo = this.formatPaymentSummary(activeBanks, activeWallets);
+
+    let selectedQrisAccount: SavedQrisAccount | null = null;
+    if (session?.selectedQrisId) {
+      selectedQrisAccount = allQris.find((q) => q.id === session.selectedQrisId) || null;
+    }
+    if (!selectedQrisAccount && session?.merchantQrisPayload) {
+      selectedQrisAccount = allQris.find((q) => q.payload === session.merchantQrisPayload) || null;
+    }
+    if (!selectedQrisAccount) {
+      selectedQrisAccount = this.getDefaultQrisAccount();
+    }
+
+    const availableQris =
+      selectedQrisAccount?.payload || session?.merchantQrisPayload || this.getDefaultQris() || null;
+    const availableQrisName =
+      selectedQrisAccount?.name ||
+      session?.merchantQrisName ||
+      (selectedQrisAccount?.merchantName ? `QRIS (${selectedQrisAccount.merchantName})` : 'QRIS');
+    const hasQris = Boolean(availableQris);
+    const includeQris = session?.includeQris === false ? false : hasQris;
+
+    const fallbackInfo = isCustomSelection
+      ? ''
+      : session?.bankPaymentInfo || this.getBankPaymentInfo() || '';
+
+    return {
+      bankAccounts: activeBanks,
+      eWallets: activeWallets,
+      formattedInfo: formattedInfo || fallbackInfo,
+      isCustomSelection,
+      includeQris,
+      hasQris,
+      qrisPayload: includeQris ? availableQris : null,
+      qrisName: includeQris ? availableQrisName : null,
+      qrisAccount: selectedQrisAccount,
+      allQrisAccounts: allQris,
+    };
+  },
+
+  updateFormattedPaymentInfo(): string {
+    const formatted = this.formatPaymentSummary();
+    if (formatted) {
+      localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), formatted);
+    }
+    return formatted;
+  },
+
+  getBankPaymentInfo(): string {
+    try {
+      const direct = localStorage.getItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO));
+      if (direct) return direct;
+      return this.updateFormattedPaymentInfo();
+    } catch {
+      return '';
+    }
+  },
+
+  saveBankPaymentInfo(info: string): void {
+    try {
+      localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), info);
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save bank info:', e);
+    }
+  },
+
+  getSavedPersons(): SavedPerson[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.SAVED_PERSONS));
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  savePerson(person: SavedPerson): void {
+    try {
+      const current = this.getSavedPersons();
+      const index = current.findIndex(
+        (p) => p.id === person.id || p.name.toLowerCase() === person.name.toLowerCase()
+      );
+      if (index >= 0) {
+        current[index] = { ...current[index], ...person };
+      } else {
+        current.unshift(person);
+      }
+      localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(current));
+      this.addRecentMember(person.name);
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save person:', e);
+    }
+  },
+
+  deletePerson(personId: string): void {
+    try {
+      const current = this.getSavedPersons().filter((p) => p.id !== personId);
+      localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(current));
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to delete person:', e);
+    }
+  },
+
+  getSavedCircles(): SavedCircle[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.SAVED_CIRCLES));
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveCircle(circle: SavedCircle): void {
+    try {
+      const current = this.getSavedCircles();
+      const index = current.findIndex((c) => c.id === circle.id);
+      if (index >= 0) {
+        current[index] = circle;
+      } else {
+        current.unshift(circle);
+      }
+      localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(current));
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to save circle:', e);
+    }
+  },
+
+  deleteCircle(circleId: string): void {
+    try {
+      const current = this.getSavedCircles().filter((c) => c.id !== circleId);
+      localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(current));
+      this.syncUserSettingsToCloud();
+    } catch (e) {
+      console.error('Failed to delete circle:', e);
+    }
+  },
+
+  getRecentMembers(): string[] {
+    try {
+      const data = localStorage.getItem(nsKey(BASE_KEYS.RECENT_MEMBERS));
+      return data ? JSON.parse(data) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  addRecentMember(name: string): void {
+    try {
+      const current = this.getRecentMembers();
+      const trimmed = name.trim();
+      if (trimmed && !current.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
+        const updated = [trimmed, ...current].slice(0, 20);
+        localStorage.setItem(nsKey(BASE_KEYS.RECENT_MEMBERS), JSON.stringify(updated));
+        this.syncUserSettingsToCloud();
+      }
+    } catch (e) {
+      console.error('Failed to save recent member:', e);
+    }
+  },
+
+  syncUserSettingsToCloud(): void {
+    if (!activeGoogleUid) return;
+    const payload = {
+      defaultQrisPayload: this.getDefaultQris(),
+      defaultQrisMerchantName: this.getDefaultQrisMerchant(),
+      defaultQrisId: this.getDefaultQrisAccount()?.id,
+      qrisAccounts: this.getQrisAccounts(),
+      bankAccounts: this.getBankAccounts(),
+      eWallets: this.getEWallets(),
+      bankPaymentInfo: this.getBankPaymentInfo(),
+      recentMembers: this.getRecentMembers(),
+      savedPersons: this.getSavedPersons(),
+      savedCircles: this.getSavedCircles(),
+    };
+    getFirebaseService()
+      .then((fb) => fb.saveUserSettings(payload))
+      .catch(() => {});
+  },
+
+  async syncSettingsFromCloud(): Promise<void> {
+    if (!activeGoogleUid) return;
+    try {
+      const fb = await getFirebaseService();
+      const cloudSettings = await fb.getUserSettings(activeGoogleUid);
+      if (!cloudSettings) return;
+
+      if (cloudSettings.savedCircles && Array.isArray(cloudSettings.savedCircles)) {
+        const localCircles = this.getSavedCircles();
+        if (localCircles.length === 0 && cloudSettings.savedCircles.length > 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(cloudSettings.savedCircles));
+        }
+      }
+
+      if (cloudSettings.savedPersons && Array.isArray(cloudSettings.savedPersons)) {
+        const localPersons = this.getSavedPersons();
+        if (localPersons.length === 0 && cloudSettings.savedPersons.length > 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(cloudSettings.savedPersons));
+        }
+      }
+
+      if (cloudSettings.bankAccounts && Array.isArray(cloudSettings.bankAccounts)) {
+        const localBanks = this.getBankAccounts();
+        if (localBanks.length === 0 && cloudSettings.bankAccounts.length > 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.BANK_ACCOUNTS), JSON.stringify(cloudSettings.bankAccounts));
+        }
+      }
+
+      if (cloudSettings.eWallets && Array.isArray(cloudSettings.eWallets)) {
+        const localWallets = this.getEWallets();
+        if (localWallets.length === 0 && cloudSettings.eWallets.length > 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.E_WALLETS), JSON.stringify(cloudSettings.eWallets));
+        }
+      }
+
+      if (
+        cloudSettings.qrisAccounts &&
+        Array.isArray(cloudSettings.qrisAccounts) &&
+        cloudSettings.qrisAccounts.length > 0
+      ) {
+        const localQris = this.getQrisAccounts();
+        if (localQris.length === 0) {
+          localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify(cloudSettings.qrisAccounts));
+          if (cloudSettings.defaultQrisId) {
+            localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), cloudSettings.defaultQrisId);
+          }
+        }
+      }
+
+      if (cloudSettings.defaultQrisPayload && !this.getDefaultQris()) {
+        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), cloudSettings.defaultQrisPayload);
+      }
+      if (cloudSettings.defaultQrisMerchantName && !this.getDefaultQrisMerchant()) {
+        localStorage.setItem(
+          nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT),
+          cloudSettings.defaultQrisMerchantName
+        );
+      }
+      if (cloudSettings.bankPaymentInfo && !this.getBankPaymentInfo()) {
+        localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), cloudSettings.bankPaymentInfo);
+      }
+    } catch (err) {
+      console.warn('Sync settings from cloud error:', err);
+    }
+  },
+
+  clearLocalUserData(): void {
+    this.onUserLogout();
+  },
+};

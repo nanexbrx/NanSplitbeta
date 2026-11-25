@@ -1,0 +1,99 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "hub_registry": {
+      "$ownerUid": {
+        "$shareToken": {
+          ".read": "root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true || (auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous')",
+          ".write": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous' && $shareToken.matches(/^[A-Za-z0-9_-]{32,64}$/)",
+          ".validate": "newData.hasChildren(['isActive', 'sessionId', 'updatedAt', 'members']) && newData.child('isActive').isBoolean() && newData.child('sessionId').isString() && newData.child('sessionId').val().length >= 1 && newData.child('sessionId').val().length <= 120 && newData.child('updatedAt').isNumber()",
+          "isActive": {
+            ".validate": "newData.isBoolean()"
+          },
+          "sessionId": {
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber()"
+          },
+          "members": {
+            "$memberId": {
+              ".validate": "newData.isBoolean() && newData.val() === true"
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+
+    "hub_receipts": {
+      "$ownerUid": {
+        "$shareToken": {
+          ".write": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous' && $shareToken.matches(/^[A-Za-z0-9_-]{32,64}$/)",
+          "$receiptId": {
+            ".read": "root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true || (auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous')",
+            ".validate": "$receiptId.matches(/^rec_[A-Za-z0-9_-]{1,76}$/) && newData.hasChildren(['receiptId', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) && newData.child('receiptId').val() === $receiptId && newData.child('mimeType').val() === 'image/jpeg' && newData.child('sizeBytes').isNumber() && newData.child('sizeBytes').val() > 0 && newData.child('sizeBytes').val() <= 204800 && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length >= 160 && newData.child('dataUrl').val().length <= 285000 && newData.child('dataUrl').val().beginsWith('data:image/jpeg;base64,') && newData.child('updatedAt').isNumber()",
+            "receiptId": { ".validate": "newData.isString()" },
+            "dataUrl": { ".validate": "newData.isString()" },
+            "mimeType": { ".validate": "newData.isString()" },
+            "sizeBytes": { ".validate": "newData.isNumber()" },
+            "updatedAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    },
+
+    "hub_proofs": {
+      "$ownerUid": {
+        "$shareToken": {
+          ".read": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous'",
+          ".write": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous' && $shareToken.matches(/^[A-Za-z0-9_-]{32,64}$/)",
+          "$memberId": {
+            "$visitorUid": {
+              ".read": "auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous'))",
+              "$slotId": {
+                ".write": "!data.exists() && newData.exists() && auth != null && auth.uid === $visitorUid && ($slotId === 'slot_1' || $slotId === 'slot_2' || $slotId === 'slot_3') && $shareToken.matches(/^[A-Za-z0-9_-]{32,64}$/) && root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true && root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/members/' + $memberId).val() === true",
+                ".validate": "newData.hasChildren(['proofId', 'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName', 'visitorUid', 'slotId', 'imageDataUrl', 'mimeType', 'sizeBytes', 'payloadSha256', 'status', 'aiHintStatus', 'submittedAt']) && newData.child('proofId').isString() && newData.child('proofId').val().matches(/^prf_[A-Za-z0-9_-]{12,80}$/) && newData.child('shareToken').val() === $shareToken && newData.child('sessionId').isString() && newData.child('sessionId').val().length >= 1 && newData.child('sessionId').val().length <= 120 && newData.child('ownerUid').val() === $ownerUid && newData.child('memberId').val() === $memberId && newData.child('memberName').isString() && newData.child('memberName').val().length >= 1 && newData.child('memberName').val().length <= 100 && newData.child('visitorUid').val() === $visitorUid && newData.child('slotId').val() === $slotId && ($slotId === 'slot_1' || $slotId === 'slot_2' || $slotId === 'slot_3') && newData.child('mimeType').val() === 'image/jpeg' && newData.child('sizeBytes').isNumber() && newData.child('sizeBytes').val() > 0 && newData.child('sizeBytes').val() <= 204800 && newData.child('imageDataUrl').isString() && newData.child('imageDataUrl').val().length >= 160 && newData.child('imageDataUrl').val().length <= 285000 && newData.child('imageDataUrl').val().beginsWith('data:image/jpeg;base64,') && newData.child('payloadSha256').isString() && newData.child('payloadSha256').val().matches(/^[a-f0-9]{64}$/) && newData.child('submittedAt').isNumber() && (auth.uid === $ownerUid || (!data.exists() && newData.child('status').val() === 'pending_review' && newData.child('aiHintStatus').val() === 'not_requested' && !newData.child('aiHint').exists() && !newData.child('reviewedByUid').exists() && !newData.child('reviewedAt').exists() && !newData.child('reviewNote').exists())) && (newData.child('status').val() === 'pending_review' || newData.child('status').val() === 'approved' || newData.child('status').val() === 'rejected') && (newData.child('aiHintStatus').val() === 'not_requested' || newData.child('aiHintStatus').val() === 'available' || newData.child('aiHintStatus').val() === 'unavailable' || newData.child('aiHintStatus').val() === 'rate_limited')",
+                "proofId": { ".validate": "newData.isString()" },
+                "shareToken": { ".validate": "newData.isString()" },
+                "sessionId": { ".validate": "newData.isString()" },
+                "ownerUid": { ".validate": "newData.isString()" },
+                "memberId": { ".validate": "newData.isString()" },
+                "memberName": { ".validate": "newData.isString()" },
+                "visitorUid": { ".validate": "newData.isString()" },
+                "slotId": { ".validate": "newData.isString()" },
+                "imageDataUrl": { ".validate": "newData.isString()" },
+                "mimeType": { ".validate": "newData.isString()" },
+                "sizeBytes": { ".validate": "newData.isNumber()" },
+                "payloadSha256": { ".validate": "newData.isString()" },
+                "status": { ".validate": "newData.isString()" },
+                "senderNote": { ".validate": "newData.isString() && newData.val().length <= 200" },
+                "aiHintStatus": { ".validate": "newData.isString()" },
+                "aiHint": {
+                  ".validate": "auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous'",
+                  "detectedAmount": { ".validate": "newData.isNumber()" },
+                  "detectedSender": { ".validate": "newData.isString() && newData.val().length <= 120" },
+                  "detectedBankOrWallet": { ".validate": "newData.isString() && newData.val().length <= 80" },
+                  "detectedTimestamp": { ".validate": "newData.isString() && newData.val().length <= 80" },
+                  "confidence": { ".validate": "newData.val() === 'high' || newData.val() === 'medium' || newData.val() === 'low'" },
+                  "notes": { ".validate": "newData.isString() && newData.val().length <= 200" },
+                  "$other": { ".validate": false }
+                },
+                "submittedAt": { ".validate": "newData.isNumber()" },
+                "reviewedByUid": { ".validate": "auth.uid === $ownerUid && newData.val() === $ownerUid" },
+                "reviewedAt": { ".validate": "auth.uid === $ownerUid && newData.isNumber()" },
+                "reviewNote": { ".validate": "auth.uid === $ownerUid && newData.isString() && newData.val().length <= 300" },
+                "$other": { ".validate": false }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

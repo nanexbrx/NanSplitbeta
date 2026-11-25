@@ -1,0 +1,728 @@
+import React, { useState, useRef } from 'react';
+import { Camera, Upload, Edit3, Sparkles, AlertCircle, ArrowLeft, RefreshCw, FileText, Clipboard, Check } from 'lucide-react';
+import { BillSession, Receipt, ReceiptItem } from '../types';
+import { compressImageToJpegLimit, MAX_STORAGE_IMAGE_BYTES, ReceiptImageStore } from '../services/receiptImageStore';
+
+interface ReceiptScannerStepProps {
+  session: BillSession;
+  receiptNumber: number;
+  onReceiptReady: (receipt: Receipt) => void;
+  onBack: () => void;
+}
+
+export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
+  session,
+  receiptNumber,
+  onReceiptReady,
+  onBack,
+}) => {
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanStepMessage, setScanStepMessage] = useState('Menganalisis struk...');
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
+  const [compressionMetrics, setCompressionMetrics] = useState<{ originalKB: number; compressedKB: number } | null>(null);
+
+  // Pre-scan stage state (Fitur 2: Natural Language Contextual Receipt Processing)
+  const [isPreScanStage, setIsPreScanStage] = useState(false);
+  const [userInstructions, setUserInstructions] = useState('');
+
+  // Fallback modal: Paste text from WhatsApp / GoFood / GrabFood / SMS
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pastedText, setPastedText] = useState('');
+  const [pastedMerchant, setPastedMerchant] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+
+  // Auto-compress image to optimal JPEG <= 200 KB for both Gemini AI OCR and RTDB Payment Hub
+  const processImageFile = async (file: File): Promise<string> => {
+    const originalKB = Math.round(file.size / 1024);
+    const compressed = await compressImageToJpegLimit(file, MAX_STORAGE_IMAGE_BYTES);
+    const approximateCompressedKB = Math.max(1, Math.round(compressed.sizeBytes / 1024));
+    setCompressionMetrics({ originalKB, compressedKB: approximateCompressedKB });
+    return compressed.dataUrl;
+  };
+
+  // Called when user selects or captures a photo: loads preview & pauses at instruction stage
+  const handleSelectImage = async (file: File) => {
+    try {
+      setLastUploadedFile(file);
+      setScanError(null);
+      const base64Data = await processImageFile(file);
+      setPreviewImage(base64Data);
+      setIsPreScanStage(true);
+    } catch (err: any) {
+      setScanError(err?.message || 'Gagal memuat gambar struk.');
+    }
+  };
+
+  // Triggered when user clicks "Process Receipt" / "Proses Struk dengan AI"
+  const handleExecuteScan = async () => {
+    if (!previewImage) return;
+
+    try {
+      setIsScanning(true);
+      setScanError(null);
+      setScanStepMessage('Gemini AI sedang membaca menu, mendeteksi semua biaya, dan menerapkan instruksi Anda...');
+
+      let response: Response | null = null;
+      let lastFetchErr: any = null;
+
+      // Resilient fetch with automatic single retry for transient socket drops
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 85000);
+
+        try {
+          if (attempt > 1) {
+            setScanStepMessage('Menghubungkan ulang ke server (percobaan 2)...');
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+
+          response = await fetch('/api/scan-receipt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: previewImage,
+              mimeType: 'image/jpeg',
+              userInstructions: userInstructions.trim() || undefined,
+            }),
+            signal: controller.signal,
+          });
+
+          clearTimeout(timeoutId);
+          if (response) {
+            break;
+          }
+        } catch (fetchErr: any) {
+          clearTimeout(timeoutId);
+          lastFetchErr = fetchErr;
+          if (fetchErr?.name === 'AbortError') {
+            break;
+          }
+          console.warn(`Scan fetch attempt ${attempt} warning:`, fetchErr);
+        }
+      }
+
+      if (!response) {
+        if (lastFetchErr?.name === 'AbortError') {
+          throw new Error('Waktu tunggu pemrosesan struk habis. Silakan klik "Coba Scan Ulang" atau gunakan opsi Tempel Teks / Input Manual.');
+        }
+        throw new Error('Koneksi terputus saat mengunggah struk. Silakan klik "Coba Scan Ulang" di bawah atau gunakan opsi Tempel Teks / Manual.');
+      }
+
+      setScanStepMessage('Struk terdeteksi! Mengisi nama merchant, rincian biaya, dan pesanan...');
+
+      const responseText = await response.text();
+      let result: any = null;
+      try {
+        result = JSON.parse(responseText);
+      } catch (jsonErr) {
+        if (response.status === 413) {
+          throw new Error('Ukuran foto struk terlalu besar. Silakan pilih foto lain atau gunakan Input Teks / Manual.');
+        }
+        if (response.status === 504 || response.status === 502) {
+          throw new Error('Waktu tunggu koneksi server habis saat memproses struk. Silakan coba scan ulang.');
+        }
+        throw new Error('Server mengembalikan respons yang tidak terduga. Silakan coba scan ulang atau gunakan Fallback Input Teks.');
+      }
+
+      if (!response.ok || !result.success) {
+        throw new Error(result?.error || 'Gagal memproses struk belanja.');
+      }
+
+      const data = result.data;
+
+      // Transform extracted items into internal Receipt structure
+      const items: ReceiptItem[] = (data.items || []).map((itm: any, index: number) => ({
+        id: `item_${Date.now()}_${index}`,
+        name: itm.name || `Item #${index + 1}`,
+        quantity: itm.quantity || 1,
+        unitPrice: itm.unitPrice || Math.round((itm.totalPrice || 0) / (itm.quantity || 1)),
+        totalPrice: itm.totalPrice || (itm.quantity || 1) * (itm.unitPrice || 0),
+        allocations: [],
+        confidence: itm.confidence || 'high',
+      }));
+
+      if (items.length === 0) {
+        if ((data.grandTotal && data.grandTotal > 0) || (data.subtotal && data.subtotal > 0)) {
+          const totalVal = data.grandTotal || data.subtotal;
+          items.push({
+            id: `item_${Date.now()}_0`,
+            name: 'Total Belanja Struk',
+            quantity: 1,
+            unitPrice: totalVal,
+            totalPrice: totalVal,
+            allocations: [],
+            confidence: 'medium',
+          });
+        } else {
+          throw new Error(
+            'Teks atau menu pada struk tidak terbaca jelas. Pastikan foto tegak, tidak blur, atau silakan gunakan opsi "Tempel Teks" / "Isi Manual" di bawah.'
+          );
+        }
+      }
+
+      const subtotal =
+        data.subtotal || items.reduce((acc, itm) => acc + itm.totalPrice, 0);
+      const tax = data.tax || 0;
+      const serviceCharge = data.serviceCharge || 0;
+      const discount = data.discount || 0;
+      const additionalFees = data.additionalFees || 0;
+      const grandTotal =
+        data.grandTotal || subtotal + tax + serviceCharge + additionalFees - discount;
+
+      const detectedMerchant = (data.merchantName || '').trim();
+      const isGeneric =
+        !detectedMerchant ||
+        detectedMerchant.toLowerCase() === 'resto / merchant' ||
+        detectedMerchant.toLowerCase() === 'merchant' ||
+        detectedMerchant.toLowerCase() === 'resto';
+      const finalMerchantName = isGeneric ? 'Resto / Merchant' : detectedMerchant;
+      const receiptLabel = isGeneric ? `Struk #${receiptNumber}` : detectedMerchant;
+
+      const newReceiptId = `rec_${Date.now()}`;
+      await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
+
+      const newReceipt: Receipt = {
+        id: newReceiptId,
+        name: receiptLabel,
+        merchantName: finalMerchantName,
+        date: data.date || new Date().toISOString().split('T')[0],
+        currency: session.currency || 'IDR',
+        hasReceiptImage: true,
+        items,
+        subtotal,
+        tax,
+        serviceCharge,
+        discount,
+        additionalFees,
+        charges: data.charges || [],
+        userContext: userInstructions.trim() || undefined,
+        aiInterpretations: {
+          appliedInterpretations: data.appliedInterpretations,
+          unresolvedAmbiguities: data.unresolvedAmbiguities,
+          validationWarnings: data.validationWarnings,
+        },
+        grandTotal,
+        feeDistribution: 'proportional',
+        discountDistribution: 'proportional',
+      };
+
+      setIsPreScanStage(false);
+      onReceiptReady(newReceipt);
+    } catch (err: any) {
+      console.warn('Scan notice:', err?.message || err);
+      setScanError(
+        err?.message ||
+          'Struk belum berhasil terbaca secara otomatis. Jangan khawatir! Anda bisa mencoba scan ulang, tempel teks dari chat/e-receipt, atau input menu langsung.'
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      handleSelectImage(file);
+    }
+  };
+
+  const handleAppendInstructionChip = (text: string) => {
+    setUserInstructions((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return text;
+      return `${trimmed}. ${text}`;
+    });
+  };
+
+  // Fallback: Parse pasted text from WhatsApp / Notes / Grab / GoFood
+  const handleParsePastedText = () => {
+    if (!pastedText.trim()) return;
+
+    const lines = pastedText.split('\n').map((l) => l.trim()).filter(Boolean);
+    const parsedItems: ReceiptItem[] = [];
+
+    lines.forEach((line, idx) => {
+      // Find all numbers in the line that look like prices (e.g. 25000, 25.000, 25,000)
+      const cleanLine = line.replace(/rp\.?/gi, '').trim();
+      const match = cleanLine.match(/^(.*?)(?:\s+(\d+)\s*x)?\s+([\d.,]+)$/i) ||
+                    cleanLine.match(/^(.*?)\s+([\d.,]+)\s*(?:x\s*(\d+))?$/i);
+
+      if (match) {
+        const name = (match[1] || `Item #${idx + 1}`).trim();
+        const priceStr = (match[3] || match[2] || '').replace(/[.,]/g, '');
+        const unitPrice = parseInt(priceStr, 10) || 0;
+        const qty = parseInt(match[2] || match[3] || '1', 10) || 1;
+
+        if (unitPrice > 0) {
+          parsedItems.push({
+            id: `item_paste_${Date.now()}_${idx}`,
+            name,
+            quantity: qty,
+            unitPrice,
+            totalPrice: unitPrice * qty,
+            allocations: [],
+            confidence: 'high',
+          });
+        }
+      } else {
+        // Simple fallback extraction
+        const numbers = cleanLine.match(/\d[\d.,]*/g);
+        if (numbers && numbers.length > 0) {
+          const lastNum = numbers[numbers.length - 1].replace(/[.,]/g, '');
+          const price = parseInt(lastNum, 10) || 0;
+          const name = cleanLine.replace(numbers[numbers.length - 1], '').trim() || `Item #${idx + 1}`;
+          if (price > 100) {
+            parsedItems.push({
+              id: `item_paste_${Date.now()}_${idx}`,
+              name,
+              quantity: 1,
+              unitPrice: price,
+              totalPrice: price,
+              allocations: [],
+              confidence: 'medium',
+            });
+          }
+        }
+      }
+    });
+
+    const itemsToUse = parsedItems.length > 0 ? parsedItems : [
+      {
+        id: `item_paste_${Date.now()}_0`,
+        name: 'Item 1',
+        quantity: 1,
+        unitPrice: 50000,
+        totalPrice: 50000,
+        allocations: [],
+      },
+    ];
+
+    const subtotal = itemsToUse.reduce((acc, itm) => acc + itm.totalPrice, 0);
+
+    const userPastedMerchant = pastedMerchant.trim();
+    const finalMerchantName = userPastedMerchant || 'Resto / Toko';
+    const receiptLabel = userPastedMerchant || `Struk #${receiptNumber}`;
+
+    const newReceipt: Receipt = {
+      id: `rec_${Date.now()}`,
+      name: receiptLabel,
+      merchantName: finalMerchantName,
+      date: new Date().toISOString().split('T')[0],
+      currency: session.currency || 'IDR',
+      items: itemsToUse,
+      subtotal,
+      tax: 0,
+      serviceCharge: 0,
+      discount: 0,
+      additionalFees: 0,
+      grandTotal: subtotal,
+      feeDistribution: 'proportional',
+      discountDistribution: 'proportional',
+    };
+
+    setShowPasteModal(false);
+    onReceiptReady(newReceipt);
+  };
+
+  // Manual entry fallback
+  const handleManualEntry = () => {
+    const defaultLabel = `Struk #${receiptNumber}`;
+    const emptyReceipt: Receipt = {
+      id: `rec_${Date.now()}`,
+      name: defaultLabel,
+      merchantName: defaultLabel,
+      date: new Date().toISOString().split('T')[0],
+      currency: session.currency || 'IDR',
+      items: [
+        {
+          id: `item_${Date.now()}_1`,
+          name: 'Menu 1',
+          quantity: 1,
+          unitPrice: 35000,
+          totalPrice: 35000,
+          allocations: [],
+        },
+      ],
+      subtotal: 35000,
+      tax: 0,
+      serviceCharge: 0,
+      discount: 0,
+      additionalFees: 0,
+      grandTotal: 35000,
+      feeDistribution: 'proportional',
+      discountDistribution: 'proportional',
+    };
+
+    onReceiptReady(emptyReceipt);
+  };
+
+  return (
+    <div className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+      {/* Header */}
+      <div>
+        <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-1">
+          Langkah 3 • Tambah Struk #{receiptNumber}
+        </div>
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+          Upload atau Masukkan Struk
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Foto struk akan otomatis mengisi nama merchant ke sesi split bill serta mengekstrak rincian menu secara cerdas.
+        </p>
+      </div>
+
+      {/* Hidden inputs for Camera and File upload */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+
+      {/* Scanning loading card */}
+      {isScanning ? (
+        <div className="bg-[#0F172A] text-white rounded-2xl p-8 text-center space-y-4 shadow-lg border border-slate-800">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto border border-indigo-500/30">
+            <Sparkles className="w-7 h-7 animate-spin" />
+          </div>
+          <div>
+            <h3 className="text-lg font-bold">Memindai Struk dengan Gemini AI</h3>
+            <p className="text-xs text-slate-300 mt-1">{scanStepMessage}</p>
+            {compressionMetrics && (
+              <div className="inline-flex items-center gap-1.5 mt-3 px-2.5 py-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full text-[11px] font-medium">
+                <span>⚡ Auto-compressed: {compressionMetrics.originalKB} KB → {compressionMetrics.compressedKB} KB</span>
+              </div>
+            )}
+          </div>
+          <div className="w-48 h-1.5 bg-slate-800 rounded-full mx-auto overflow-hidden">
+            <div className="w-full h-full bg-indigo-500 animate-pulse" />
+          </div>
+        </div>
+      ) : null}
+
+      {/* Error state card with MULTIPLE fallbacks */}
+      {scanError && !isScanning && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-rose-900">Pembacaan Struk Terkendala</h3>
+              <p className="text-xs text-rose-700 leading-relaxed">{scanError}</p>
+            </div>
+          </div>
+
+          <div className="bg-white/80 rounded-xl p-3 border border-rose-200 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+              Pilihan Solusi Cepat (Fallback):
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {previewImage && (
+                <button
+                  type="button"
+                  onClick={handleExecuteScan}
+                  className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>1. Coba Scan Ulang</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowPasteModal(true)}
+                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+              >
+                <Clipboard className="w-3.5 h-3.5" />
+                <span>2. Tempel Teks / Chat WA</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleManualEntry}
+                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>3. Isi Manual</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-scan Contextual Instruction Stage (Fitur 2) */}
+      {isPreScanStage && previewImage && !isScanning && (
+        <div className="bg-white border-2 border-indigo-500/30 rounded-2xl p-5 sm:p-6 shadow-md space-y-5 animate-in fade-in duration-150">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                <Sparkles className="w-3 h-3" />
+                Foto Struk Terpilih
+              </span>
+              <h2 className="text-lg font-bold text-slate-900 mt-1">
+                Beri Instruksi Tambahan ke AI
+              </h2>
+              <p className="text-xs text-slate-500">
+                Tulis konteks khusus agar Gemini AI memproses struk persis seperti yang Anda inginkan sebelum pembacaan dimulai.
+              </p>
+            </div>
+
+            {/* Thumbnail */}
+            <div className="relative group shrink-0">
+              <img
+                src={previewImage}
+                alt="Preview struk"
+                className="w-16 h-20 object-cover rounded-xl border border-slate-200 shadow-xs"
+              />
+              {compressionMetrics && (
+                <span className="absolute -bottom-1.5 -right-1 px-1 py-0.5 bg-slate-900/80 text-[9px] text-white rounded font-mono">
+                  {compressionMetrics.compressedKB}KB
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Context Textarea */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+              Instruksi Struk (Opsional):
+            </label>
+            <textarea
+              rows={3}
+              value={userInstructions}
+              onChange={(e) => setUserInstructions(e.target.value)}
+              placeholder='Contoh: "Diskon 20rb berlaku untuk semua", "Biaya packaging dibagi rata", "Service charge dibagi proporsional", "Harga sudah termasuk PB1"...'
+              className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 outline-none transition-all"
+            />
+
+            {/* Suggested Quick Chips */}
+            <div>
+              <div className="text-[11px] font-semibold text-slate-500 mb-1.5">
+                Saran Cepat:
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  '📦 Biaya packaging dibagi rata',
+                  '🏷️ Diskon berlaku untuk seluruh pesanan',
+                  '🧾 Harga makanan sudah termasuk PB1 (Tax Inc)',
+                  '🛵 Ongkir dibagi rata semua orang',
+                  '☕ Service charge proporsional harga pesanan',
+                  '🚫 Jangan masukkan biaya parkir',
+                ].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => handleAppendInstructionChip(chip)}
+                    className="text-[11px] font-medium px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-slate-700 border border-slate-200/80 rounded-lg transition-colors cursor-pointer"
+                  >
+                    + {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Pre-scan Actions */}
+          <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                setIsPreScanStage(false);
+                setPreviewImage(null);
+              }}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+            >
+              Ganti Foto
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExecuteScan}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Proses Struk dengan AI</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Options Grid */}
+      {!isScanning && !isPreScanStage && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Option 1: Take Photo */}
+            <button
+              id="scan-camera-btn"
+              type="button"
+              onClick={() => cameraInputRef.current?.click()}
+              className="p-5 bg-white hover:bg-slate-50 border-2 border-indigo-500/40 hover:border-indigo-600 rounded-2xl text-left transition-all group flex flex-col justify-between shadow-xs cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-700 group-hover:bg-indigo-600 group-hover:text-white transition-colors flex items-center justify-center mb-3 shadow-xs">
+                <Camera className="w-6 h-6" />
+              </div>
+              <div>
+                <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-md mb-1.5">
+                  Kamera Handphone
+                </span>
+                <h3 className="font-bold text-slate-900 text-base">Foto Struk Langsung</h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-normal">
+                  Ambil foto struk kertas dengan kamera perangkat. Otomatis dikompres & dibaca AI.
+                </p>
+              </div>
+            </button>
+
+            {/* Option 2: Upload Image */}
+            <button
+              id="scan-upload-btn"
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="p-5 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-2xl text-left transition-all group flex flex-col justify-between shadow-xs cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-700 group-hover:bg-slate-900 group-hover:text-white transition-colors flex items-center justify-center mb-3 shadow-xs">
+                <Upload className="w-6 h-6" />
+              </div>
+              <div>
+                <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md mb-1.5">
+                  Galeri / File
+                </span>
+                <h3 className="font-bold text-slate-900 text-base">Pilih Dari Galeri</h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-normal">
+                  Upload screenshot e-struk atau foto struk dari album foto Anda.
+                </p>
+              </div>
+            </button>
+          </div>
+
+          {/* Fallback Option 1: Paste Text from WA/Chat */}
+          <button
+            type="button"
+            onClick={() => setShowPasteModal(true)}
+            className="w-full p-4 bg-white hover:bg-indigo-50/50 border border-indigo-200 rounded-2xl text-left transition-all flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                <Clipboard className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-900 text-sm">Tempel Teks Struk / Chat WA</h3>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                    Sangat Cepat
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Salin rincian pesanan dari chat WhatsApp, GoFood, atau GrabFood langsung jadi split bill.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-indigo-600 shrink-0">Tempel →</span>
+          </button>
+
+          {/* Fallback Option 2: Manual Entry */}
+          <button
+            id="scan-manual-btn"
+            type="button"
+            onClick={handleManualEntry}
+            className="w-full p-4 bg-white hover:bg-slate-50 border border-slate-200 rounded-2xl text-left transition-all flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <Edit3 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm">Input Menu Manual</h3>
+                <p className="text-xs text-slate-500">
+                  Ketik nama menu, porsi, dan nominal harga sendiri tanpa gambar.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-indigo-600 shrink-0">Mulai →</span>
+          </button>
+        </div>
+      )}
+
+      {/* Fallback Paste Text Modal */}
+      {showPasteModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Tempel Teks Struk / Chat WhatsApp</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Format fleksibel per baris: nama menu diikuti harga (contoh: "Nasi Goreng 35000" atau "Es Teh 8000 x 2").
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Tempat / Resto (Opsional)</label>
+                <input
+                  type="text"
+                  value={pastedMerchant}
+                  onChange={(e) => setPastedMerchant(e.target.value)}
+                  placeholder="Contoh: Kopi Kenangan / Warung Padang"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Teks Pesanan / Struk</label>
+                <textarea
+                  rows={6}
+                  value={pastedText}
+                  onChange={(e) => setPastedText(e.target.value)}
+                  placeholder={`Contoh:\nAyam Geprek Sambal Matah 28000\nNasi Putih 6000 x 2\nEs Teh Manis 5000`}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowPasteModal(false)}
+                className="flex-1 py-2.5 px-4 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!pastedText.trim()}
+                onClick={handleParsePastedText}
+                className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors shadow-xs"
+              >
+                Ekstrak Menu Sekarang
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Back button */}
+      <div className="pt-4 border-t border-slate-200">
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors flex items-center gap-1.5"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Kembali ke Daftar Anggota</span>
+        </button>
+      </div>
+    </div>
+  );
+};
