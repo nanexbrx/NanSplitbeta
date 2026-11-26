@@ -13,6 +13,7 @@ import {
   verifyProofVerificationReportSignature,
   serializeVerificationReportBounded,
   PROOF_REPORT_JSON_MAX_LEN,
+  parseIndonesianDateTime,
   type ProofExpectedContext,
   type ProofVerificationReport,
   type RawAiProofVerificationInput,
@@ -1000,7 +1001,8 @@ CRITICAL CHARGE DETECTION & CLASSIFICATION RULES:
 4. Total price for an item = quantity * unitPrice (unless an item-level discount is already deducted).
 5. Subtotal: Sum of ordered items before tax/service/fees.
 6. Grand Total: Final amount payable.
-7. Set confidence level ('high', 'medium', 'low') and explain any ambiguous charges in 'notes'.`;
+7. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).
+8. Set confidence level ('high', 'medium', 'low') and explain any ambiguous charges in 'notes'.`;
 
     const schemaConfig = {
       responseMimeType: 'application/json',
@@ -1008,7 +1010,10 @@ CRITICAL CHARGE DETECTION & CLASSIFICATION RULES:
         type: Type.OBJECT,
         properties: {
           merchantName: { type: Type.STRING, description: 'Store or restaurant name' },
-          date: { type: Type.STRING, description: 'Receipt date in YYYY-MM-DD if available' },
+          date: {
+            type: Type.STRING,
+            description: 'Printed receipt purchase date normalized to YYYY-MM-DD (convert Indonesian DD/MM/YY or DD/MM/YYYY carefully, e.g. 14/10/26 -> 2026-10-14; null if absent)',
+          },
           currency: { type: Type.STRING, description: 'Currency code, e.g. IDR, USD' },
           items: {
             type: Type.ARRAY,
@@ -1293,6 +1298,16 @@ CRITICAL CHARGE DETECTION & CLASSIFICATION RULES:
     }
     if (!parsedData.merchantName) parsedData.merchantName = 'Resto / Merchant';
     if (!parsedData.currency) parsedData.currency = 'IDR';
+    if (typeof parsedData.date === 'string' && parsedData.date.trim()) {
+      const normalizedDate = parseIndonesianDateTime(parsedData.date).calendarDateIso;
+      if (normalizedDate) {
+        parsedData.date = normalizedDate;
+      } else {
+        delete parsedData.date;
+      }
+    } else {
+      delete parsedData.date;
+    }
     if (!parsedData.subtotal && parsedData.items.length > 0) {
       parsedData.subtotal = parsedData.items.reduce((acc: number, itm: any) => acc + (itm.totalPrice || 0), 0);
     }

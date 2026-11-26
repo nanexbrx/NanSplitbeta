@@ -1261,19 +1261,18 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     </span>
                                   )}
                                   {report.billComparisonSummary.receiptDates &&
-                                  report.billComparisonSummary.receiptDates.length > 0 ? (
+                                  report.billComparisonSummary.receiptDates.length > 0 && (
                                     <span>
                                       Tgl Struk:{' '}
                                       <strong>{report.billComparisonSummary.receiptDates.join(', ')}</strong>
                                     </span>
-                                  ) : (
-                                    report.billComparisonSummary.billDates &&
-                                    report.billComparisonSummary.billDates.length > 0 && (
-                                      <span>
-                                        Tgl Struk/Bill:{' '}
-                                        <strong>{report.billComparisonSummary.billDates.join(', ')}</strong>
-                                      </span>
-                                    )
+                                  )}
+                                  {report.billComparisonSummary.billDates &&
+                                  report.billComparisonSummary.billDates.length > 0 && (
+                                    <span>
+                                      Tgl Bill:{' '}
+                                      <strong>{report.billComparisonSummary.billDates.join(', ')}</strong>
+                                    </span>
                                   )}
                                   {report.billComparisonSummary.dueDate && (
                                     <span>

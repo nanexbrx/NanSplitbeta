@@ -24,6 +24,7 @@ import {
   ReceiptScanProcessResult,
   ReceiptQuad,
 } from '../services/receiptScannerEnhancer';
+import { parseIndonesianDateTime } from '../../server/paymentHubHelpers';
 import { ReceiptCornerEditor } from './ReceiptCornerEditor';
 
 const SCAN_MODE_OPTIONS: Array<{
@@ -296,11 +297,18 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
       }
 
+      const parsedReceiptDate =
+        typeof data.date === 'string' && data.date.trim()
+          ? parseIndonesianDateTime(data.date).calendarDateIso || data.date.trim()
+          : '';
+      const fallbackDate =
+        session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+
       const newReceipt: Receipt = {
         id: newReceiptId,
         name: receiptLabel,
         merchantName: finalMerchantName,
-        date: data.date || new Date().toISOString().split('T')[0],
+        date: parsedReceiptDate || fallbackDate,
         currency: session.currency || 'IDR',
         hasReceiptImage: true,
         scanImageStatus: scanProcessResult?.status || 'original_fallback',
@@ -420,11 +428,14 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     const finalMerchantName = userPastedMerchant || 'Resto / Toko';
     const receiptLabel = userPastedMerchant || `Struk #${receiptNumber}`;
 
+    const fallbackDate =
+      session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+
     const newReceipt: Receipt = {
       id: `rec_${Date.now()}`,
       name: receiptLabel,
       merchantName: finalMerchantName,
-      date: new Date().toISOString().split('T')[0],
+      date: fallbackDate,
       currency: session.currency || 'IDR',
       items: itemsToUse,
       subtotal,
@@ -444,11 +455,13 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   // Manual entry fallback
   const handleManualEntry = () => {
     const defaultLabel = `Struk #${receiptNumber}`;
+    const fallbackDate =
+      session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
     const emptyReceipt: Receipt = {
       id: `rec_${Date.now()}`,
       name: defaultLabel,
       merchantName: defaultLabel,
-      date: new Date().toISOString().split('T')[0],
+      date: fallbackDate,
       currency: session.currency || 'IDR',
       items: [
         {

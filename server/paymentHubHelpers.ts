@@ -1812,22 +1812,32 @@ export function finalizeProofVerificationReport(
     )
   ).sort();
 
+  const explicitBillDates = Array.from(
+    new Set(
+      (context.billDates || [])
+        .map((d) => parseIndonesianDateTime(d).calendarDateIso)
+        .filter((d): d is string => Boolean(d))
+    )
+  ).sort();
+
   const normalizedDueDateIso = context.dueDate
     ? parseIndonesianDateTime(context.dueDate).calendarDateIso
     : null;
 
   const normalizedBillDates = Array.from(
-    new Set(
-      [
-        ...(context.billDates || []).map((d) => parseIndonesianDateTime(d).calendarDateIso),
-        ...normalizedReceiptDates,
-        ...(billCreatedDateIso ? [billCreatedDateIso] : []),
-      ].filter((d): d is string => Boolean(d))
-    )
+    new Set([
+      ...explicitBillDates,
+      ...normalizedReceiptDates,
+      ...(billCreatedDateIso ? [billCreatedDateIso] : []),
+    ])
+  ).sort();
+
+  const combinedExplicitPurchaseDates = Array.from(
+    new Set([...normalizedReceiptDates, ...explicitBillDates])
   ).sort();
 
   const referenceAnchorDates =
-    normalizedReceiptDates.length > 0 ? normalizedReceiptDates : normalizedBillDates;
+    combinedExplicitPurchaseDates.length > 0 ? combinedExplicitPurchaseDates : normalizedBillDates;
   const earliestAnchorIso = referenceAnchorDates[0] || null;
 
   const parsedTs = parseIndonesianDateTime(extracted.transactionTimestamp);

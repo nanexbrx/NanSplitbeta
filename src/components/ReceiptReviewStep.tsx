@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText } from 'lucide-react';
+import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText, Calendar } from 'lucide-react';
 import { Receipt, ReceiptItem, FeeDistributionMethod, Member, ReceiptCharge, ChargeCategory, ChargeType } from '../types';
 import { getReceiptEffectiveCharges } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
@@ -80,6 +80,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
   const [merchantName, setMerchantName] = useState(defaultMerchant);
   const [receiptName, setReceiptName] = useState(defaultLabel);
+  const [receiptDate, setReceiptDate] = useState(initialReceipt.date || '');
   const [isAutoSyncLabel, setIsAutoSyncLabel] = useState(isGenericInitialLabel || initialName === initialMerchant);
 
   const handleMerchantChange = (val: string) => {
@@ -332,6 +333,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
       scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
       merchantName: finalMerchant,
       name: finalReceiptName,
+      date: receiptDate.trim() || initialReceipt.date,
       items: cleanedItems,
       subtotal: computedSubtotal,
       charges: cleanedCharges,
@@ -498,6 +500,23 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                   : 'Label struk diubah secara kustom.'}
               </p>
             </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <label
+              htmlFor="receipt-review-date-input"
+              className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5"
+            >
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <span>Tanggal Transaksi Struk</span>
+            </label>
+            <input
+              id="receipt-review-date-input"
+              type="date"
+              value={receiptDate}
+              onChange={(e) => setReceiptDate(e.target.value)}
+              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+            />
           </div>
         </div>
 

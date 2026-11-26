@@ -1680,6 +1680,63 @@ async function runIntelligentAiVerificationTests() {
       false
     );
     assert.notEqual(missingDateReport.riskLevel, 'high');
+
+    // Regression: App created on 2026-11-26, initial bill/session date entered as 2026-10-14,
+    // receipt OCR missed date (or had fallback 2026-11-26), proof paid 15 Okt 2026 -> MUST be MATCH + Low Risk!
+    const mixedAnchorReport = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'ANIENDITHA PUTRI FAUZI',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '15 Okt 2026 • 10:34:06 WIB',
+        modelConfidence: 96,
+        modelRiskScore: 5,
+      },
+      {
+        ...qrisCtx,
+        billCreatedAt: Date.parse('2026-11-26T16:30:00+07:00'),
+        receiptDates: ['2026-11-26'],
+        billDates: ['2026-10-14', '2026-11-26'],
+      },
+      nov2026Now
+    );
+    assert.equal(
+      mixedAnchorReport.fieldEvaluations.find((f) => f.field === 'transactionTimestamp')?.state,
+      'MATCH'
+    );
+    assert.equal(mixedAnchorReport.mismatchedFields.length, 0);
+    assert.equal(mixedAnchorReport.riskLevel, 'medium');
+
+    // Same mixed-date anchor scenario with exact payer name -> MUST be Low Risk + auto_approved_lunas!
+    const mixedAnchorLowRiskReport = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'Dita',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '15 Okt 2026 • 10:34:06 WIB',
+        modelConfidence: 96,
+        modelRiskScore: 5,
+      },
+      {
+        ...qrisCtx,
+        billCreatedAt: Date.parse('2026-11-26T16:30:00+07:00'),
+        receiptDates: ['2026-11-26'],
+        billDates: ['2026-10-14', '2026-11-26'],
+      },
+      nov2026Now
+    );
+    assert.equal(
+      mixedAnchorLowRiskReport.fieldEvaluations.find((f) => f.field === 'transactionTimestamp')?.state,
+      'MATCH'
+    );
+    assert.equal(mixedAnchorLowRiskReport.riskLevel, 'low');
+    assert.equal(mixedAnchorLowRiskReport.decision, 'auto_approved_lunas');
   }
 
   // 8. Server HMAC Signing & Single-Pipeline Zero-AI Reuse + Duplicate Re-check
