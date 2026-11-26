@@ -2407,7 +2407,7 @@ export const PaymentHubService = {
             },
           }),
         },
-        48000,
+        55000,
         'pemeriksaan AI bukti transfer'
       );
 
@@ -2887,7 +2887,7 @@ export const PaymentHubService = {
             },
           }),
         },
-        48000,
+        55000,
         'verifikasi AI bukti transfer'
       );
       const rawBody = await resp.text();
@@ -3414,57 +3414,6 @@ export const PaymentHubService = {
     }
 
     return updatedLocally;
-  },
-
-  async toggleHubActive(session: BillSession, isActive: boolean): Promise<BillSession> {
-    const user = FirebaseService.getCurrentUser();
-    if (!user) {
-      throw new Error('Login Google pemilik diperlukan untuk mengubah status Payment Hub.');
-    }
-    const shareToken = session.paymentHub?.shareToken;
-    if (!shareToken) {
-      throw new Error('Payment Hub belum dibuat.');
-    }
-    const now = Date.now();
-
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Status Realtime Database'));
-    });
-
-    // Update RTDB registry first so receipt reads revoke/restore instantaneously
-    const registryRef = rtdbRef(activeRtdb, `hub_registry/${user.uid}/${shareToken}`);
-    await withTimeout(
-      rtdbUpdate(registryRef, { isActive, updatedAt: now }),
-      10000,
-      'mengubah status aktif di Realtime Database'
-    ).catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Status Realtime Database'));
-    });
-
-    const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
-    const batch = writeBatch(db);
-    batch.update(hubRef, { isActive, updatedAt: now });
-    await withTimeout(batch.commit(), 10000, 'mengubah status aktif Payment Hub').catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Status Firestore Payment Hub'));
-    });
-
-    const updated: BillSession = {
-      ...session,
-      paymentHub: {
-        ...(session.paymentHub || {
-          shareToken,
-          publishedAt: now,
-          updatedAt: now,
-        }),
-        shareToken,
-        isActive,
-        updatedAt: now,
-      },
-      updatedAt: now,
-    };
-    StorageService.saveSession(updated);
-    await FirebaseService.saveSession(updated, true).catch(() => {});
-    return updated;
   },
 
   /**
@@ -4204,7 +4153,8 @@ export class ProofAutoVerificationQueue {
 
           this.settledAutoProofKeys.add(settleKey);
 
-          const autoNote = `[AUTO-APPROVE AI • Low Risk] ${report.decisionReason || 'Data konsisten'}`.slice(
+          const tierLabel = report.riskLevel === 'medium' ? 'Risiko Sedang' : 'Low Risk';
+          const autoNote = `[AUTO-APPROVE AI • ${tierLabel}] ${report.decisionReason || 'Data konsisten'}`.slice(
             0,
             300
           );

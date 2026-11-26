@@ -5,7 +5,6 @@ import {
   Copy,
   Check,
   RefreshCw,
-  Power,
   CheckCircle2,
   XCircle,
   Eye,
@@ -14,7 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
   LogIn,
-  MessageCircle,
+  Share2,
   ExternalLink,
   Crown,
   ShieldAlert,
@@ -269,28 +268,6 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     }
   };
 
-  const handleToggleActive = async () => {
-    if (!shareToken || actionLockRef.current) return;
-    actionLockRef.current = true;
-    setBusyAction('toggle');
-    setErrorMsg(null);
-    const nextActive = !isActive;
-    try {
-      const updated = await PaymentHubService.toggleHubActive(session, nextActive);
-      onUpdateSession(updated);
-      showFeedback(
-        nextActive
-          ? 'Link Payment Hub kembali diaktifkan.'
-          : 'Link Payment Hub dinonaktifkan. Pengunjung tidak dapat membukanya.'
-      );
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal mengubah status aktif Payment Hub.');
-    } finally {
-      actionLockRef.current = false;
-      setBusyAction(null);
-    }
-  };
-
   const handleToggleClosed = async () => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
@@ -442,7 +419,11 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       });
 
       if (updated?.verificationReport?.autoApprovedApplied) {
-        showFeedback('Analisis AI selesai: Risiko Rendah — status otomatis diperbarui menjadi Lunas.');
+        const tierMsg =
+          updated.verificationReport.riskLevel === 'medium'
+            ? 'Risiko Sedang (tanpa konflik kritis)'
+            : 'Risiko Rendah';
+        showFeedback(`Analisis AI selesai: ${tierMsg} — status otomatis diperbarui menjadi Lunas.`);
       } else {
         showFeedback('Analisis AI selesai. Silakan cek rincian kecocokan di bawah.');
       }
@@ -502,6 +483,35 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     navigator.clipboard.writeText(publicUrl).catch(() => {});
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
+  };
+
+  const handleSharePublicUrl = async () => {
+    if (!publicUrl) return;
+    const shareTitle = `Payment Hub • ${session.name || 'Split Bill'}`;
+    const shareText = `Berikut link Payment Hub untuk patungan ${session.name || 'Split Bill'}. Buka link untuk cek rincian, metode pembayaran, dan upload bukti transfer:`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: publicUrl,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+      showFeedback('Link Payment Hub berhasil disalin ke clipboard!');
+    } catch {
+      handleCopyUrl();
+      showFeedback('Link Payment Hub berhasil disalin!');
+    }
   };
 
   return (
@@ -663,31 +673,6 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     {isClosed ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                     <span>{isClosed ? 'Buka Kembali' : 'Tutup Tagihan'}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    disabled={busyAction === 'toggle'}
-                    onClick={handleToggleActive}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
-                      isActive
-                        ? 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
-                        : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>{isActive ? 'Nonaktifkan' : 'Aktifkan'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyAction === 'publish'}
-                    onClick={handlePublishOrSync}
-                    className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer"
-                    title="Sinkronkan ulang perubahan sesi ke Payment Hub"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'publish' ? 'animate-spin' : ''}`} />
-                    <span>Sync</span>
-                  </button>
                 </div>
               </div>
 
@@ -728,17 +713,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
               <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                 <div className="flex items-center gap-2">
-                  <a
-                    href={`https://wa.me/?text=${encodeURIComponent(
-                      `Halo! Berikut link Payment Hub untuk patungan *${session.name || 'Split Bill'}*:\n${publicUrl}\n\nPilih nama kamu di halaman tersebut untuk melihat rincian, QRIS personal, rekening, & upload bukti transfer.`
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                  <button
+                    type="button"
+                    onClick={handleSharePublicUrl}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                   >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>Bagikan WhatsApp</span>
-                  </a>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Bagikan</span>
+                  </button>
 
                   <button
                     type="button"
@@ -763,7 +745,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     Bukti Transfer Masuk ({proofs.length})
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    AI otomatis memverifikasi bukti masuk. Risiko Rendah otomatis Lunas; Risiko Sedang/Tinggi ditahan untuk review pemilik.
+                    AI otomatis memverifikasi bukti masuk. Risiko Rendah &amp; Risiko Sedang (tanpa konflik kritis) otomatis Lunas; Risiko Tinggi atau data belum lengkap ditahan untuk review pemilik.
                   </p>
                 </div>
                 <button
@@ -1037,10 +1019,17 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     Risiko Tinggi • Review Ketat Pemilik
                                   </span>
                                 ) : riskLevel === 'medium' ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white font-extrabold text-[11px]">
-                                    <AlertTriangle className="w-3.5 h-3.5" />
-                                    Risiko Sedang • Menunggu Verifikasi
-                                  </span>
+                                  isAutoLunas ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[11px]">
+                                      <ShieldCheck className="w-3.5 h-3.5" />
+                                      Risiko Sedang • Otomatis Lunas
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white font-extrabold text-[11px]">
+                                      <AlertTriangle className="w-3.5 h-3.5" />
+                                      Risiko Sedang • Menunggu Verifikasi
+                                    </span>
+                                  )
                                 ) : (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[11px]">
                                     <ShieldCheck className="w-3.5 h-3.5" />

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Sparkles, MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode } from 'lucide-react';
+import { Sparkles, MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
 import { BillSession, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
 import { SessionPaymentMethodsModal } from './SessionPaymentMethodsModal';
@@ -172,38 +172,38 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
         </div>
 
         {/* Date & Currency Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 items-end">
+          <div className="min-w-0 space-y-1.5">
             <label htmlFor="session-date-input" className="block text-xs font-bold uppercase tracking-wider text-slate-600">
               Date
             </label>
-            <div className="relative">
+            <div className="relative min-w-0">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                <Calendar className="w-4 h-4" />
+                <Calendar className="w-4 h-4 shrink-0" />
               </div>
               <input
                 id="session-date-input"
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+                className="w-full max-w-full min-w-0 h-10 pl-9 pr-3 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all box-border"
               />
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <label htmlFor="session-currency-select" className="block text-xs font-bold uppercase tracking-wider text-slate-600">
               Currency
             </label>
-            <div className="relative">
+            <div className="relative min-w-0">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                <DollarSign className="w-4 h-4" />
+                <DollarSign className="w-4 h-4 shrink-0" />
               </div>
               <select
                 id="session-currency-select"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="w-full pl-9 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-medium appearance-none"
+                className="w-full max-w-full min-w-0 h-10 pl-9 pr-9 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-medium appearance-none truncate box-border"
               >
                 {CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
@@ -211,6 +211,9 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                   </option>
                 ))}
               </select>
+              <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              </div>
             </div>
           </div>
         </div>

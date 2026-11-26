@@ -1237,10 +1237,20 @@ async function runIntelligentAiVerificationTests() {
     qrisCtx,
     testNow
   );
-  // Zero false MISMATCH; truncated merchant + contextual partial nickname -> holds safely in manual_review / MEDIUM RISK
+  // Zero false MISMATCH; truncated merchant + contextual partial nickname -> MEDIUM RISK with Auto-LUNAS (no critical conflict)
   assert.equal(ditaQrisReport.mismatchedFields.length, 0);
   assert.equal(ditaQrisReport.riskLevel, 'medium');
-  assert.equal(ditaQrisReport.decision, 'manual_review');
+  assert.equal(ditaQrisReport.decision, 'auto_approved_lunas');
+  assert.equal(ditaQrisReport.verdict, 'likely_valid');
+  assert.equal(
+    shouldApplyAutoApproveLunas({
+      report: ditaQrisReport,
+      currentProofStatus: 'pending_review',
+      memberPaymentStatus: 'unpaid',
+      isPayer: false,
+    }),
+    true
+  );
   assert.equal(
     ditaQrisReport.fieldEvaluations.find((f) => f.field === 'payerIdentity')?.state,
     'MATCH'
@@ -1385,7 +1395,18 @@ async function runIntelligentAiVerificationTests() {
     qrisCtx,
     testNow
   );
-  assert.notEqual(missingSenderButValid.riskLevel, 'high');
+  assert.equal(missingSenderButValid.riskLevel, 'medium');
+  assert.equal(missingSenderButValid.decision, 'auto_approved_lunas');
+  assert.equal(missingSenderButValid.verdict, 'likely_valid');
+  assert.equal(
+    shouldApplyAutoApproveLunas({
+      report: missingSenderButValid,
+      currentProofStatus: 'pending_review',
+      memberPaymentStatus: 'unpaid',
+      isPayer: false,
+    }),
+    true
+  );
   assert.equal(missingSenderButValid.mismatchedFields.length, 0);
   assert.equal(
     missingSenderButValid.fieldEvaluations.find((f) => f.field === 'payerIdentity')?.state,
@@ -1679,10 +1700,20 @@ async function runIntelligentAiVerificationTests() {
       missingDateReport.suspiciousIndicators.some((i) => i.category === 'incomplete_evidence'),
       false
     );
-    assert.notEqual(missingDateReport.riskLevel, 'high');
+    assert.equal(missingDateReport.riskLevel, 'medium');
+    assert.equal(missingDateReport.decision, 'auto_approved_lunas');
+    assert.equal(
+      shouldApplyAutoApproveLunas({
+        report: missingDateReport,
+        currentProofStatus: 'pending_review',
+        memberPaymentStatus: 'unpaid',
+        isPayer: false,
+      }),
+      true
+    );
 
     // Regression: App created on 2026-11-26, initial bill/session date entered as 2026-10-14,
-    // receipt OCR missed date (or had fallback 2026-11-26), proof paid 15 Okt 2026 -> MUST be MATCH + Low Risk!
+    // receipt OCR missed date (or had fallback 2026-11-26), proof paid 15 Okt 2026 -> MUST be MATCH + Medium Risk Auto-LUNAS!
     const mixedAnchorReport = finalizeProofVerificationReport(
       {
         detectedAmount: 50000,
@@ -1709,6 +1740,16 @@ async function runIntelligentAiVerificationTests() {
     );
     assert.equal(mixedAnchorReport.mismatchedFields.length, 0);
     assert.equal(mixedAnchorReport.riskLevel, 'medium');
+    assert.equal(mixedAnchorReport.decision, 'auto_approved_lunas');
+    assert.equal(
+      shouldApplyAutoApproveLunas({
+        report: mixedAnchorReport,
+        currentProofStatus: 'pending_review',
+        memberPaymentStatus: 'unpaid',
+        isPayer: false,
+      }),
+      true
+    );
 
     // Same mixed-date anchor scenario with exact payer name -> MUST be Low Risk + auto_approved_lunas!
     const mixedAnchorLowRiskReport = finalizeProofVerificationReport(
@@ -1982,6 +2023,10 @@ async function runPaymentHubEnhancementTests() {
 
   assert.equal(serverSrc.includes('/api/payment-hub/visitor-verify-proof'), true);
   assert.equal(serverSrc.includes('/api/payment-hub/verify-proof-report'), true);
+  assert.equal(serverSrc.includes('abortSignal: attemptController.signal'), true, 'Server must cancel timed-out Gemini requests via AbortSignal');
+  assert.equal(serverSrc.includes('deadlineAt = Date.now() + 46000'), true, 'Server must bound total AI proof verification budget under client/Vercel timeouts');
+  const hubSvcSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/paymentHubService.ts'), 'utf8');
+  assert.equal(hubSvcSrc.includes('55000'), true, 'Client fetchWithTimeout must exceed backend 46s deadline budget');
   assert.equal(apiIndexSrc.includes('/api/payment-hub/visitor-verify-proof'), true);
   assert.equal(apiIndexSrc.includes('/api/payment-hub/verify-proof-report'), true);
   assert.equal(vercelJsonSrc.includes('payment-logos/'), true);
@@ -2038,6 +2083,185 @@ async function runPaymentHubEnhancementTests() {
   });
   assert.equal(blockedAllResult.persisted, 'none');
   assert.equal(blockedAllResult.permissionDeniedOnExtendedSchema, true);
+
+  // 4. Medium Risk Auto-LUNAS queue execution, High Risk manual hold & UI/Layout cleanup contracts
+  {
+    const { ProofAutoVerificationQueue } = await import('../services/paymentHubService');
+    const medCtx = {
+      currency: 'IDR',
+      expectedAmount: 50000,
+      memberName: 'Dita',
+      payerName: 'Nanebrx',
+      qrisMerchantName: 'Nanebrx Store',
+      billDates: ['2026-11-24'],
+      bankAccounts: [],
+      eWallets: [],
+      currentProofId: 'prf_med_1',
+      currentSha256: 'f'.repeat(64),
+      existingProofs: [],
+    };
+    const medReport = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'ANIENDITHA PUTRI FAUZI',
+        qrisMerchantName: 'NANEBRX ST...',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Transaksi Berhasil',
+        modelConfidence: 92,
+        modelRiskScore: 18,
+      },
+      medCtx,
+      Date.parse('2026-11-24T20:00:00+07:00')
+    );
+    assert.equal(medReport.riskLevel, 'medium');
+    assert.equal(medReport.decision, 'auto_approved_lunas');
+    assert.equal(buildRtdbCompatAiHintFromReport(medReport).notes.includes('Auto-LUNAS (Med Risk)'), true);
+
+    let medSess: any = {
+      id: 'sess_med_1',
+      name: 'Coffee Split',
+      date: '2026-11-24',
+      currency: 'IDR',
+      payerMemberId: 'mem_owner',
+      members: [
+        { id: 'mem_owner', name: 'Nanebrx', color: '#000' },
+        { id: 'mem_dita', name: 'Dita', color: '#111' },
+      ],
+      receipts: [],
+      paymentStatuses: { mem_owner: 'manually_paid', mem_dita: 'unpaid' },
+    };
+    let capturedAuditNote = '';
+    const medProof: any = {
+      proofId: 'prf_med_1',
+      ownerUid: 'uid_owner',
+      shareToken: 'tok_med_1',
+      memberId: 'mem_dita',
+      memberName: 'Dita',
+      submittedAt: Date.parse('2026-11-24T19:50:00+07:00'),
+      storageMode: 'rtdb_inline',
+      mimeType: 'image/jpeg',
+      sizeBytes: 15000,
+      payloadSha256: 'f'.repeat(64),
+      status: 'pending_review',
+      aiHintStatus: 'available',
+      verificationReport: medReport,
+    };
+    const qMed = new ProofAutoVerificationQueue({
+      analyzeProof: async () => {
+        throw new Error('Should reuse pre-analyzed Medium Risk report without second AI call');
+      },
+      reviewProof: async (_o, _t, proof, decision, note) => {
+        capturedAuditNote = note || '';
+        return { ...proof, status: decision, ownerNote: note };
+      },
+      confirmMemberPayment: async (sess, memberId, status) => ({
+        ...sess,
+        paymentStatuses: { ...(sess.paymentStatuses || {}), [memberId]: status },
+      }),
+      saveReport: async () => {},
+      resolveMethods: () => ({ qrisName: 'Nanebrx Store', bankAccounts: [], eWallets: [] }),
+    });
+    const medApplied = await qMed.processSingleProof({
+      proof: medProof,
+      expectedAmount: 50000,
+      allProofs: [medProof],
+      getLatestSession: () => medSess,
+      trigger: 'auto',
+      onSessionUpdated: (s) => {
+        medSess = s;
+      },
+    });
+    assert.equal(medApplied?.status, 'approved');
+    assert.equal(medApplied?.verificationReport?.autoApprovedApplied, true);
+    assert.equal(medSess.paymentStatuses.mem_dita, 'manually_paid');
+    assert.equal(capturedAuditNote.includes('Risiko Sedang'), true);
+
+    // Critical mismatches must ALWAYS escalate to HIGH RISK + manual_review (never auto-LUNAS, never auto-reject)
+    const nominalMismatch = finalizeProofVerificationReport(
+      {
+        detectedAmount: 35000,
+        currency: 'IDR',
+        payerFullName: 'Dita',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '24 Nov 2026 19:00',
+        modelConfidence: 95,
+        modelRiskScore: 10,
+      },
+      medCtx,
+      Date.parse('2026-11-24T20:00:00+07:00')
+    );
+    assert.equal(nominalMismatch.riskLevel, 'high');
+    assert.equal(nominalMismatch.decision, 'manual_review');
+    assert.equal(
+      shouldApplyAutoApproveLunas({ report: nominalMismatch, currentProofStatus: 'pending_review', memberPaymentStatus: 'unpaid', isPayer: false }),
+      false
+    );
+
+    const wrongMerchant = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'Dita',
+        qrisMerchantName: 'Toko Palsu Lain',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '24 Nov 2026 19:00',
+        modelConfidence: 95,
+        modelRiskScore: 10,
+      },
+      medCtx,
+      Date.parse('2026-11-24T20:00:00+07:00')
+    );
+    assert.equal(wrongMerchant.riskLevel, 'high');
+    assert.equal(wrongMerchant.decision, 'manual_review');
+
+    const payerConflict = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'Budi Santoso',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '24 Nov 2026 19:00',
+        modelConfidence: 95,
+        modelRiskScore: 10,
+      },
+      medCtx,
+      Date.parse('2026-11-24T20:00:00+07:00')
+    );
+    assert.equal(payerConflict.riskLevel, 'high');
+    assert.equal(payerConflict.decision, 'manual_review');
+
+    // Contract checks: Kelola Payment Hub cleanup + Native Share Sheet + Date/Currency layout + Public Auto-LUNAS sync
+    const manageModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubManageModal.tsx'), 'utf8');
+    const setupStepSrc = fs.readFileSync(path.join(rootDir, 'src/components/SessionSetupStep.tsx'), 'utf8');
+
+    assert.equal(manageModalSrc.includes('Nonaktifkan'), false, 'Nonaktifkan button must be removed');
+    assert.equal(manageModalSrc.includes('>Sync<'), false, 'Sync button must be removed');
+    assert.equal(manageModalSrc.includes('handleToggleActive'), false, 'handleToggleActive handler must be removed');
+    assert.equal(manageModalSrc.includes('Bagikan WhatsApp'), false, 'Bagikan WhatsApp button must be replaced with Bagikan');
+    assert.equal(manageModalSrc.includes('Bagikan'), true, 'Native Bagikan button must be present');
+    assert.equal(manageModalSrc.includes('navigator.share'), true, 'Kelola Payment Hub must invoke navigator.share');
+    assert.equal(manageModalSrc.includes('Tutup Tagihan'), true, 'Tutup Tagihan control must remain preserved');
+    assert.equal(manageModalSrc.includes('Risiko Sedang • Otomatis Lunas'), true, 'Medium Risk Auto-LUNAS badge must appear in owner modal');
+
+    assert.equal(hubSvcSrc.includes('toggleHubActive'), false, 'Unused toggleHubActive method must be removed');
+    assert.equal(hubSvcSrc.includes('setSessionClosedState'), true, 'setSessionClosedState must remain intact');
+    assert.equal(hubSvcSrc.includes('deleteSessionWithHubDeactivation'), true, 'deleteSessionWithHubDeactivation must remain intact');
+    assert.equal(hubSvcSrc.includes('scheduleBackgroundSyncIfActive'), true, 'Automatic Bill->Hub background sync must remain intact');
+
+    assert.equal(hubPageSrc.includes('isProofAutoLunas'), true, 'PaymentHubPage must recognize auto_approved_lunas immediately');
+
+    assert.equal(setupStepSrc.includes('grid-cols-1 sm:grid-cols-2'), true, 'Date & Currency row must use responsive grid');
+    assert.equal(setupStepSrc.includes('session-date-input'), true);
+    assert.equal(setupStepSrc.includes('session-currency-select'), true);
+    assert.equal(setupStepSrc.includes('min-w-0'), true, 'Date & Currency grid children must enforce min-w-0 to prevent collision');
+    assert.equal(setupStepSrc.includes('h-10'), true, 'Date & Currency inputs must share consistent h-10 height');
+  }
 
   console.log('ALL PAYMENT HUB ENHANCEMENT & SYNCHRONIZATION TESTS PASSED.');
 }

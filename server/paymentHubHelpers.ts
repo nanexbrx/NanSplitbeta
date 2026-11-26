@@ -1240,7 +1240,7 @@ function clampScore(n: unknown, fallback: number): number {
 
 /**
  * Pure guardrail helper determining whether an AI verification report is eligible
- * for automatic payment settlement (LOW RISK -> LUNAS).
+ * for automatic payment settlement (LOW RISK or qualifying MEDIUM RISK -> LUNAS).
  */
 export function shouldApplyAutoApproveLunas(params: {
   report: {
@@ -1260,15 +1260,18 @@ export function shouldApplyAutoApproveLunas(params: {
   if (isPayer) return false;
   if (memberPaymentStatus === 'manually_paid') return false;
   if (currentProofStatus === 'rejected') return false;
+  const hasBlockingIndicator = (report.suspiciousIndicators || []).some(
+    (ind) => ind.severity === 'high' || ind.severity === 'medium'
+  );
   return (
-    report.riskLevel === 'low' &&
+    (report.riskLevel === 'low' || report.riskLevel === 'medium') &&
     report.decision === 'auto_approved_lunas' &&
     report.verdict === 'likely_valid' &&
-    report.riskScore < 30 &&
+    report.riskScore < 70 &&
     !report.duplicateCheck.isDuplicateImage &&
     !report.duplicateCheck.isDuplicateReference &&
     report.mismatchedFields.length === 0 &&
-    report.suspiciousIndicators.length === 0
+    !hasBlockingIndicator
   );
 }
 
@@ -2196,6 +2199,11 @@ export function finalizeProofVerificationReport(
     confidenceScore = Math.min(confidenceScore, 55);
   }
 
+  const hasCriticalAmountMismatch = mismatchedFields.some((m) => m.field === 'amount');
+  const hasCriticalCurrencyMismatch = mismatchedFields.some((m) => m.field === 'currency');
+  const hasCriticalDestinationMismatch = destinationState === 'MISMATCH';
+  const hasSignificantPayerConflict = payerEval.state === 'MISMATCH';
+
   const isHighRisk =
     highIndicators.length > 0 ||
     medIndicators.length >= 2 ||
@@ -2203,15 +2211,26 @@ export function finalizeProofVerificationReport(
     isDuplicateImage ||
     isDuplicateReference ||
     Boolean(raw.promptInjectionDetected) ||
-    timestampSeverity === 'high';
+    timestampSeverity === 'high' ||
+    hasCriticalAmountMismatch ||
+    hasCriticalCurrencyMismatch ||
+    hasCriticalDestinationMismatch ||
+    hasSignificantPayerConflict;
 
   const hasAmountReadyForAuto = expectedAmount === 0 || hasExactAmountMatch;
+  const hasAmountAcceptableForMediumAuto =
+    expectedAmount === 0 || hasExactAmountMatch || hasRoundingAmountMatch;
   const hasPayerStrongMatch =
     payerEval.state === 'MATCH' && payerEval.confidence === 'exact_or_strong';
+  const hasPayerAcceptableForMediumAuto = payerEval.state !== 'MISMATCH';
   const hasDestinationSatisfied = hasConfiguredDestinations
     ? destinationState === 'MATCH'
     : Boolean(extracted.paymentMethod && extracted.transactionTimestamp);
+  const hasDestinationSatisfiedForMediumAuto = hasConfiguredDestinations
+    ? destinationState === 'MATCH'
+    : Boolean(extracted.paymentMethod);
   const hasTimestampOk = timestampState === 'MATCH';
+  const hasTimestampAcceptableForMediumAuto = timestampState !== 'MISMATCH';
   const zeroConflictsOrWarnings =
     mismatchedFields.length === 0 && suspiciousIndicators.length === 0;
 
@@ -2226,25 +2245,45 @@ export function finalizeProofVerificationReport(
     hasTimestampOk &&
     confidenceScore >= 60;
 
+  // Medium Risk Auto-Approve conditions:
+  // Primary transaction data (amount, success status, destination/merchant, reasonable/non-conflicting payer, no duplicates) matches,
+  // and only minor/non-critical anomalies exist (nickname/partial name, truncated merchant, rounding, missing optional/date/ref fields).
+  const qualifiesMediumRiskAutoApprove =
+    !isHighRisk &&
+    !qualifiesLowRiskAutoApprove &&
+    mismatchedFields.length === 0 &&
+    medIndicators.length === 0 &&
+    !isDuplicateImage &&
+    !isDuplicateReference &&
+    hasAmountAcceptableForMediumAuto &&
+    statusKind === 'success' &&
+    hasDestinationSatisfiedForMediumAuto &&
+    hasPayerAcceptableForMediumAuto &&
+    hasTimestampAcceptableForMediumAuto &&
+    confidenceScore >= 55;
+
   const riskLevel: ProofRiskLevel = isHighRisk
     ? 'high'
     : qualifiesLowRiskAutoApprove
       ? 'low'
       : 'medium';
 
+  const decision: ProofAutoDecision =
+    riskLevel === 'low' || (riskLevel === 'medium' && qualifiesMediumRiskAutoApprove)
+      ? 'auto_approved_lunas'
+      : 'manual_review';
+
   const verdict: ProofVerificationVerdict =
     riskLevel === 'high'
       ? 'high_fraud_risk'
-      : riskLevel === 'low'
+      : decision === 'auto_approved_lunas'
         ? 'likely_valid'
         : 'needs_review';
 
   let riskScore = clampScore(raw.modelRiskScore, 18);
   if (riskLevel === 'high') {
-    riskScore = Math.max(
-      riskScore,
-      75 + Math.min(25, (highIndicators.length > 0 ? highIndicators.length - 1 : 0) * 8)
-    );
+    const highCount = Math.max(highIndicators.length, mismatchedFields.length, 1);
+    riskScore = Math.max(riskScore, 75 + Math.min(25, (highCount - 1) * 8));
     riskScore = Math.min(100, riskScore);
   } else if (riskLevel === 'medium') {
     const baseMed =
@@ -2252,47 +2291,55 @@ export function finalizeProofVerificationReport(
         ? 45
         : lowIndicators.length > 0 || hasRoundingAmountMatch
           ? 38
-          : 35;
+          : 34;
     riskScore = Math.max(baseMed, Math.min(Math.max(riskScore, baseMed), 69));
   } else {
     // Low risk never gets penalized just for missing optional bank details like PAN or Ref No
     riskScore = Math.min(Math.max(5, riskScore), 29);
   }
 
-  const decision: ProofAutoDecision =
-    riskLevel === 'low' ? 'auto_approved_lunas' : 'manual_review';
-
   // Explainable decision rationale
   let decisionReason: string;
-  if (decision === 'auto_approved_lunas') {
+  if (riskLevel === 'low' && decision === 'auto_approved_lunas') {
     decisionReason =
       'Otomatis disetujui LUNAS (Risiko Rendah): nominal cocok, status transaksi berhasil, identitas pembayar & merchant/tujuan meyakinkan, waktu transaksi wajar, dan tidak ada indikasi duplikasi maupun manipulasi.';
+  } else if (riskLevel === 'medium' && decision === 'auto_approved_lunas') {
+    const minorNotes: string[] = [];
+    if (payerEval.confidence === 'contextual_partial') minorNotes.push('variasi nama pembayar (panggilan vs lengkap)');
+    else if (payerEval.state === 'NOT AVAILABLE') minorNotes.push('nama pembayar tidak tercantum');
+    if (destinationMatchConfidence === 'contextual_partial') minorNotes.push('nama merchant terpotong sebagian');
+    if (hasRoundingAmountMatch) minorNotes.push('selisih pembulatan tipis');
+    if (timestampState === 'NOT AVAILABLE') minorNotes.push('tanggal tidak tercantum di bukti');
+    if (!extracted.transactionReference) minorNotes.push('nomor referensi tidak tercantum');
+    if (lowIndicators.length > 0) {
+      minorNotes.push(...lowIndicators.slice(0, 2).map((i) => i.title.toLowerCase()));
+    }
+    decisionReason = `Otomatis disetujui LUNAS (Risiko Sedang • Tanpa Konflik Kritis): nominal, status berhasil, dan merchant/tujuan pembayaran sesuai${minorNotes.length > 0 ? `; hanya catatan minor non-kritis (${minorNotes.join(', ')})` : ''}.`;
   } else if (riskLevel === 'high') {
-    const reasons = [
-      ...highIndicators.map((i) => i.title),
-      ...mismatchedFields.filter((m) => m.severity === 'high').map((m) => m.label),
-    ];
+    const reasons = Array.from(
+      new Set([
+        ...highIndicators.map((i) => i.title),
+        ...mismatchedFields.map((m) => m.label),
+      ])
+    );
     decisionReason = `Ditahan untuk review pemilik (Risiko Tinggi): ${reasons.slice(0, 3).join('; ') || 'terdapat konflik data utama atau indikasi risiko tinggi'}. Sistem tidak pernah menolak otomatis.`;
   } else {
     const medReasons: string[] = [];
     if (detectedAmount == null) medReasons.push('nominal tidak terbaca');
-    else if (!hasExactAmountMatch) medReasons.push('nominal memerlukan konfirmasi selisih/pembulatan');
+    else if (!hasAmountAcceptableForMediumAuto) medReasons.push('nominal memerlukan konfirmasi');
     if (statusKind !== 'success') medReasons.push('status berhasil belum terkonfirmasi');
     if (hasConfiguredDestinations && destinationState !== 'MATCH') {
       medReasons.push(
         destinationState === 'MISMATCH'
-          ? 'merchant/penerima perlu dicek'
+          ? 'merchant/penerima tidak cocok'
           : 'tujuan pembayaran tidak tercantum'
       );
     }
-    if (payerEval.state === 'NOT AVAILABLE') {
-      medReasons.push('nama pembayar tidak terlihat di bukti');
-    } else if (payerEval.state === 'MISMATCH') {
+    if (payerEval.state === 'MISMATCH') {
       medReasons.push('nama pengirim di bukti berbeda dari nama anggota');
-    } else if (payerEval.confidence === 'contextual_partial') {
-      medReasons.push('kecocokan nama bersifat parsial/kontekstual (nama panggilan vs lengkap)');
     }
-    if (!hasTimestampOk) medReasons.push('waktu transaksi belum terverifikasi');
+    if (timestampState === 'MISMATCH') medReasons.push('waktu transaksi perlu dicek');
+    if (confidenceScore < 55) medReasons.push('kualitas gambar/teks kurang jelas');
     if (medIndicators.length > 0 || lowIndicators.length > 0) {
       medReasons.push(
         ...[...medIndicators, ...lowIndicators].slice(0, 2).map((i) => i.title.toLowerCase())
@@ -2305,9 +2352,12 @@ export function finalizeProofVerificationReport(
   if (riskLevel === 'high') {
     recommendedAction =
       'Jangan tandai Lunas dulu. Periksa mutasi rekening/e-wallet secara ketat, inspeksi kontras gambar bukti, atau minta pengirim mengunggah bukti transfer ulang yang jelas & asli.';
+  } else if (riskLevel === 'medium' && decision === 'auto_approved_lunas') {
+    recommendedAction =
+      'Sistem telah menyetujui otomatis sebagai LUNAS (Risiko Sedang tanpa konflik kritis). Pemilik tetap dapat memeriksa detail minor atau membatalkan status Lunas kapan saja.';
   } else if (riskLevel === 'medium') {
     recommendedAction =
-      'Tinjau manual rincian bukti dan cocokkan nominal, tanggal, nama, serta tujuan dengan mutasi rekening/e-wallet Anda sebelum mengonfirmasi Lunas.';
+      'Tinjau manual rincian bukti karena ada informasi utama yang belum terkonfirmasi (misal nominal/status/tujuan belum terbaca) sebelum menandai Lunas.';
   } else {
     recommendedAction =
       'Sistem telah menyetujui otomatis sebagai LUNAS berdasarkan konsistensi data visual (Low Risk). Pemilik tetap disarankan sesekali mengecek mutasi bank dan dapat membatalkan status Lunas kapan saja.';
@@ -2517,7 +2567,9 @@ export function buildRtdbCompatAiHintFromReport(report: ProofVerificationReport)
       : report.verdict === 'needs_review'
         ? 'Perlu Tinjau'
         : report.decision === 'auto_approved_lunas'
-          ? 'Auto-LUNAS (Low Risk)'
+          ? report.riskLevel === 'medium'
+            ? 'Auto-LUNAS (Med Risk)'
+            : 'Auto-LUNAS (Low Risk)'
           : 'Kemungkinan Sesuai';
 
   const confidence: 'high' | 'medium' | 'low' =

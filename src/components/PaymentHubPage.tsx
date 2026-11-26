@@ -502,10 +502,26 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     );
   }
 
-  const paidMembersCount = hub.membersSummary.filter((m) => m.paymentStatus === 'manually_paid' || m.isPayer).length;
+  const isProofAutoLunas = Boolean(
+    submittedProof &&
+      submittedProof.status !== 'rejected' &&
+      submittedProof.verificationReport?.decision === 'auto_approved_lunas' &&
+      (!hub.updatedAt || (submittedProof.verificationReport?.analyzedAt || 0) >= hub.updatedAt - 5000)
+  );
+  const paidMembersCount = hub.membersSummary.filter(
+    (m) =>
+      m.paymentStatus === 'manually_paid' ||
+      m.isPayer ||
+      (isProofAutoLunas && selectedMemberId === m.memberId)
+  ).length;
   const totalMembersCount = hub.membersSummary.length;
   const paidAmount = hub.membersSummary
-    .filter((m) => m.paymentStatus === 'manually_paid' || m.isPayer)
+    .filter(
+      (m) =>
+        m.paymentStatus === 'manually_paid' ||
+        m.isPayer ||
+        (isProofAutoLunas && selectedMemberId === m.memberId)
+    )
     .reduce((sum, m) => sum + m.finalTotal, 0);
 
   return (
@@ -686,7 +702,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {hub.membersSummary.map((m) => {
               const isSelected = selectedMemberId === m.memberId;
-              const isPaid = m.paymentStatus === 'manually_paid' || m.isPayer;
+              const isPaid =
+                m.paymentStatus === 'manually_paid' ||
+                m.isPayer ||
+                (isProofAutoLunas && isSelected);
 
               return (
                 <button
@@ -774,7 +793,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
                           Payer (Lunas)
                         </span>
-                      ) : memberDetail.paymentStatus === 'manually_paid' ? (
+                      ) : memberDetail.paymentStatus === 'manually_paid' || isProofAutoLunas ? (
                         <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
                           Pembayaran Berhasil / Lunas
                         </span>
@@ -1049,6 +1068,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 {/* Transfer Proof Upload Section */}
                 {!memberDetail.isPayer &&
                   memberDetail.paymentStatus !== 'manually_paid' &&
+                  !isProofAutoLunas &&
                   memberDetail.finalTotal > 0 &&
                   (isHubClosed ? (
                     <div className="pt-4 border-t border-slate-100">
@@ -1237,10 +1257,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                   ))}
 
-                {memberDetail.paymentStatus === 'manually_paid' && !memberDetail.isPayer && (
+                {(memberDetail.paymentStatus === 'manually_paid' || isProofAutoLunas) && !memberDetail.isPayer && (
                   <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-emerald-900 text-xs font-bold">
                     <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span>Pembayaran Berhasil / Lunas — telah dikonfirmasi lunas oleh pemilik tagihan.</span>
+                    <span>Pembayaran Berhasil / Lunas</span>
                   </div>
                 )}
               </>
