@@ -31,7 +31,11 @@ import { BillSession, MemberConsolidatedBill, Receipt, TransferProofSubmission }
 import { calculateSessionBill, formatMemberQuantity } from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
-import { PaymentHubService, defaultAutoVerificationQueue } from '../services/paymentHubService';
+import {
+  PaymentHubService,
+  ProofAutoVerificationQueue,
+  defaultAutoVerificationQueue,
+} from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
 import { QrisModal } from './QrisModal';
 import { ShareBillModal } from './ShareBillModal';
@@ -107,7 +111,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
       (proofList) => {
         setHubProofs(proofList);
         const billsSnap = calculateSessionBill(latestSessionRef.current).members;
-        const pendingAi = proofList.filter((p) => p.aiHintStatus === 'not_requested');
+        const pendingAi = proofList.filter((p) =>
+          ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current)
+        );
         if (pendingAi.length === 0) return;
 
         for (const proof of pendingAi) {
@@ -115,7 +121,10 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             continue;
           }
           const memberBill = billsSnap.find((m) => m.memberId === proof.memberId);
-          setAutoAnalyzingCount((c) => c + 1);
+          const needsFreshGeminiCall = proof.aiHintStatus === 'not_requested';
+          if (needsFreshGeminiCall) {
+            setAutoAnalyzingCount((c) => c + 1);
+          }
           defaultAutoVerificationQueue
             .processSingleProof({
               proof,
@@ -135,7 +144,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             })
             .catch(() => {})
             .finally(() => {
-              setAutoAnalyzingCount((c) => Math.max(0, c - 1));
+              if (needsFreshGeminiCall) {
+                setAutoAnalyzingCount((c) => Math.max(0, c - 1));
+              }
             });
         }
       }

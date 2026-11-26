@@ -13,6 +13,10 @@ import {
   evaluatePayerIdentityMatch,
   shouldApplyAutoApproveLunas,
   parseIndonesianDateTime,
+  signProofVerificationReport,
+  verifyProofVerificationReportSignature,
+  reapplyDuplicateCheckToReport,
+  getJakartaDateTimeInfo,
   PROOF_ADVISORY_DISCLAIMER,
   type ProofReservationRecord,
 } from '../../server/paymentHubHelpers';
@@ -1605,6 +1609,197 @@ async function runIntelligentAiVerificationTests() {
     false
   );
 
+  // 7. Chronology Fix & Dotted Date Parsing & Missing Dates
+  {
+    const nov2026Now = Date.parse('2026-11-26T08:00:00+07:00');
+    const jakartaNow = getJakartaDateTimeInfo(nov2026Now);
+    assert.equal(jakartaNow.calendarDateIso, '2026-11-26');
+
+    // Dotted date parsing
+    const dotted2Digit = parseIndonesianDateTime('15.10.26 14:20 WIB');
+    assert.equal(dotted2Digit.calendarDateIso, '2026-10-15');
+    assert.equal(dotted2Digit.hasTime, true);
+
+    const dotted4Digit = parseIndonesianDateTime('15.10.2026');
+    assert.equal(dotted4Digit.calendarDateIso, '2026-10-15');
+
+    // Case from prompt: Bill/Receipt 14 Oct 2026, Proof 15 Oct 2026, Clock Nov 2026 -> NOT future, MATCH + Low Risk
+    const octProofInNovReport = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'Dita',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        transactionTimestamp: '15 Oktober 2026 14:15 WIB',
+        modelConfidence: 95,
+        modelRiskScore: 5,
+      },
+      {
+        ...qrisCtx,
+        billCreatedAt: '2026-10-14',
+        receiptDates: ['2026-10-14'],
+        billDates: ['2026-10-14'],
+      },
+      nov2026Now
+    );
+    assert.equal(octProofInNovReport.riskLevel, 'low');
+    assert.equal(octProofInNovReport.decision, 'auto_approved_lunas');
+    assert.equal(
+      octProofInNovReport.fieldEvaluations.find((f) => f.field === 'transactionTimestamp')?.state,
+      'MATCH'
+    );
+
+    // Missing proof timestamp -> NOT AVAILABLE, NO "Bukti Tidak Lengkap" / no risk bump
+    const missingDateReport = finalizeProofVerificationReport(
+      {
+        detectedAmount: 50000,
+        currency: 'IDR',
+        payerFullName: 'Dita',
+        qrisMerchantName: 'Nanebrx Store',
+        paymentMethod: 'QRIS',
+        transactionStatus: 'Berhasil',
+        modelConfidence: 92,
+        modelRiskScore: 5,
+      },
+      {
+        ...qrisCtx,
+        billCreatedAt: '2026-11-24',
+        receiptDates: [],
+        billDates: ['2026-11-24'],
+      },
+      nov2026Now
+    );
+    assert.equal(
+      missingDateReport.fieldEvaluations.find((f) => f.field === 'transactionTimestamp')?.state,
+      'NOT AVAILABLE'
+    );
+    assert.equal(
+      missingDateReport.suspiciousIndicators.some((i) => i.category === 'incomplete_evidence'),
+      false
+    );
+    assert.notEqual(missingDateReport.riskLevel, 'high');
+  }
+
+  // 8. Server HMAC Signing & Single-Pipeline Zero-AI Reuse + Duplicate Re-check
+  {
+    const reportJson = JSON.stringify(adminFeeValid);
+    const meta = {
+      proofId: 'prf_unified_1',
+      shareToken: 'tok_unified_1',
+      sessionId: 'sess_q_1',
+      ownerUid: 'uid_owner',
+      memberId: 'mem_dita',
+      payloadSha256: 'e'.repeat(64),
+    };
+    const hmacSecret = 'test_secret_for_unit_test';
+    const sig = signProofVerificationReport(
+      { ...meta, verificationReportJson: reportJson },
+      hmacSecret
+    );
+    assert.match(sig, /^[a-f0-9]{64}$/);
+    assert.equal(
+      verifyProofVerificationReportSignature(
+        { ...meta, verificationReportJson: reportJson },
+        sig,
+        hmacSecret
+      ),
+      true
+    );
+    assert.equal(
+      verifyProofVerificationReportSignature(
+        { ...meta, verificationReportJson: reportJson.replace('50000', '99999') },
+        sig,
+        hmacSecret
+      ),
+      false
+    );
+
+    // Unified Queue reuse with valid HMAC -> analyzeCalls MUST stay 0!
+    let unifiedAnalyzeCalls = 0;
+    let unifiedReviewCalls = 0;
+    let unifiedConfirmCalls = 0;
+    let unifiedSess = { ...sampleSession, paymentStatuses: { ...sampleSession.paymentStatuses } };
+    const preAnalyzedProof: any = {
+      ...baseProof,
+      ...meta,
+      aiHintStatus: 'available',
+      verificationReport: adminFeeValid,
+      verificationReportJson: reportJson,
+      reportSignature: sig,
+    };
+
+    const qUnified = new ProofAutoVerificationQueue({
+      analyzeProof: async () => {
+        unifiedAnalyzeCalls += 1;
+        throw new Error('Should not invoke Gemini a second time!');
+      },
+      verifyReportSignature: async (p) =>
+        verifyProofVerificationReportSignature(
+          {
+            proofId: p.proofId,
+            shareToken: p.shareToken,
+            sessionId: p.sessionId,
+            ownerUid: p.ownerUid,
+            memberId: p.memberId,
+            payloadSha256: p.payloadSha256 || '',
+            verificationReportJson: p.verificationReportJson || '',
+          },
+          p.reportSignature || '',
+          hmacSecret
+        ),
+      reviewProof: async (_o, _t, proof, decision) => {
+        unifiedReviewCalls += 1;
+        return { ...proof, status: decision };
+      },
+      confirmMemberPayment: async (sess, memberId, status) => {
+        unifiedConfirmCalls += 1;
+        return {
+          ...sess,
+          paymentStatuses: { ...(sess.paymentStatuses || {}), [memberId]: status },
+        };
+      },
+      saveReport: async () => {},
+      resolveMethods: () => ({ qrisName: 'Nanebrx Store', bankAccounts: [], eWallets: [] }),
+    });
+
+    const unifiedRes = await qUnified.processSingleProof({
+      proof: preAnalyzedProof,
+      expectedAmount: 50000,
+      allProofs: [preAnalyzedProof],
+      getLatestSession: () => unifiedSess,
+      trigger: 'auto',
+      onSessionUpdated: (s) => {
+        unifiedSess = s;
+      },
+    });
+    assert.equal(unifiedAnalyzeCalls, 0, 'Unified pipeline must NOT call Gemini a second time');
+    assert.equal(unifiedReviewCalls, 1);
+    assert.equal(unifiedConfirmCalls, 1);
+    assert.equal(unifiedRes?.verificationReport?.autoApprovedApplied, true);
+    assert.equal(unifiedSess.paymentStatuses.mem_dita, 'manually_paid');
+
+    // Duplicate proof detected during pure-JS re-check blocks auto-LUNAS with zero AI call
+    const dupRechecked = reapplyDuplicateCheckToReport({
+      report: adminFeeValid,
+      currentProofId: 'prf_unified_2',
+      currentSha256: 'e'.repeat(64),
+      existingProofs: [
+        {
+          proofId: 'prf_unified_1',
+          memberId: 'mem_other',
+          memberName: 'Rina',
+          payloadSha256: 'e'.repeat(64),
+          transactionReference: null,
+          submittedAt: testNow - 1000,
+        },
+      ],
+    });
+    assert.equal(dupRechecked.riskLevel, 'high');
+    assert.equal(dupRechecked.decision, 'manual_review');
+  }
+
   console.log('ALL INTELLIGENT AI VERIFICATION & AUTO-QUEUE TESTS PASSED.');
 }
 
@@ -1658,7 +1853,43 @@ async function runPaymentHubEnhancementTests() {
   assert.equal(customBankFallback.logoSrc, null);
   assert.equal(customBankFallback.displayName, 'Bank Daerah Nusantara');
 
-  // 2. PaymentHubPage & backend contract checks for Complete Enhancement
+  const { extractQrisCardMetadata } = await import('../utils/qrisCardGenerator');
+  const { generateMemberPaymentQris, serializeTLV, calcCRC16 } = await import('../services/qrisEngine');
+
+  // Dynamic QRIS metadata extraction test (tag 59, tag 60, tag 54, tag 51 subtag 02 NMID)
+  const tag26Val = serializeTLV([
+    { tag: '00', length: 11, value: 'ID.DANA.WWW' },
+    { tag: '01', length: 18, value: '936009153000123456' },
+    { tag: '02', length: 15, value: 'ID1020030040050' },
+    { tag: '03', length: 3, value: 'UMI' },
+  ]);
+  const tag51Val = serializeTLV([
+    { tag: '00', length: 14, value: 'ID.CO.QRIS.WWW' },
+    { tag: '02', length: 15, value: 'ID1020030040050' },
+    { tag: '03', length: 3, value: 'UMI' },
+  ]);
+  const baseBody = `${serializeTLV([
+    { tag: '00', length: 2, value: '01' },
+    { tag: '01', length: 2, value: '11' },
+    { tag: '26', length: tag26Val.length, value: tag26Val },
+    { tag: '51', length: tag51Val.length, value: tag51Val },
+    { tag: '52', length: 4, value: '5812' },
+    { tag: '53', length: 3, value: '360' },
+    { tag: '58', length: 2, value: 'ID' },
+    { tag: '59', length: 13, value: 'KOPI NANSPLIT' },
+    { tag: '60', length: 15, value: 'JAKARTA SELATAN' },
+    { tag: '61', length: 5, value: '12190' },
+  ])}6304`;
+  const validStaticQris = `${baseBody}${calcCRC16(baseBody)}`;
+  const genRes = generateMemberPaymentQris(validStaticQris, 50000);
+  assert.equal(genRes.success, true);
+  const parsedMeta = extractQrisCardMetadata(genRes.payload || '', 'Fallback Name');
+  assert.equal(parsedMeta.merchantName, 'KOPI NANSPLIT');
+  assert.equal(parsedMeta.merchantCity, 'JAKARTA SELATAN');
+  assert.equal(parsedMeta.nmid, 'ID1020030040050');
+  assert.equal(parsedMeta.amount, 50000);
+
+  // 2. PaymentHubPage & backend contract checks for Complete Enhancement + Critical Synchronization
   const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
   const serverSrc = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf8');
   const apiIndexSrc = fs.readFileSync(path.join(rootDir, 'api/index.ts'), 'utf8');
@@ -1671,8 +1902,10 @@ async function runPaymentHubEnhancementTests() {
     ),
     true
   );
-  assert.equal(hubPageSrc.includes('Download QRIS'), true);
-  assert.equal(hubPageSrc.includes('Salin QR'), false, 'Single Download QRIS button only');
+  assert.equal(hubPageSrc.includes('Bayar dengan QRIS'), true);
+  assert.equal(hubPageSrc.includes('Download QRIS'), false, 'Download QRIS button must be renamed to Bayar dengan QRIS');
+  assert.equal(hubPageSrc.includes('Salin QR'), false, 'Single Bayar dengan QRIS button only');
+  assert.equal(hubPageSrc.includes('createFramedQrisPngBlob'), true);
   assert.equal(hubPageSrc.includes('navigator.canShare'), true);
   assert.equal(hubPageSrc.includes('navigator.share'), true);
   assert.equal(hubPageSrc.includes('runAutomaticVisitorAiCheck'), true);
@@ -1681,11 +1914,22 @@ async function runPaymentHubEnhancementTests() {
   assert.equal(hubPageSrc.includes('Foto Struk Belanja'), true);
   assert.equal(hubPageSrc.includes('Lihat Struk'), true);
 
+  // Strict public UI isolation checks (only 3 simple public status states, zero internal AI/risk exposure)
+  assert.equal(hubPageSrc.includes('Sedang Memeriksa Bukti Pembayaran.'), true);
+  assert.equal(hubPageSrc.includes('Menunggu Verifikasi Pemilik'), true);
+  assert.equal(hubPageSrc.includes('Pembayaran Berhasil / Lunas'), true);
+  assert.equal(hubPageSrc.includes('Lolos Cek AI'), false, 'Must not expose internal AI verdict to public visitors');
+  assert.equal(hubPageSrc.includes('riskScore'), false, 'Must not leak riskScore to public visitors');
+  assert.equal(hubPageSrc.includes('confidenceScore'), false, 'Must not leak confidenceScore to public visitors');
+  assert.equal(hubPageSrc.includes('rawExtractedText'), false, 'Must not leak OCR text to public visitors');
+
   assert.equal(serverSrc.includes('/api/payment-hub/visitor-verify-proof'), true);
+  assert.equal(serverSrc.includes('/api/payment-hub/verify-proof-report'), true);
   assert.equal(apiIndexSrc.includes('/api/payment-hub/visitor-verify-proof'), true);
+  assert.equal(apiIndexSrc.includes('/api/payment-hub/verify-proof-report'), true);
   assert.equal(vercelJsonSrc.includes('payment-logos/'), true);
 
-  console.log('ALL PAYMENT HUB ENHANCEMENT (QRIS SHARE, LOGOS, VISITOR AI, FOTO STRUK) TESTS PASSED.');
+  console.log('ALL PAYMENT HUB ENHANCEMENT & SYNCHRONIZATION TESTS PASSED.');
 }
 
 runPaymentHubSecurityTests();

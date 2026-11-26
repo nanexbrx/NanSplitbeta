@@ -46,7 +46,9 @@ import { calculateSessionBill } from './calculationEngine';
 import { DEFAULT_PUBLIC_HUB_ORIGIN, isAiStudioPreviewHost } from '../utils/hubRoute';
 import {
   shouldApplyAutoApproveLunas,
+  reapplyDuplicateCheckToReport,
   PROOF_ADVISORY_DISCLAIMER,
+  type ExistingProofSummaryForCheck,
 } from '../../server/paymentHubHelpers';
 import {
   BillSession,
@@ -2131,78 +2133,262 @@ export const PaymentHubService = {
     return proofPayload;
   },
 
-  // Visitor: immediate automatic read-only AI proof inspection right after RTDB upload
-  // Never mutates paymentStatus or RTDB from visitor/backend; owner auto-queue finalizes Auto-Lunas.
+  // One-shot read of the visitor's own latest uploaded proof for the selected member (ONLY if already signed in; never triggers signInAnonymously passively)
+  async fetchVisitorLatestProofForMember(
+    ownerUid: string,
+    shareToken: string,
+    memberId: string
+  ): Promise<TransferProofSubmission | null> {
+    const currentUser = FirebaseService.getCurrentUser();
+    if (!currentUser || !ownerUid || !shareToken || !memberId) {
+      return null;
+    }
+
+    const activeRtdb = await resolveActiveRtdb().catch(() => null);
+    if (!activeRtdb) return null;
+
+    const visitorSlotsRef = rtdbRef(
+      activeRtdb,
+      `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${currentUser.uid}`
+    );
+    const snap = await withTimeout(
+      rtdbGet(visitorSlotsRef),
+      8000,
+      'memeriksa bukti transfer sebelumnya'
+    ).catch(() => null);
+
+    if (!snap || !snap.exists()) return null;
+    const rawSlots = snap.val();
+    if (!rawSlots || typeof rawSlots !== 'object') return null;
+
+    const list: TransferProofSubmission[] = [];
+    for (const [slotId, item] of Object.entries(rawSlots as Record<string, any>)) {
+      if (!item || typeof item !== 'object' || !item.proofId) continue;
+      let parsedReport: ProofVerificationReport | null = null;
+      if (typeof item.verificationReportJson === 'string' && item.verificationReportJson.trim()) {
+        try {
+          parsedReport = JSON.parse(item.verificationReportJson) as ProofVerificationReport;
+        } catch {}
+      }
+      list.push({
+        ...(item as TransferProofSubmission),
+        memberId: item.memberId || memberId,
+        visitorUid: item.visitorUid || currentUser.uid,
+        slotId: item.slotId || slotId,
+        aiHintStatus: item.aiHintStatus || 'not_requested',
+        verificationReport: parsedReport || item.verificationReport || null,
+      });
+    }
+
+    if (list.length === 0) return null;
+    list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+    return list[0];
+  },
+
+  // Zero-AI HMAC verification call from NanSplit owner to confirm visitor-persisted verificationReportJson wasn't tampered
+  async verifyStoredProofReport(proof: TransferProofSubmission): Promise<boolean> {
+    if (
+      !proof?.proofId ||
+      !proof?.shareToken ||
+      !proof?.sessionId ||
+      !proof?.ownerUid ||
+      !proof?.memberId ||
+      !proof?.payloadSha256 ||
+      !proof?.verificationReportJson ||
+      !proof?.reportSignature ||
+      !/^[a-f0-9]{64}$/.test(proof.reportSignature)
+    ) {
+      return false;
+    }
+
+    const headers = await getOwnerAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetchWithTimeout(
+      '/api/payment-hub/verify-proof-report',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          proofId: proof.proofId,
+          shareToken: proof.shareToken,
+          sessionId: proof.sessionId,
+          ownerUid: proof.ownerUid,
+          memberId: proof.memberId,
+          payloadSha256: proof.payloadSha256,
+          verificationReportJson: proof.verificationReportJson,
+          reportSignature: proof.reportSignature,
+        }),
+      },
+      10000,
+      'verifikasi tanda tangan laporan bukti'
+    );
+
+    if (!resp.ok) return false;
+    const data = await resp.json().catch(() => null);
+    return Boolean(data?.success && data?.valid === true);
+  },
+
+  // Visitor: immediate automatic read-only AI proof inspection right after RTDB upload.
+  // Persists the canonical verificationReportJson + reportSignature + aiHint to RTDB as single source of truth
+  // so NanSplit consumes it directly without calling Gemini a second time.
   async verifyVisitorUploadedProof(params: {
     shareToken: string;
     proof: TransferProofSubmission;
     hub: PublicPaymentHubSummary;
     memberDetail: PublicMemberPaymentDetail;
-  }): Promise<ProofVerificationReport> {
+  }): Promise<{
+    report: ProofVerificationReport;
+    aiHint: TransferProofAiHint | null;
+    verificationReportJson: string | null;
+    reportSignature: string | null;
+  }> {
     const { shareToken, proof, hub, memberDetail } = params;
     const imageBase64 = proof.imageDataUrl || '';
     if (!imageBase64.startsWith('data:image/jpeg;base64,')) {
       throw new Error('Gambar bukti transfer tidak tersedia untuk diperiksa AI.');
     }
 
+    const receiptDates = Array.from(
+      new Set(
+        (hub.receiptsMeta || [])
+          .map((r) => (typeof r.date === 'string' ? r.date.trim() : ''))
+          .filter(Boolean)
+      )
+    );
     const billDates = Array.from(
       new Set(
-        [hub.date, ...(hub.receiptsMeta || []).map((r) => r.date)]
+        [hub.date, ...receiptDates]
           .map((d) => (typeof d === 'string' ? d.trim() : ''))
           .filter(Boolean)
       )
     );
 
-    const headers = await getVisitorAuthHeaders({ 'Content-Type': 'application/json' });
-    const resp = await fetchWithTimeout(
-      '/api/payment-hub/visitor-verify-proof',
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          shareToken,
-          imageBase64,
-          mimeType: 'image/jpeg',
-          currency: hub.currency || 'IDR',
-          expectedAmount: Math.max(0, Math.round(memberDetail.finalTotal || 0)),
-          userConsented: true,
-          context: {
-            memberName: memberDetail.memberName || proof.memberName,
-            sessionName: hub.sessionName,
-            billDates,
-            senderNote: proof.senderNote || undefined,
-            payerName: hub.payerName || undefined,
-            qrisMerchantName: hub.qrisMerchantName || undefined,
-            bankAccounts: hub.bankAccounts || [],
-            eWallets: hub.eWallets || [],
-            currentProofId: proof.proofId,
-          },
-        }),
-      },
-      48000,
-      'pemeriksaan AI bukti transfer'
-    );
-
-    const rawBody = await resp.text();
-    let data: any = {};
-    if (rawBody) {
+    const persistVisitorAiPatchToRtdb = async (patch: Record<string, any>) => {
       try {
-        data = JSON.parse(rawBody);
-      } catch {
-        throw new Error(`Respons pemeriksaan AI tidak valid (HTTP ${resp.status}).`);
+        const activeRtdb = await resolveActiveRtdb();
+        const slotRef = rtdbRef(
+          activeRtdb,
+          `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
+        );
+        await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan hasil pemeriksaan AI');
+      } catch (rtdbErr: any) {
+        console.warn('[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:', rtdbErr?.message || rtdbErr);
       }
+    };
+
+    const headers = await getVisitorAuthHeaders({ 'Content-Type': 'application/json' });
+    let resp: Response;
+    let data: any = {};
+    try {
+      resp = await fetchWithTimeout(
+        '/api/payment-hub/visitor-verify-proof',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            proofId: proof.proofId,
+            shareToken,
+            sessionId: hub.sessionId,
+            ownerUid: hub.ownerUid,
+            memberId: proof.memberId,
+            imageBase64,
+            mimeType: 'image/jpeg',
+            currency: hub.currency || 'IDR',
+            expectedAmount: Math.max(0, Math.round(memberDetail.finalTotal || 0)),
+            userConsented: true,
+            context: {
+              memberName: memberDetail.memberName || proof.memberName,
+              sessionName: hub.sessionName,
+              billDates,
+              billCreatedAt: hub.createdAt || hub.date,
+              receiptDates,
+              senderNote: proof.senderNote || undefined,
+              payerName: hub.payerName || undefined,
+              qrisMerchantName: hub.qrisMerchantName || undefined,
+              bankAccounts: hub.bankAccounts || [],
+              eWallets: hub.eWallets || [],
+              currentProofId: proof.proofId,
+            },
+          }),
+        },
+        48000,
+        'pemeriksaan AI bukti transfer'
+      );
+
+      const rawBody = await resp.text();
+      if (rawBody) {
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          throw new Error(`Respons pemeriksaan AI tidak valid (HTTP ${resp.status}).`);
+        }
+      }
+    } catch (networkErr: any) {
+      const errMsg =
+        networkErr?.message || 'Gagal terhubung ke layanan AI verifikasi bukti.';
+      await persistVisitorAiPatchToRtdb({
+        aiHintStatus: 'unavailable',
+        aiLastError: errMsg.slice(0, 300),
+      });
+      throw new Error(errMsg);
+    }
+
+    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
+      const errMsg = data?.error || 'Kuota pemeriksaan AI sementara tercapai.';
+      await persistVisitorAiPatchToRtdb({
+        aiHintStatus: 'rate_limited',
+        aiLastError: errMsg.slice(0, 300),
+      });
+      throw new Error(errMsg);
     }
 
     if (!resp.ok || !data?.success || !data?.verificationReport) {
-      throw new Error(
-        data?.error || `Pemeriksaan AI bukti transfer belum tersedia (HTTP ${resp.status}).`
-      );
+      const errMsg =
+        data?.error || `Pemeriksaan AI bukti transfer belum tersedia (HTTP ${resp.status}).`;
+      await persistVisitorAiPatchToRtdb({
+        aiHintStatus: 'unavailable',
+        aiLastError: errMsg.slice(0, 300),
+      });
+      throw new Error(errMsg);
     }
 
-    return data.verificationReport as ProofVerificationReport;
+    const report = data.verificationReport as ProofVerificationReport;
+    const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
+    const reportJson =
+      typeof data.verificationReportJson === 'string' &&
+      data.verificationReportJson.length > 0 &&
+      data.verificationReportJson.length <= 45000
+        ? data.verificationReportJson
+        : null;
+    const reportSignature =
+      typeof data.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+        ? data.reportSignature
+        : null;
+
+    const rtdbPatch: Record<string, any> = {
+      aiHintStatus: 'available',
+      aiHint: sanitizedHint,
+      aiLastError: null,
+      ...(reportJson ? { verificationReportJson: reportJson } : {}),
+      ...(reportSignature && reportJson ? { reportSignature } : {}),
+    };
+    await persistVisitorAiPatchToRtdb(rtdbPatch);
+
+    await ReceiptImageStore.saveProofVerificationReport(
+      proof.ownerUid,
+      shareToken,
+      proof.proofId,
+      report
+    ).catch(() => {});
+
+    return {
+      report,
+      aiHint: sanitizedHint,
+      verificationReportJson: reportJson,
+      reportSignature,
+    };
   },
 
-  // Owner: normalize RTDB proofs tree with cached local reports & images
+  // Owner: normalize RTDB proofs tree with cached local reports, visitor-persisted verificationReportJson & images
   async _hydrateProofsTree(
     ownerUid: string,
     shareToken: string,
@@ -2222,6 +2408,27 @@ export const PaymentHubService = {
             shareToken,
             item.proofId
           ).catch(() => null);
+
+          let rtdbParsedReport: ProofVerificationReport | null = null;
+          if (typeof item.verificationReportJson === 'string' && item.verificationReportJson.trim()) {
+            try {
+              rtdbParsedReport = JSON.parse(item.verificationReportJson) as ProofVerificationReport;
+            } catch {}
+          }
+
+          let resolvedReport: ProofVerificationReport | null =
+            item.verificationReport || null;
+          if (rtdbParsedReport && savedReport) {
+            // Prefer newer analysis; if same analyzedAt, preserve autoApprovedApplied / analysisHistory from savedReport
+            if ((rtdbParsedReport.analyzedAt || 0) > (savedReport.analyzedAt || 0)) {
+              resolvedReport = rtdbParsedReport;
+            } else {
+              resolvedReport = savedReport;
+            }
+          } else {
+            resolvedReport = savedReport || rtdbParsedReport || resolvedReport;
+          }
+
           const errKey = `${ownerUid}:${shareToken}:${item.proofId}`;
           const normalized: TransferProofSubmission = {
             ...item,
@@ -2229,10 +2436,12 @@ export const PaymentHubService = {
             visitorUid: item.visitorUid || visitorUid,
             slotId: item.slotId || slotId,
             aiHintStatus: item.aiHintStatus || 'not_requested',
-            verificationReport: savedReport || item.verificationReport || null,
+            verificationReport: resolvedReport,
+            verificationReportJson: item.verificationReportJson || null,
+            reportSignature: item.reportSignature || null,
             aiLastError:
               item.aiHintStatus === 'unavailable' || item.aiHintStatus === 'rate_limited'
-                ? proofErrorCache.get(errKey) || null
+                ? item.aiLastError || proofErrorCache.get(errKey) || null
                 : null,
           };
           if (normalized.imageDataUrl) {
@@ -2401,7 +2610,7 @@ export const PaymentHubService = {
     };
   },
 
-  // AI proof verification (triggered automatically on incoming proof or via manual retry)
+  // AI proof verification (triggered only if visitor-side AI didn't run or owner triggers manual retry)
   async requestOptionalAiHintForProof(params: {
     ownerUid: string;
     shareToken: string;
@@ -2412,6 +2621,9 @@ export const PaymentHubService = {
     sessionContext?: {
       sessionName?: string;
       billDates?: string[];
+      billCreatedAt?: number | string | null;
+      receiptDates?: string[];
+      dueDate?: string | null;
       payerName?: string;
       qrisMerchantName?: string;
       bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
@@ -2465,7 +2677,10 @@ export const PaymentHubService = {
 
     const persistAiStatusToRtdb = async (
       statusToWrite: TransferProofSubmission['aiHintStatus'],
-      hintToWrite: TransferProofAiHint | null
+      hintToWrite: TransferProofAiHint | null,
+      reportJsonToWrite?: string | null,
+      signatureToWrite?: string | null,
+      aiLastErrorToWrite?: string | null
     ) => {
       const activeRtdb = await resolveActiveRtdb().catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
@@ -2474,14 +2689,18 @@ export const PaymentHubService = {
         activeRtdb,
         `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
       );
-      await withTimeout(
-        rtdbUpdate(slotRef, {
-          aiHintStatus: statusToWrite,
-          aiHint: hintToWrite,
-        }),
-        10000,
-        'menyimpan catatan AI ke RTDB'
-      ).catch((err) => {
+      const patch: Record<string, any> = {
+        aiHintStatus: statusToWrite,
+        aiHint: hintToWrite,
+        aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
+      };
+      if (typeof reportJsonToWrite === 'string' && reportJsonToWrite.length > 0 && reportJsonToWrite.length <= 45000) {
+        patch.verificationReportJson = reportJsonToWrite;
+      }
+      if (typeof signatureToWrite === 'string' && /^[a-f0-9]{64}$/.test(signatureToWrite) && patch.verificationReportJson) {
+        patch.reportSignature = signatureToWrite;
+      }
+      await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan catatan AI ke RTDB').catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
       });
     };
@@ -2498,6 +2717,11 @@ export const PaymentHubService = {
           method: 'POST',
           headers,
           body: JSON.stringify({
+            proofId: proof.proofId,
+            shareToken,
+            sessionId: proof.sessionId,
+            ownerUid,
+            memberId: proof.memberId,
             imageBase64,
             mimeType: 'image/jpeg',
             currency,
@@ -2507,6 +2731,9 @@ export const PaymentHubService = {
               memberName: proof.memberName,
               sessionName: sessionContext?.sessionName,
               billDates: sessionContext?.billDates || [],
+              billCreatedAt: sessionContext?.billCreatedAt,
+              receiptDates: sessionContext?.receiptDates || [],
+              dueDate: sessionContext?.dueDate,
               senderNote: proof.senderNote || undefined,
               payerName: sessionContext?.payerName,
               qrisMerchantName: sessionContext?.qrisMerchantName,
@@ -2541,33 +2768,43 @@ export const PaymentHubService = {
     } catch (networkErr: any) {
       const message = networkErr?.message || 'Gagal terhubung ke server AI verifikasi bukti.';
       proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('unavailable', null).catch(() => {});
+      await persistAiStatusToRtdb('unavailable', null, null, null, message).catch(() => {});
       throw new Error(message);
     }
 
     if (resp.status === 429 || data?.errorCode === 'rate_limited') {
       const message = data?.error || 'Batas permintaan analisa AI sementara tercapai.';
       proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('rate_limited', null).catch(() => {});
+      await persistAiStatusToRtdb('rate_limited', null, null, null, message).catch(() => {});
       throw new Error(message);
     }
     if (!resp.ok || !data?.success) {
       const message = data?.error || `Analisa AI bukti transfer tidak tersedia (HTTP ${resp.status}).`;
       proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('unavailable', null).catch(() => {});
+      await persistAiStatusToRtdb('unavailable', null, null, null, message).catch(() => {});
       throw new Error(message);
     }
 
     proofErrorCache.delete(errKey);
 
     const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
-    const nextAiStatus: TransferProofSubmission['aiHintStatus'] = sanitizedHint
-      ? 'available'
-      : 'unavailable';
+    const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
+      sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
 
     let verificationReport: ProofVerificationReport | null =
       data?.verificationReport && typeof data.verificationReport === 'object'
         ? (data.verificationReport as ProofVerificationReport)
+        : null;
+
+    const reportJson =
+      typeof data?.verificationReportJson === 'string' &&
+      data.verificationReportJson.length > 0 &&
+      data.verificationReportJson.length <= 45000
+        ? data.verificationReportJson
+        : null;
+    const reportSignature =
+      typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+        ? data.reportSignature
         : null;
 
     if (verificationReport) {
@@ -2583,7 +2820,13 @@ export const PaymentHubService = {
               {
                 analyzedAt: prevReport.analyzedAt,
                 verdict: prevReport.verdict,
-                riskLevel: prevReport.riskLevel || (prevReport.verdict === 'high_fraud_risk' ? 'high' : prevReport.verdict === 'likely_valid' ? 'low' : 'medium'),
+                riskLevel:
+                  prevReport.riskLevel ||
+                  (prevReport.verdict === 'high_fraud_risk'
+                    ? 'high'
+                    : prevReport.verdict === 'likely_valid'
+                      ? 'low'
+                      : 'medium'),
                 riskScore: prevReport.riskScore,
                 confidenceScore: prevReport.confidenceScore,
                 decision: prevReport.decision || 'manual_review',
@@ -2624,13 +2867,15 @@ export const PaymentHubService = {
       ).catch(() => {});
     }
 
-    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint);
+    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null);
 
     return {
       ...proof,
       aiHintStatus: nextAiStatus,
       aiHint: sanitizedHint,
       verificationReport,
+      verificationReportJson: reportJson,
+      reportSignature,
       aiLastError: null,
       aiInProgress: false,
     };
@@ -3499,6 +3744,16 @@ export const PaymentHubService = {
   },
 };
 
+export function collectSessionReceiptDates(session: BillSession): string[] {
+  const dates = new Set<string>();
+  for (const r of session.receipts || []) {
+    if (r?.date && r.date.trim()) {
+      dates.add(r.date.trim());
+    }
+  }
+  return Array.from(dates);
+}
+
 export function collectSessionBillDates(session: BillSession): string[] {
   const dates = new Set<string>();
   if (session.date && session.date.trim()) {
@@ -3523,6 +3778,9 @@ export interface AutoProofOrchestratorDeps {
     sessionContext: {
       sessionName?: string;
       billDates?: string[];
+      billCreatedAt?: number | string | null;
+      receiptDates?: string[];
+      dueDate?: string | null;
       payerName?: string;
       qrisMerchantName?: string;
       bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
@@ -3530,6 +3788,7 @@ export interface AutoProofOrchestratorDeps {
     };
     otherProofs: TransferProofSubmission[];
   }) => Promise<TransferProofSubmission>;
+  verifyReportSignature?: (proof: TransferProofSubmission) => Promise<boolean>;
   reviewProof: (
     ownerUid: string,
     shareToken: string,
@@ -3557,6 +3816,7 @@ export interface AutoProofOrchestratorDeps {
 
 const defaultOrchestratorDeps: AutoProofOrchestratorDeps = {
   analyzeProof: (p) => PaymentHubService.requestOptionalAiHintForProof(p),
+  verifyReportSignature: (proof) => PaymentHubService.verifyStoredProofReport(proof),
   reviewProof: (ownerUid, shareToken, proof, decision, note) =>
     PaymentHubService.reviewProof(ownerUid, shareToken, proof, decision, note),
   confirmMemberPayment: (session, memberId, status) =>
@@ -3568,9 +3828,10 @@ const defaultOrchestratorDeps: AutoProofOrchestratorDeps = {
 
 /**
  * Deduplicated, concurrency-safe background verifier & auto-LUNAS policy applier.
- * - Prevents duplicate Gemini API calls across re-renders or redundant snapshots
- * - Serializes Firestore/RTDB settlement updates per session & member to prevent race conditions
- * - Never auto-approves Medium/High risk or already-paid/rejected items
+ * - Single-source-of-truth: if Payment Hub visitor upload already produced & persisted a valid AI report,
+ *   NanSplit consumes it directly WITHOUT calling Gemini a second time.
+ * - Verifies HMAC report signature & re-runs deterministic duplicate checks before auto-LUNAS.
+ * - Serializes Firestore/RTDB settlement updates per session & member to prevent race conditions.
  */
 export class ProofAutoVerificationQueue {
   private inFlightAnalysis = new Map<string, Promise<TransferProofSubmission>>();
@@ -3581,6 +3842,28 @@ export class ProofAutoVerificationQueue {
 
   constructor(deps: AutoProofOrchestratorDeps = defaultOrchestratorDeps) {
     this.deps = deps;
+  }
+
+  static shouldProcessProof(proof: TransferProofSubmission, session?: BillSession): boolean {
+    if (proof.aiHintStatus === 'not_requested') {
+      return true;
+    }
+    if (
+      proof.aiHintStatus === 'available' &&
+      proof.verificationReport &&
+      proof.status === 'pending_review' &&
+      !proof.verificationReport.autoApprovedApplied
+    ) {
+      if (session) {
+        const isPayer = session.payerMemberId === proof.memberId;
+        const memberStatus = session.paymentStatuses?.[proof.memberId] || 'unpaid';
+        if (isPayer || memberStatus === 'manually_paid') {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   isAnalyzing(ownerUid: string, shareToken: string, proofId: string): boolean {
@@ -3621,7 +3904,8 @@ export class ProofAutoVerificationQueue {
     const ownerUid = proof.ownerUid;
     const shareToken = proof.shareToken;
     const flightKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
-    const dedupKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
+    const reportStatusTag = proof.aiHintStatus || 'not_requested';
+    const dedupKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}:${reportStatusTag}`;
 
     const existingFlight = this.inFlightAnalysis.get(flightKey);
     if (existingFlight) {
@@ -3629,8 +3913,8 @@ export class ProofAutoVerificationQueue {
     }
 
     if (trigger === 'auto') {
-      // Only auto-trigger un-analyzed proofs; failed proofs wait for explicit user retry
-      if (proof.aiHintStatus !== 'not_requested') {
+      const sessionPreview = getLatestSession();
+      if (!ProofAutoVerificationQueue.shouldProcessProof(proof, sessionPreview)) {
         return null;
       }
       if (this.processedAutoKeys.has(dedupKey)) {
@@ -3645,47 +3929,92 @@ export class ProofAutoVerificationQueue {
       (m) => m.id === sessionSnap.payerMemberId
     );
     const billDates = collectSessionBillDates(sessionSnap);
+    const receiptDates = collectSessionReceiptDates(sessionSnap);
+
+    const canConsumeStoredReportWithoutAi =
+      trigger !== 'manual_retry' &&
+      proof.aiHintStatus === 'available' &&
+      Boolean(proof.verificationReport);
 
     const runPromise = (async (): Promise<TransferProofSubmission> => {
-      onProofUpdated?.({ ...proof, aiInProgress: true, aiLastError: null });
       let analyzedProof: TransferProofSubmission;
-      try {
-        analyzedProof = await this.deps.analyzeProof({
-          ownerUid,
-          shareToken,
-          proof,
-          currency: sessionSnap.currency || 'IDR',
-          expectedAmount,
-          trigger,
-          sessionContext: {
-            sessionName: sessionSnap.name,
-            billDates,
-            payerName: payerMember?.name,
-            qrisMerchantName: methods.qrisName || sessionSnap.merchantQrisName,
-            bankAccounts: methods.bankAccounts,
-            eWallets: methods.eWallets,
-          },
-          otherProofs: allProofs,
-        });
-      } catch (err: any) {
-        const message = err?.message || 'Gagal memproses analisis AI bukti transfer.';
-        const errStatus: TransferProofSubmission['aiHintStatus'] = message
-          .toLowerCase()
-          .includes('batas')
-          ? 'rate_limited'
-          : 'unavailable';
-        const failedProof: TransferProofSubmission = {
+
+      if (canConsumeStoredReportWithoutAi && proof.verificationReport) {
+        // Unified Single-Pipeline Consumption: zero Gemini call!
+        const existingProofSummaries: ExistingProofSummaryForCheck[] = allProofs
+          .filter((p) => p.proofId !== proof.proofId)
+          .slice(0, 30)
+          .map((p) => ({
+            proofId: p.proofId,
+            memberId: p.memberId,
+            memberName: p.memberName,
+            payloadSha256: p.payloadSha256,
+            transactionReference:
+              p.verificationReport?.extracted?.transactionReference ||
+              p.verificationReport?.extracted?.referenceNumber ||
+              p.verificationReport?.extracted?.transactionId ||
+              null,
+            submittedAt: p.submittedAt,
+          }));
+
+        const recheckedReport = reapplyDuplicateCheckToReport({
+          report: proof.verificationReport as any,
+          currentProofId: proof.proofId,
+          currentSha256: proof.payloadSha256,
+          existingProofs: existingProofSummaries,
+        }) as unknown as ProofVerificationReport;
+
+        analyzedProof = {
           ...proof,
-          aiHintStatus: errStatus,
-          aiLastError: message,
+          verificationReport: recheckedReport,
           aiInProgress: false,
         };
-        onProofUpdated?.(failedProof);
-        throw err;
+        await this.deps.saveReport(ownerUid, shareToken, analyzedProof.proofId, recheckedReport).catch(
+          () => {}
+        );
+      } else {
+        onProofUpdated?.({ ...proof, aiInProgress: true, aiLastError: null });
+        try {
+          analyzedProof = await this.deps.analyzeProof({
+            ownerUid,
+            shareToken,
+            proof,
+            currency: sessionSnap.currency || 'IDR',
+            expectedAmount,
+            trigger,
+            sessionContext: {
+              sessionName: sessionSnap.name,
+              billDates,
+              billCreatedAt: sessionSnap.createdAt,
+              receiptDates,
+              payerName: payerMember?.name,
+              qrisMerchantName: methods.qrisName || sessionSnap.merchantQrisName,
+              bankAccounts: methods.bankAccounts,
+              eWallets: methods.eWallets,
+            },
+            otherProofs: allProofs,
+          });
+        } catch (err: any) {
+          const message = err?.message || 'Gagal memproses analisis AI bukti transfer.';
+          const errStatus: TransferProofSubmission['aiHintStatus'] = message
+            .toLowerCase()
+            .includes('batas')
+            ? 'rate_limited'
+            : 'unavailable';
+          const failedProof: TransferProofSubmission = {
+            ...proof,
+            aiHintStatus: errStatus,
+            aiLastError: message,
+            aiInProgress: false,
+          };
+          onProofUpdated?.(failedProof);
+          throw err;
+        }
       }
 
       const report = analyzedProof.verificationReport;
-      if (report && !this.settledAutoProofKeys.has(dedupKey)) {
+      const settleKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
+      if (report && !this.settledAutoProofKeys.has(settleKey)) {
         await this.enqueueSessionMutation(sessionSnap.id, async () => {
           const latestSession = getLatestSession();
           const currentMemberStatus =
@@ -3700,7 +4029,33 @@ export class ProofAutoVerificationQueue {
           });
 
           if (!canAuto) return;
-          this.settledAutoProofKeys.add(dedupKey);
+
+          // If report came from visitor RTDB without a fresh owner-side AI call, verify its server HMAC signature first
+          if (canConsumeStoredReportWithoutAi && this.deps.verifyReportSignature) {
+            const sigValid = await this.deps.verifyReportSignature(analyzedProof).catch(() => false);
+            if (!sigValid) {
+              const heldReport: ProofVerificationReport = {
+                ...report,
+                verdict: 'high_fraud_risk',
+                riskLevel: 'high',
+                decision: 'manual_review',
+                decisionReason:
+                  'Laporan analisis dari browser pengunjung tidak memiliki tanda tangan server yang valid. Ditahan untuk verifikasi manual pemilik.',
+                recommendedAction:
+                  'Periksa bukti transfer secara manual atau klik Analisa Ulang dari akun pemilik.',
+              };
+              analyzedProof = {
+                ...analyzedProof,
+                verificationReport: heldReport,
+              };
+              await this.deps
+                .saveReport(ownerUid, shareToken, analyzedProof.proofId, heldReport)
+                .catch(() => {});
+              return;
+            }
+          }
+
+          this.settledAutoProofKeys.add(settleKey);
 
           const autoNote = `[AUTO-APPROVE AI • Low Risk] ${report.decisionReason || 'Data konsisten'}`.slice(
             0,

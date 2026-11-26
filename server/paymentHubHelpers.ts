@@ -51,6 +51,101 @@ export function getUtcDateKey(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
+const JAKARTA_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+export function getJakartaDateTimeInfo(now = Date.now()): {
+  calendarDateIso: string;
+  formattedJakarta: string;
+  formattedIsoJakarta: string;
+} {
+  const jkt = new Date(now + 7 * 3600 * 1000);
+  const year = jkt.getUTCFullYear();
+  const monthIdx = jkt.getUTCMonth();
+  const day = jkt.getUTCDate();
+  const hour = jkt.getUTCHours();
+  const minute = jkt.getUTCMinutes();
+  const second = jkt.getUTCSeconds();
+  const p2 = (n: number) => (n < 10 ? `0${n}` : String(n));
+  const calendarDateIso = `${year}-${p2(monthIdx + 1)}-${p2(day)}`;
+  return {
+    calendarDateIso,
+    formattedJakarta: `${p2(day)} ${JAKARTA_MONTH_NAMES[monthIdx] || 'Jan'} ${year} ${p2(hour)}:${p2(minute)} WIB`,
+    formattedIsoJakarta: `${calendarDateIso}T${p2(hour)}:${p2(minute)}:${p2(second)}+07:00`,
+  };
+}
+
+export const PROOF_REPORT_JSON_MAX_LEN = 45000;
+
+export function buildProofReportSignatureInput(params: {
+  proofId: string;
+  shareToken: string;
+  sessionId: string;
+  ownerUid: string;
+  memberId: string;
+  payloadSha256: string;
+  verificationReportJson: string;
+}): string {
+  return [
+    params.proofId,
+    params.shareToken,
+    params.sessionId,
+    params.ownerUid,
+    params.memberId,
+    params.payloadSha256,
+    params.verificationReportJson,
+  ].join('|');
+}
+
+export function signProofVerificationReport(
+  params: {
+    proofId: string;
+    shareToken: string;
+    sessionId: string;
+    ownerUid: string;
+    memberId: string;
+    payloadSha256: string;
+    verificationReportJson: string;
+  },
+  secret: string
+): string {
+  const canonical = buildProofReportSignatureInput(params);
+  return crypto
+    .createHmac('sha256', `nansplit-proof-report-v1:${secret}`)
+    .update(canonical)
+    .digest('hex');
+}
+
+export function verifyProofVerificationReportSignature(
+  params: {
+    proofId: string;
+    shareToken: string;
+    sessionId: string;
+    ownerUid: string;
+    memberId: string;
+    payloadSha256: string;
+    verificationReportJson: string;
+  },
+  signatureHex: string,
+  secret: string
+): boolean {
+  if (!signatureHex || !/^[a-f0-9]{64}$/.test(signatureHex) || !secret) return false;
+  const expected = signProofVerificationReport(params, secret);
+  return timingSafeEqualHex(expected, signatureHex);
+}
+
 export function isValidPaymentStatus(val: unknown): val is PaymentStatus {
   return val === 'unpaid' || val === 'qr_generated' || val === 'manually_paid';
 }
@@ -469,6 +564,9 @@ export interface ProofVerificationBillSummary {
   memberName?: string;
   merchantOrRecipientExpected?: string[];
   billDates?: string[];
+  billCreatedDate?: string;
+  receiptDates?: string[];
+  dueDate?: string;
   sessionName?: string;
 }
 
@@ -511,6 +609,9 @@ export interface ProofExpectedContext {
   qrisMerchantName?: string;
   sessionName?: string;
   billDates?: string[];
+  billCreatedAt?: number | string | null;
+  receiptDates?: string[];
+  dueDate?: string | null;
   senderNote?: string;
   bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
   eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
@@ -968,37 +1069,21 @@ export function parseIndonesianDateTime(rawInput: string | null | undefined): Pa
     explicitTz = true;
   }
 
-  // Try extracting time first: HH:MM(:SS)? or HH.MM(.SS)? (avoid matching DD.MM.YYYY)
-  let hour = 12;
-  let minute = 0;
-  let second = 0;
-  let hasTime = false;
-  const timeMatch = s.match(/(?:^|[\s,T])(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(?:WIB|WITA|WIT|UTC|GMT))?(?=$|\s|Z|[+-])/i);
-  if (timeMatch) {
-    const h = Number(timeMatch[1]);
-    const m = Number(timeMatch[2]);
-    const sec = timeMatch[3] ? Number(timeMatch[3]) : 0;
-    if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && sec >= 0 && sec <= 59) {
-      hour = h;
-      minute = m;
-      second = sec;
-      hasTime = true;
-    }
-  }
-
   let year: number | null = null;
   let month: number | null = null; // 0..11
   let day: number | null = null;
+  let matchedDateSlice = '';
 
-  // Pattern 1: ISO YYYY-MM-DD
+  // Pattern 1: ISO YYYY-MM-DD (or YYYY/MM/DD)
   const isoMatch = s.match(/\b(20\d{2}|19\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
   if (isoMatch) {
     year = Number(isoMatch[1]);
     month = Number(isoMatch[2]) - 1;
     day = Number(isoMatch[3]);
+    matchedDateSlice = isoMatch[0];
   }
 
-  // Pattern 2: DD Mon YYYY (e.g., "24 Nov 2026", "05 Agu 25")
+  // Pattern 2: DD Mon YYYY (e.g., "24 Nov 2026", "15 Oktober 2026", "05 Agu 25")
   if (year == null) {
     const dmyTextMatch = s.match(/\b(\d{1,2})[\s-]+([a-zA-Z]+)[\s,-]+(\d{2,4})\b/);
     if (dmyTextMatch) {
@@ -1008,6 +1093,7 @@ export function parseIndonesianDateTime(rawInput: string | null | undefined): Pa
         month = mLookup;
         const yRaw = Number(dmyTextMatch[3]);
         year = yRaw < 100 ? 2000 + yRaw : yRaw;
+        matchedDateSlice = dmyTextMatch[0];
       }
     }
   }
@@ -1022,11 +1108,12 @@ export function parseIndonesianDateTime(rawInput: string | null | undefined): Pa
         day = Number(mdyTextMatch[2]);
         const yRaw = Number(mdyTextMatch[3]);
         year = yRaw < 100 ? 2000 + yRaw : yRaw;
+        matchedDateSlice = mdyTextMatch[0];
       }
     }
   }
 
-  // Pattern 4: DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+  // Pattern 4: DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (or DD.MM.YY)
   if (year == null) {
     const dmyNumMatch = s.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/);
     if (dmyNumMatch) {
@@ -1037,10 +1124,34 @@ export function parseIndonesianDateTime(rawInput: string | null | undefined): Pa
       if (second >= 1 && second <= 12) {
         day = first;
         month = second - 1;
+        matchedDateSlice = dmyNumMatch[0];
       } else if (first >= 1 && first <= 12) {
         month = first - 1;
         day = second;
+        matchedDateSlice = dmyNumMatch[0];
       }
+    }
+  }
+
+  // Extract time ONLY from remainder after removing the matched date slice so dotted dates (e.g. "15.10.26")
+  // are never mistaken for HH.MM.SS timestamps.
+  const remainingForTime = matchedDateSlice ? s.replace(matchedDateSlice, ' ') : s;
+  let hour = 12;
+  let minute = 0;
+  let second = 0;
+  let hasTime = false;
+  const timeMatch = remainingForTime.match(
+    /(?:^|[\s,T])(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(?:WIB|WITA|WIT|UTC|GMT))?(?=$|\s|Z|[+-])/i
+  );
+  if (timeMatch) {
+    const h = Number(timeMatch[1]);
+    const m = Number(timeMatch[2]);
+    const sec = timeMatch[3] ? Number(timeMatch[3]) : 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && sec >= 0 && sec <= 59) {
+      hour = h;
+      minute = m;
+      second = sec;
+      hasTime = true;
     }
   }
 
@@ -1683,26 +1794,56 @@ export function finalizeProofVerificationReport(
   }
 
   // --------------------------------------------------------------------------
-  // 6. Date & Time Chronology Check (against Bill/Receipt dates & actual `now`)
+  // 6. Date & Time Chronology Check (Separated: Bill Creation, Receipt Dates, Due Date, Proof Date, & Dynamic Asia/Jakarta System Clock)
   // --------------------------------------------------------------------------
-  const normalizedBillDates = (context.billDates || [])
-    .map((d) => parseIndonesianDateTime(d).calendarDateIso)
-    .filter((d): d is string => Boolean(d))
-    .sort();
+  const jakartaClock = getJakartaDateTimeInfo(now);
+  const billCreatedDateIso =
+    typeof context.billCreatedAt === 'number' && Number.isFinite(context.billCreatedAt) && context.billCreatedAt > 0
+      ? getJakartaDateTimeInfo(context.billCreatedAt).calendarDateIso
+      : typeof context.billCreatedAt === 'string'
+        ? parseIndonesianDateTime(context.billCreatedAt).calendarDateIso
+        : null;
+
+  const normalizedReceiptDates = Array.from(
+    new Set(
+      (context.receiptDates || [])
+        .map((d) => parseIndonesianDateTime(d).calendarDateIso)
+        .filter((d): d is string => Boolean(d))
+    )
+  ).sort();
+
+  const normalizedDueDateIso = context.dueDate
+    ? parseIndonesianDateTime(context.dueDate).calendarDateIso
+    : null;
+
+  const normalizedBillDates = Array.from(
+    new Set(
+      [
+        ...(context.billDates || []).map((d) => parseIndonesianDateTime(d).calendarDateIso),
+        ...normalizedReceiptDates,
+        ...(billCreatedDateIso ? [billCreatedDateIso] : []),
+      ].filter((d): d is string => Boolean(d))
+    )
+  ).sort();
+
+  const referenceAnchorDates =
+    normalizedReceiptDates.length > 0 ? normalizedReceiptDates : normalizedBillDates;
+  const earliestAnchorIso = referenceAnchorDates[0] || null;
 
   const parsedTs = parseIndonesianDateTime(extracted.transactionTimestamp);
   let timestampState: FieldMatchState = 'NOT AVAILABLE';
   let timestampSeverity: 'low' | 'medium' | 'high' | undefined;
+  let isFutureTime = false;
 
   if (!extracted.transactionTimestamp) {
-    missingSet.add('Tanggal & jam transaksi tidak terlihat');
+    // Missing proof date/time is strictly NOT AVAILABLE — never triggers "Bukti Tidak Lengkap" fraud risk.
     recordField({
       field: 'transactionTimestamp',
       label: 'Waktu Transaksi',
       state: 'NOT AVAILABLE',
-      expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : undefined,
+      expected: earliestAnchorIso ? `Sekitar/setelah ${earliestAnchorIso}` : undefined,
       observed: 'Tidak terlihat',
-      detail: 'Tanggal/jam transaksi tidak terbaca pada screenshot.',
+      detail: 'Tanggal/jam transaksi tidak terbaca pada screenshot (ditandai NOT AVAILABLE, tidak dianggap kecurangan).',
     });
   } else if (parsedTs.parsedMs == null) {
     recordField({
@@ -1710,7 +1851,7 @@ export function finalizeProofVerificationReport(
       label: 'Waktu Transaksi',
       state: 'MATCH',
       matchConfidence: 'contextual_partial',
-      expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : undefined,
+      expected: earliestAnchorIso ? `Sekitar/setelah ${earliestAnchorIso}` : undefined,
       observed: extracted.transactionTimestamp,
       detail: 'Teks waktu transaksi terbaca tetapi format tanggalnya tidak standar untuk cek kronologi otomatis.',
     });
@@ -1722,15 +1863,14 @@ export function finalizeProofVerificationReport(
     const nowInWit = new Date(now + 9 * 3600 * 1000);
     const maxCurrentDateIsoWit = `${nowInWit.getUTCFullYear()}-${pad2(nowInWit.getUTCMonth() + 1)}-${pad2(nowInWit.getUTCDate())}`;
 
-    const isFutureTime = parsedTs.hasTime
+    isFutureTime = parsedTs.hasTime
       ? earliestPossibleUtcMs > nowPlusSkewMs
       : Boolean(parsedTs.calendarDateIso && parsedTs.calendarDateIso > maxCurrentDateIsoWit);
 
     let billChronologyIssue: 'none' | 'mild_before' | 'far_before' = 'none';
-    if (!isFutureTime && normalizedBillDates.length > 0 && parsedTs.calendarDateIso) {
-      const earliestBillIso = normalizedBillDates[0];
+    if (!isFutureTime && earliestAnchorIso && parsedTs.calendarDateIso) {
       const proofDayMs = Date.parse(`${parsedTs.calendarDateIso}T00:00:00Z`);
-      const billDayMs = Date.parse(`${earliestBillIso}T00:00:00Z`);
+      const billDayMs = Date.parse(`${earliestAnchorIso}T00:00:00Z`);
       const daysAfterBill = (proofDayMs - billDayMs) / 86_400_000;
       if (daysAfterBill < -14) {
         billChronologyIssue = 'far_before';
@@ -1747,15 +1887,15 @@ export function finalizeProofVerificationReport(
         label: 'Waktu Transaksi',
         state: 'MISMATCH',
         severity: 'high',
-        expected: `Maksimal ${new Date(now).toISOString().slice(0, 10)}`,
+        expected: `Maksimal ${jakartaClock.formattedJakarta}`,
         observed: extracted.transactionTimestamp,
-        detail: 'Waktu transaksi pada bukti berada di masa depan terhadap jam sistem aktual.',
+        detail: `Waktu transaksi pada bukti berada di masa depan terhadap jam sistem aktual (${jakartaClock.formattedJakarta}).`,
       });
       suspiciousIndicators.push({
         category: 'transaction_mismatch',
         title: 'Waktu Transaksi di Masa Depan',
         severity: 'high',
-        explanation: `Tertulis waktu transaksi "${extracted.transactionTimestamp}" yang melampaui waktu sistem saat ini.`,
+        explanation: `Tertulis waktu transaksi "${extracted.transactionTimestamp}" yang melampaui waktu sistem aktual (${jakartaClock.formattedJakarta}).`,
       });
     } else if (billChronologyIssue === 'far_before') {
       timestampState = 'MISMATCH';
@@ -1765,15 +1905,15 @@ export function finalizeProofVerificationReport(
         label: 'Waktu Transaksi',
         state: 'MISMATCH',
         severity: 'high',
-        expected: `Tanggal Bill/Struk ${normalizedBillDates[0]}`,
+        expected: `Tanggal Bill/Struk ${earliestAnchorIso}`,
         observed: extracted.transactionTimestamp,
-        detail: `Tanggal bukti lebih dari 14 hari lebih awal daripada tanggal struk/Bill (${normalizedBillDates[0]}).`,
+        detail: `Tanggal bukti lebih dari 14 hari lebih awal daripada tanggal struk/Bill (${earliestAnchorIso}).`,
       });
       suspiciousIndicators.push({
         category: 'transaction_mismatch',
         title: 'Anomali Kronologi Tanggal Pembayaran',
         severity: 'high',
-        explanation: `Transaksi terjadi jauh sebelum tanggal struk (${normalizedBillDates[0]}). Pastikan bukan bukti lama.`,
+        explanation: `Transaksi terjadi jauh sebelum tanggal struk/Bill (${earliestAnchorIso}). Pastikan bukan bukti lama.`,
       });
     } else if (billChronologyIssue === 'mild_before') {
       timestampState = 'MISMATCH';
@@ -1783,15 +1923,15 @@ export function finalizeProofVerificationReport(
         label: 'Waktu Transaksi',
         state: 'MISMATCH',
         severity: 'medium',
-        expected: `Tanggal Bill/Struk ${normalizedBillDates[0]}`,
+        expected: `Tanggal Bill/Struk ${earliestAnchorIso}`,
         observed: extracted.transactionTimestamp,
-        detail: `Tanggal bukti beberapa hari sebelum tanggal struk (${normalizedBillDates[0]}), perlu pengecekan pemilik.`,
+        detail: `Tanggal bukti beberapa hari sebelum tanggal struk/Bill (${earliestAnchorIso}), perlu pengecekan pemilik.`,
       });
       suspiciousIndicators.push({
         category: 'transaction_mismatch',
         title: 'Tanggal Bukti Mendahului Tanggal Struk',
         severity: 'medium',
-        explanation: `Tertulis tanggal "${extracted.transactionTimestamp}", lebih awal dari tanggal struk (${normalizedBillDates[0]}).`,
+        explanation: `Tertulis tanggal "${extracted.transactionTimestamp}", lebih awal dari tanggal struk/Bill (${earliestAnchorIso}).`,
       });
     } else {
       timestampState = 'MATCH';
@@ -1800,11 +1940,13 @@ export function finalizeProofVerificationReport(
         label: 'Waktu Transaksi',
         state: 'MATCH',
         matchConfidence: 'exact_or_strong',
-        expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : 'Waktu valid <= sekarang',
+        expected: earliestAnchorIso
+          ? `Sekitar/setelah ${earliestAnchorIso} (<= ${jakartaClock.calendarDateIso})`
+          : `Valid <= ${jakartaClock.calendarDateIso}`,
         observed: extracted.transactionTimestamp,
-        detail: normalizedBillDates[0]
-          ? `Waktu transaksi wajar terhadap tanggal struk (${normalizedBillDates[0]}) dan waktu saat ini.`
-          : 'Tanggal/jam transaksi valid (tidak di masa depan).',
+        detail: earliestAnchorIso
+          ? `Waktu transaksi wajar terhadap tanggal Bill/struk (${earliestAnchorIso}) dan jam sistem aktual (${jakartaClock.formattedJakarta}).`
+          : `Tanggal/jam transaksi valid terhadap jam sistem aktual (${jakartaClock.formattedJakarta}).`,
       });
     }
   }
@@ -1987,11 +2129,34 @@ export function finalizeProofVerificationReport(
     ) {
       continue;
     }
+    // Never allow hallucinated future-date accusations when deterministic clock check confirmed date is NOT future
+    if (
+      !isFutureTime &&
+      /(masa depan|future date|belum terjadi|di masa mendatang|melebihi tanggal sistem|melebihi waktu sistem|tanggal belum lewat)/.test(
+        lowerCombined
+      )
+    ) {
+      continue;
+    }
+    // Never turn missing optional/date fields into false "Bukti Tidak Lengkap" fraud alerts unless image is actually blurry/cropped
+    const mappedCat = mapIndicatorCategory(ind?.category);
+    const mentionsPhysicalDefect = /(buram|blur|terpotong|tertimpa|tertutup|gelap|pecah|cropped|tempelan|patch)/.test(
+      lowerCombined
+    );
+    if (
+      !mentionsPhysicalDefect &&
+      (mappedCat === 'incomplete_evidence' ||
+        /(bukti tidak lengkap|tanggal tidak ada|tanpa tanggal|tanggal transaksi tidak|tidak mencantumkan tanggal|tidak ada tanggal|jam tidak terlihat)/.test(
+          lowerCombined
+        ))
+    ) {
+      continue;
+    }
     if (seenTitles.has(lowerCombined)) continue;
     if (seenTitles.has(title.toLowerCase())) continue;
     seenTitles.add(title.toLowerCase());
     suspiciousIndicators.push({
-      category: mapIndicatorCategory(ind?.category),
+      category: mappedCat,
       title,
       severity: mapSeverity(ind?.severity),
       explanation,
@@ -2168,6 +2333,9 @@ export function finalizeProofVerificationReport(
       ...(context.memberName ? { memberName: context.memberName } : {}),
       ...(merchantOrRecipientExpected.length > 0 ? { merchantOrRecipientExpected } : {}),
       ...(normalizedBillDates.length > 0 ? { billDates: normalizedBillDates } : {}),
+      ...(billCreatedDateIso ? { billCreatedDate: billCreatedDateIso } : {}),
+      ...(normalizedReceiptDates.length > 0 ? { receiptDates: normalizedReceiptDates } : {}),
+      ...(normalizedDueDateIso ? { dueDate: normalizedDueDateIso } : {}),
       ...(context.sessionName ? { sessionName: context.sessionName } : {}),
     },
     recommendedAction,
@@ -2175,6 +2343,154 @@ export function finalizeProofVerificationReport(
     analyzedAt: now,
     ...(context.currentSha256 ? { payloadSha256: context.currentSha256 } : {}),
   };
+}
+
+/**
+ * Pure local duplicate re-checker run when NanSplit consumes a report originally created on Payment Hub.
+ * Ensures newly uploaded duplicate proofs (SHA-256 or Reference No.) block auto-LUNAS immediately without calling Gemini again.
+ */
+export function reapplyDuplicateCheckToReport(params: {
+  report: ProofVerificationReport;
+  currentProofId: string;
+  currentSha256?: string;
+  existingProofs: ExistingProofSummaryForCheck[];
+}): ProofVerificationReport {
+  const { report, currentProofId, currentSha256, existingProofs } = params;
+  const otherProofs = (existingProofs || []).filter(
+    (p) => p.proofId && p.proofId !== currentProofId
+  );
+  const sha = currentSha256 || report.payloadSha256;
+  const matchedIds = new Set<string>(report.duplicateCheck?.matchedProofIds || []);
+  let isDuplicateImage = Boolean(report.duplicateCheck?.isDuplicateImage);
+  let isDuplicateReference = Boolean(report.duplicateCheck?.isDuplicateReference);
+
+  if (sha) {
+    for (const other of otherProofs) {
+      if (other.payloadSha256 && other.payloadSha256 === sha) {
+        isDuplicateImage = true;
+        matchedIds.add(other.proofId);
+      }
+    }
+  }
+
+  const refCandidatesToCheck = Array.from(
+    new Set(
+      [
+        report.extracted?.transactionReference,
+        report.extracted?.referenceNumber,
+        report.extracted?.transactionId,
+      ]
+        .filter((r): r is string => Boolean(r))
+        .map((r) => normalizeAlnum(r))
+        .filter((norm) => norm.length >= 5)
+    )
+  );
+
+  if (refCandidatesToCheck.length > 0) {
+    for (const other of otherProofs) {
+      if (other.transactionReference) {
+        const otherNorm = normalizeAlnum(other.transactionReference);
+        if (otherNorm.length >= 5 && refCandidatesToCheck.includes(otherNorm)) {
+          isDuplicateReference = true;
+          matchedIds.add(other.proofId);
+        }
+      }
+    }
+  }
+
+  const dupIdsList = Array.from(matchedIds);
+  if (!isDuplicateImage && !isDuplicateReference) {
+    return report;
+  }
+
+  const dupDetail =
+    isDuplicateImage && isDuplicateReference
+      ? `File gambar identik (SHA-256) dan nomor referensi "${report.extracted?.transactionReference}" terdeteksi duplikat.`
+      : isDuplicateImage
+        ? `File gambar yang sama persis (SHA-256) terdeteksi pada ${dupIdsList.length} unggahan bukti lain di hub ini.`
+        : `Nomor referensi "${report.extracted?.transactionReference}" sudah digunakan pada bukti lain di hub ini.`;
+
+  const nextFieldEvaluations = (report.fieldEvaluations || []).map((f) =>
+    f.field === 'duplicate'
+      ? {
+          ...f,
+          state: 'MISMATCH' as FieldMatchState,
+          severity: 'high' as const,
+          observed: dupDetail,
+          detail: dupDetail,
+        }
+      : f
+  );
+  const nextMatched = (report.matchedFields || []).filter((f) => f.field !== 'duplicate');
+  const nextMismatched = nextFieldEvaluations.filter((f) => f.state === 'MISMATCH');
+
+  const alreadyHasDupInd = (report.suspiciousIndicators || []).some(
+    (ind) => ind.category === 'duplicate_reuse'
+  );
+  const nextIndicators = alreadyHasDupInd
+    ? report.suspiciousIndicators
+    : [
+        ...report.suspiciousIndicators,
+        {
+          category: 'duplicate_reuse' as const,
+          title: isDuplicateImage
+            ? 'Gambar Bukti Terdeteksi Duplikat'
+            : 'Nomor Referensi Transaksi Digunakan Ulang',
+          severity: 'high' as const,
+          explanation: dupDetail,
+        },
+      ];
+
+  return {
+    ...report,
+    verdict: 'high_fraud_risk',
+    riskLevel: 'high',
+    decision: 'manual_review',
+    riskScore: Math.max(80, report.riskScore || 0),
+    decisionReason: `Ditahan untuk review pemilik (Risiko Tinggi): ${dupDetail}`,
+    matchedFields: nextMatched,
+    mismatchedFields: nextMismatched,
+    fieldEvaluations: nextFieldEvaluations,
+    suspiciousIndicators: nextIndicators,
+    duplicateCheck: {
+      isDuplicateImage,
+      isDuplicateReference,
+      matchedProofIds: dupIdsList,
+      detail: dupDetail,
+    },
+    recommendedAction:
+      'Jangan tandai Lunas dulu. Periksa mutasi rekening/e-wallet secara ketat karena bukti/referensi terdeteksi duplikat.',
+  };
+}
+
+export function serializeVerificationReportBounded(
+  report: ProofVerificationReport,
+  maxChars = 42000
+): string {
+  const direct = JSON.stringify(report);
+  if (direct.length <= maxChars) return direct;
+
+  const trimmedRaw = report.extracted?.rawExtractedText
+    ? report.extracted.rawExtractedText.slice(0, 1200)
+    : report.extracted?.rawExtractedText;
+  const slim: ProofVerificationReport = {
+    ...report,
+    extracted: {
+      ...report.extracted,
+      ...(trimmedRaw !== undefined ? { rawExtractedText: trimmedRaw } : {}),
+    },
+  };
+  const slimStr = JSON.stringify(slim);
+  if (slimStr.length <= maxChars) return slimStr;
+
+  const ultraSlim: ProofVerificationReport = {
+    ...slim,
+    extracted: {
+      ...slim.extracted,
+      rawExtractedText: null,
+    },
+  };
+  return JSON.stringify(ultraSlim).slice(0, maxChars);
 }
 
 export function buildRtdbCompatAiHintFromReport(report: ProofVerificationReport): {

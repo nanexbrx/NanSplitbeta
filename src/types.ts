@@ -267,6 +267,9 @@ export interface ProofVerificationBillSummary {
   memberName?: string;
   merchantOrRecipientExpected?: string[];
   billDates?: string[];
+  billCreatedDate?: string;
+  receiptDates?: string[];
+  dueDate?: string;
   sessionName?: string;
 }
 
@@ -315,6 +318,8 @@ export interface TransferProofSubmission {
   senderNote?: string | null;
   aiHint?: TransferProofAiHint | null;
   verificationReport?: ProofVerificationReport | null;
+  verificationReportJson?: string | null;
+  reportSignature?: string | null;
   aiHintStatus: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
   aiLastError?: string | null;
   aiInProgress?: boolean;

@@ -6,7 +6,6 @@ import {
   Copy,
   Check,
   Crown,
-  Download,
   QrCode,
   Receipt as ReceiptIcon,
   Upload,
@@ -25,10 +24,8 @@ import {
   Lock,
   Camera,
   Eye,
-  Sparkles,
 } from 'lucide-react';
 import {
-  ProofVerificationReport,
   PublicMemberPaymentDetail,
   PublicPaymentHubSummary,
   TransferProofSubmission,
@@ -41,6 +38,7 @@ import { formatCurrency } from '../utils/currency';
 import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { extractShareTokenFromInput } from '../utils/hubRoute';
+import { createFramedQrisPngBlob } from '../utils/qrisCardGenerator';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 interface PaymentHubPageProps {
@@ -87,8 +85,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [submittedProof, setSubmittedProof] = useState<TransferProofSubmission | null>(null);
   const [verifyingProofAi, setVerifyingProofAi] = useState(false);
-  const [visitorAiReport, setVisitorAiReport] = useState<ProofVerificationReport | null>(null);
-  const [visitorAiError, setVisitorAiError] = useState<string | null>(null);
   const [previewingSubmittedProof, setPreviewingSubmittedProof] = useState(false);
 
   // Subscribe to public Payment Hub summary document (no login required)
@@ -138,14 +134,27 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   useEffect(() => {
     setSubmittedProof(null);
     setVerifyingProofAi(false);
-    setVisitorAiReport(null);
-    setVisitorAiError(null);
     setPreviewingSubmittedProof(false);
     setUploadError(null);
     setSelectedFile(null);
     setPreviewDataUrl(null);
     setSenderNote('');
   }, [shareToken, selectedMemberId]);
+
+  // Silently hydrate visitor's previously uploaded proof for this member ONLY if already authenticated
+  useEffect(() => {
+    if (!hub?.ownerUid || !shareToken || !selectedMemberId) return;
+    let cancelled = false;
+    PaymentHubService.fetchVisitorLatestProofForMember(hub.ownerUid, shareToken, selectedMemberId)
+      .then((existing) => {
+        if (cancelled || !existing) return;
+        setSubmittedProof((prev) => prev || existing);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hub?.ownerUid, shareToken, selectedMemberId]);
 
   // Lazy load personal breakdown & QRIS only when a member is selected (re-fetches silently on hub.updatedAt)
   useEffect(() => {
@@ -204,12 +213,23 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       }
       setQrisVerified(true);
       if (qrisCanvasRef.current) {
-        QRCode.toCanvas(qrisCanvasRef.current, payload, {
-          width: 640,
-          margin: 3,
-          errorCorrectionLevel: 'M',
-          color: { dark: '#0F172A', light: '#FFFFFF' },
-        });
+        const canvas = qrisCanvasRef.current;
+        QRCode.toCanvas(
+          canvas,
+          payload,
+          {
+            width: 640,
+            margin: 3,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#0F172A', light: '#FFFFFF' },
+          },
+          () => {
+            canvas.style.width = '100%';
+            canvas.style.height = '100%';
+          }
+        );
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
       }
     } catch {
       setQrisError('Payload QRIS tidak dapat dirender.');
@@ -224,12 +244,23 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   };
 
   const handleDownloadQrisPng = async () => {
-    if (!qrisCanvasRef.current || !memberDetail || sharingQris) return;
+    if (!memberDetail?.qrisPayload || sharingQris) return;
     const fileName = `qris-${memberDetail.memberName.toLowerCase().replace(/\s+/g, '-')}-${Math.round(
       memberDetail.finalTotal
     )}.png`;
 
-    const triggerFallbackDownload = () => {
+    const triggerBlobDownload = (blob: Blob) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    };
+
+    const triggerRawCanvasFallback = () => {
       if (!qrisCanvasRef.current) return;
       const url = qrisCanvasRef.current.toDataURL('image/png');
       const a = document.createElement('a');
@@ -240,11 +271,16 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     setSharingQris(true);
     try {
-      const blob = await new Promise<Blob | null>((resolve) =>
-        qrisCanvasRef.current?.toBlob((b) => resolve(b), 'image/png')
-      );
+      const blob = await createFramedQrisPngBlob({
+        payload: memberDetail.qrisPayload,
+        memberName: memberDetail.memberName,
+        amount: memberDetail.finalTotal,
+        currency: hub?.currency || 'IDR',
+        fallbackMerchantName: hub?.qrisMerchantName || hub?.sessionName,
+      }).catch(() => null);
+
       if (!blob) {
-        triggerFallbackDownload();
+        triggerRawCanvasFallback();
         return;
       }
 
@@ -279,7 +315,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         }
       }
 
-      triggerFallbackDownload();
+      triggerBlobDownload(blob);
     } finally {
       setSharingQris(false);
     }
@@ -339,20 +375,28 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     activeMemberDetail: PublicMemberPaymentDetail
   ) => {
     setVerifyingProofAi(true);
-    setVisitorAiError(null);
     try {
-      const report = await PaymentHubService.verifyVisitorUploadedProof({
+      const result = await PaymentHubService.verifyVisitorUploadedProof({
         shareToken,
         proof,
         hub: activeHub,
         memberDetail: activeMemberDetail,
       });
-      setVisitorAiReport(report);
-    } catch (err: any) {
-      setVisitorAiError(
-        err?.message ||
-          'Pemeriksaan AI otomatis belum dapat diselesaikan. Bukti Anda tetap tersimpan untuk diperiksa pemilik.'
+      setSubmittedProof((prev) =>
+        prev && prev.proofId === proof.proofId
+          ? {
+              ...prev,
+              aiHintStatus: 'available',
+              aiHint: result.aiHint,
+              verificationReport: result.report,
+              verificationReportJson: result.verificationReportJson,
+              reportSignature: result.reportSignature,
+              aiLastError: null,
+            }
+          : prev
       );
+    } catch {
+      // Proof remains safely stored in RTDB with status "Menunggu Verifikasi Pemilik"
     } finally {
       setVerifyingProofAi(false);
     }
@@ -367,8 +411,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     setUploadingProof(true);
     setUploadError(null);
-    setVisitorAiReport(null);
-    setVisitorAiError(null);
     try {
       const proof = await PaymentHubService.submitProofToRtdb({
         shareToken,
@@ -383,7 +425,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       setSelectedFile(null);
       setPreviewDataUrl(null);
       setSenderNote('');
-      // Immediately start automatic AI verification in background without requiring manual trigger
+      // Run single unified AI verification pipeline and persist result to RTDB for NanSplit
       void runAutomaticVisitorAiCheck(proof, hub, memberDetail);
     } catch (err: any) {
       setUploadError(err?.message || 'Gagal mengunggah bukti transfer.');
@@ -734,7 +776,15 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         </span>
                       ) : memberDetail.paymentStatus === 'manually_paid' ? (
                         <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          Lunas
+                          Pembayaran Berhasil / Lunas
+                        </span>
+                      ) : verifyingProofAi ? (
+                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200">
+                          Sedang Memeriksa Bukti Pembayaran.
+                        </span>
+                      ) : submittedProof ? (
+                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                          Menunggu Verifikasi Pemilik
                         </span>
                       ) : (
                         <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
@@ -838,44 +888,48 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
                 {/* Payment Destinations (QRIS + Bank Accounts + E-Wallets) */}
                 {!memberDetail.isPayer && memberDetail.finalTotal > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start pt-2 border-t border-slate-100">
                     {/* Personal Dynamic QRIS */}
                     {hub.hasQris && memberDetail.qrisPayload && (
-                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
-                        <div className="flex items-center justify-between w-full">
-                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
-                            <QrCode className="w-3.5 h-3.5" />
-                            <span>QRIS Personal</span>
+                      <div className="min-w-0 w-full overflow-hidden bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
+                        <div className="flex items-center justify-between w-full gap-2">
+                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1 min-w-0">
+                            <QrCode className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">QRIS Personal</span>
                           </span>
-                          <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain" />
+                          <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain shrink-0" />
                         </div>
 
                         {qrisError ? (
-                          <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center">
+                          <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center w-full">
                             {qrisError}
                           </div>
                         ) : (
                           <>
-                            <canvas
-                              ref={qrisCanvasRef}
-                              className="w-[216px] h-[216px] sm:w-[236px] sm:h-[236px] rounded-xl bg-white p-2 border border-slate-200 shadow-2xs"
-                            />
-                            <div className="text-center">
+                            <div className="w-full max-w-[236px] aspect-square mx-auto bg-white p-2 rounded-xl border border-slate-200 shadow-2xs overflow-hidden flex items-center justify-center">
+                              <canvas
+                                ref={qrisCanvasRef}
+                                className="block w-full h-full max-w-full max-h-full"
+                              />
+                            </div>
+                            <div className="text-center w-full">
                               <div className="text-sm font-black text-slate-900">
                                 {formatCurrency(memberDetail.finalTotal, hub.currency)}
                               </div>
                               {hub.qrisMerchantName && (
-                                <div className="text-[11px] text-slate-500">{hub.qrisMerchantName}</div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {hub.qrisMerchantName}
+                                </div>
                               )}
                             </div>
                             {qrisVerified && (
                               <div className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                                <ShieldCheck className="w-3 h-3" />
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
                                 <span>Nominal otomatis terisi di QR</span>
                               </div>
                             )}
 
-                            {/* Integrated QRIS Direct Share Highlight + Single Download QRIS Action */}
+                            {/* Integrated QRIS Direct Share Highlight + Single Bayar dengan QRIS Action */}
                             <div className="w-full rounded-xl bg-indigo-50/90 border border-indigo-200/90 p-3 space-y-2.5 text-left">
                               <div className="space-y-1">
                                 <div className="text-[13px] sm:text-sm font-black tracking-tight text-indigo-950 leading-snug">
@@ -890,14 +944,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                 type="button"
                                 onClick={handleDownloadQrisPng}
                                 disabled={sharingQris}
-                                className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2"
+                                className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
                               >
                                 {sharingQris ? (
                                   <Loader2 className="w-4 h-4 animate-spin" />
                                 ) : (
-                                  <Download className="w-4 h-4" />
+                                  <QrCode className="w-4 h-4" />
                                 )}
-                                <span>Download QRIS</span>
+                                <span>Bayar dengan QRIS</span>
                               </button>
                             </div>
                           </>
@@ -906,9 +960,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     )}
 
                     {/* Bank Accounts & E-Wallets */}
-                    <div className="space-y-3">
+                    <div className="min-w-0 w-full space-y-3">
                       <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                        Transfer Rekening & E-Wallet
+                        Transfer Rekening &amp; E-Wallet
                       </div>
 
                       {hub.bankAccounts.length === 0 && hub.eWallets.length === 0 ? (
@@ -1040,27 +1094,19 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   {verifyingProofAi ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
                                       <Loader2 className="w-3 h-3 animate-spin" />
-                                      <span>Memeriksa AI...</span>
+                                      <span>Sedang Memeriksa Bukti Pembayaran.</span>
                                     </span>
-                                  ) : visitorAiReport?.verdict === 'likely_valid' ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-extrabold">
-                                      <Sparkles className="w-3 h-3 text-emerald-700" />
-                                      <span>Lolos Cek AI (Risiko Rendah)</span>
-                                    </span>
-                                  ) : visitorAiReport ? (
+                                  ) : (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
                                       <Clock className="w-3 h-3 text-amber-700" />
                                       <span>Menunggu Verifikasi Pemilik</span>
                                     </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
-                                      <Clock className="w-3 h-3" />
-                                      <span>Menunggu Verifikasi</span>
-                                    </span>
                                   )}
                                 </div>
                                 <p className="text-xs text-emerald-900/85 leading-relaxed">
-                                  Bukti Anda otomatis diperiksa oleh AI setelah unggahan berhasil. Jika seluruh data konsisten dan berisiko rendah, sistem akan memperbarui status menjadi <em>Lunas</em>; jika ada hal yang perlu ditinjau, status tetap <strong>Menunggu Verifikasi Pemilik</strong>.
+                                  {verifyingProofAi
+                                    ? 'Sedang Memeriksa Bukti Pembayaran. Mohon tunggu sebentar...'
+                                    : 'Bukti transfer Anda telah diterima dan berstatus Menunggu Verifikasi Pemilik.'}
                                 </p>
                               </div>
                             </div>
@@ -1085,90 +1131,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             )}
                           </div>
 
-                          {/* Automatic AI Verification Feedback Box */}
-                          {verifyingProofAi && (
-                            <div className="p-3 rounded-xl bg-white/90 border border-sky-200 flex items-center gap-2.5 text-xs text-sky-900">
-                              <Loader2 className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
-                              <span className="font-semibold">
-                                AI sedang membaca dan mencocokkan detail bukti pembayaran Anda secara otomatis...
-                              </span>
-                            </div>
-                          )}
-
-                          {!verifyingProofAi && visitorAiReport && (
-                            <div
-                              className={`p-3 rounded-xl border text-xs space-y-1.5 ${
-                                visitorAiReport.verdict === 'likely_valid'
-                                  ? 'bg-white border-emerald-200 text-slate-800'
-                                  : 'bg-amber-50 border-amber-200 text-amber-950'
-                              }`}
-                            >
-                              <div className="font-extrabold flex items-center justify-between gap-2 flex-wrap">
-                                <span>
-                                  {visitorAiReport.verdict === 'likely_valid'
-                                    ? 'Hasil Pemeriksaan AI: Data Cocok & Risiko Rendah'
-                                    : 'Hasil Pemeriksaan AI: Ditahan untuk Verifikasi Pemilik'}
-                                </span>
-                                {visitorAiReport.extracted?.detectedAmount !== null &&
-                                  visitorAiReport.extracted?.detectedAmount !== undefined && (
-                                    <span className="font-mono text-indigo-700 font-bold">
-                                      {formatCurrency(
-                                        visitorAiReport.extracted.detectedAmount,
-                                        hub.currency
-                                      )}
-                                    </span>
-                                  )}
-                              </div>
-
-                              <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
-                                {visitorAiReport.extracted?.paymentMethod && (
-                                  <span>Metode: <strong>{visitorAiReport.extracted.paymentMethod}</strong></span>
-                                )}
-                                {visitorAiReport.extracted?.transactionStatus && (
-                                  <span>Status: <strong>{visitorAiReport.extracted.transactionStatus}</strong></span>
-                                )}
-                                {(visitorAiReport.extracted?.referenceNumber ||
-                                  visitorAiReport.extracted?.transactionReference) && (
-                                  <span>
-                                    Ref:{' '}
-                                    <strong className="font-mono">
-                                      {visitorAiReport.extracted.referenceNumber ||
-                                        visitorAiReport.extracted.transactionReference}
-                                    </strong>
-                                  </span>
-                                )}
-                              </div>
-
-                              {(visitorAiReport.decisionReason || visitorAiReport.recommendedAction) && (
-                                <p className="text-[11px] leading-relaxed text-slate-700">
-                                  {visitorAiReport.decisionReason || visitorAiReport.recommendedAction}
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          {!verifyingProofAi && visitorAiError && (
-                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-center justify-between gap-2 flex-wrap">
-                              <div className="space-y-0.5 min-w-0 flex-1">
-                                <div className="font-bold">Pemeriksaan AI Otomatis Tertunda</div>
-                                <p className="text-[11px] text-amber-900/90">{visitorAiError}</p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  hub &&
-                                  memberDetail &&
-                                  submittedProof &&
-                                  void runAutomaticVisitorAiCheck(submittedProof, hub, memberDetail)
-                                }
-                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1 shrink-0"
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                <span>Periksa Ulang AI</span>
-                              </button>
-                            </div>
-                          )}
-
                           <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
                             {submittedProof.imageDataUrl && (
                               <button
@@ -1184,8 +1146,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               type="button"
                               onClick={() => {
                                 setSubmittedProof(null);
-                                setVisitorAiReport(null);
-                                setVisitorAiError(null);
+                                setVerifyingProofAi(false);
                                 setPreviewingSubmittedProof(false);
                               }}
                               className="text-xs font-bold text-emerald-800 underline"
@@ -1229,7 +1190,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                 Pilih / Ambil Foto Bukti Transfer
                               </span>
                               <span className="text-[11px] text-slate-500">
-                                Otomatis dikonversi ke JPEG &le; 200 KB &amp; dicek AI
+                                Otomatis dikonversi ke JPEG &le; 200 KB &amp; diverifikasi
                               </span>
                             </button>
                           )}
@@ -1253,7 +1214,11 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             type="button"
                             disabled={uploadingProof || !selectedFile}
                             onClick={handleUploadProof}
-                            className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-50 text-white text-xs font-extrabold rounded-xl transition-all flex items-center justify-center gap-2 shadow-xs"
+                            className={`w-full min-h-[44px] py-2.5 px-4 text-xs font-extrabold rounded-xl transition-all flex items-center justify-center gap-2 border ${
+                              uploadingProof || !selectedFile
+                                ? 'bg-slate-200 text-slate-500 border-slate-300 shadow-none cursor-not-allowed'
+                                : 'bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white border-indigo-600 shadow-xs cursor-pointer'
+                            }`}
                           >
                             {uploadingProof ? (
                               <>
@@ -1275,7 +1240,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 {memberDetail.paymentStatus === 'manually_paid' && !memberDetail.isPayer && (
                   <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-emerald-900 text-xs font-bold">
                     <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span>Pembayaran Anda telah dikonfirmasi lunas oleh pemilik tagihan.</span>
+                    <span>Pembayaran Berhasil / Lunas — telah dikonfirmasi lunas oleh pemilik tagihan.</span>
                   </div>
                 )}
               </>

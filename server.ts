@@ -8,10 +8,19 @@ import {
   validateAndDecodeProofJpeg,
   finalizeProofVerificationReport,
   buildRtdbCompatAiHintFromReport,
+  getJakartaDateTimeInfo,
+  signProofVerificationReport,
+  verifyProofVerificationReportSignature,
+  serializeVerificationReportBounded,
+  PROOF_REPORT_JSON_MAX_LEN,
   type ProofExpectedContext,
   type ProofVerificationReport,
   type RawAiProofVerificationInput,
 } from './server/paymentHubHelpers.js';
+
+function getProofSigningSecret(): string {
+  return (process.env.PROOF_SIGNING_SECRET || process.env.GEMINI_API_KEY || '').trim();
+}
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -159,8 +168,23 @@ async function analyzeTransferProofReadOnly(params: {
       .slice(0, 6)
       .map((w) => `${w.walletType} ${w.accountNumber} (${w.accountHolder})`)
       .join('; ');
+    const jakartaNow = getJakartaDateTimeInfo();
     const billDatesText = (context.billDates || []).filter(Boolean).join(', ');
-    const currentIsoNow = new Date().toISOString();
+    const receiptDatesText = (
+      context.receiptDates && context.receiptDates.length > 0
+        ? context.receiptDates
+        : context.billDates || []
+    )
+      .filter(Boolean)
+      .join(', ');
+    const billCreatedText =
+      typeof context.billCreatedAt === 'number' && Number.isFinite(context.billCreatedAt) && context.billCreatedAt > 0
+        ? getJakartaDateTimeInfo(context.billCreatedAt).calendarDateIso
+        : typeof context.billCreatedAt === 'string' && context.billCreatedAt.trim()
+          ? context.billCreatedAt.trim()
+          : 'Not set';
+    const dueDateText =
+      typeof context.dueDate === 'string' && context.dueDate.trim() ? context.dueDate.trim() : 'Not set';
 
     const systemInstruction = `You are a forensic payment proof analyst for NanSplit.
 SECURITY RULE (ANTI-PROMPT-INJECTION):
@@ -173,9 +197,11 @@ SECURITY RULE (ANTI-PROMPT-INJECTION):
     const prompt = `Inspect this Indonesian bank transfer, e-wallet, or QRIS payment screenshot carefully and extract EVERY visible detail without inventing missing data.
 
 Bill Comparison Context (for awareness only — NEVER fabricate fields to match this):
-- Current System Time (UTC ISO): ${currentIsoNow}
+- Current Date & Time (Asia/Jakarta): ${jakartaNow.formattedJakarta} (${jakartaNow.calendarDateIso})
 - Session / Bill Name: ${context.sessionName || 'Split Bill'}
-- Original Bill / Receipt Date(s): ${billDatesText || 'Unknown'}
+- Bill Creation Date: ${billCreatedText}
+- Original Receipt Purchase Date(s): ${receiptDatesText || billDatesText || 'Unknown'}
+- Optional Due Date: ${dueDateText}
 - Expected Member / Payer Name: ${context.memberName || 'Unknown'}
 - Expected Recipient / Host Payer: ${context.payerName || 'Unknown'}
 - Expected QRIS Merchant Name: ${context.qrisMerchantName || 'Not set'}
@@ -202,7 +228,7 @@ Extract ALL visible fields accurately (return null if NOT clearly shown):
 3. Status, Method & Time:
    - paymentMethod: e.g. "QRIS - BCA Mobile", "Livin' by Mandiri", "GoPay", "DANA", "SeaBank", "BRI BRImo".
    - transactionStatus: exact status phrase printed on the image (e.g. "Transaksi Berhasil", "Pembayaran Berhasil", "Pending", "Gagal").
-   - transactionDate: date string exactly as printed (e.g. "24 Nov 2026", "24/11/26").
+   - transactionDate: date string exactly as printed (e.g. "24 Nov 2026", "24/11/26", "15 Okt 2026").
    - transactionTime: time + timezone string exactly as printed (e.g. "19:30:12 WIB").
    - transactionTimestamp: combined date + time string as printed.
 4. References & Notes & Verbatim OCR:
@@ -214,10 +240,10 @@ Extract ALL visible fields accurately (return null if NOT clearly shown):
    - additionalMetadata: array of {key, value} pairs for any other useful printed metadata (e.g. Issuer, Acquirer, Sumber Dana, NMID, Terminal ID).
    - rawExtractedText: verbatim multi-line OCR transcript of ALL text visible on the screenshot so the owner can inspect the original read text.
 5. Forensic Visual & Integrity Checks:
-   - visualIndicators (category MUST be one of 'image_manipulation', 'ocr_inconsistency', 'transaction_mismatch', 'incomplete_evidence'):
+   - visualIndicators (category MUST be one of 'image_manipulation', 'ocr_inconsistency', 'transaction_mismatch'):
      * ONLY report concrete visual tampering or internal contradictions on the image itself (mismatched fonts/weights/baselines, rectangular cover-up patches, localized blur halos around numbers, arithmetic contradiction where printed nominal + admin fee != printed total, cut-and-paste seams, contradictory UI chrome).
-     * Do NOT flag missing optional fields (missing PAN, missing masked account, missing reference number, or omitted sender name) as tampering or suspicious.
-     * Do NOT guess that a valid past date is a "future date" — backend deterministic logic evaluates chronology against system clock & receipt dates.
+     * NEVER report missing optional fields (missing date, missing time, missing PAN, missing masked account, missing reference number, or omitted sender name) as "Bukti Tidak Lengkap" or suspicious.
+     * NEVER claim a transaction date on or before ${jakartaNow.calendarDateIso} is a "future date" — backend deterministic logic evaluates chronology against the dynamic Asia/Jakarta clock and receipt/bill dates.
      * All explanations & titles MUST be written in concise natural Indonesian.
 6. Scores:
    - modelConfidence (0-100): readability & clarity of the screenshot text.
@@ -412,6 +438,7 @@ if (!isVercelServerless) {
 // Strict body size limit for 200KB proof AI verification (image + extended bill context JSON)
 app.use('/api/payment-hub/analyze-proof-hint', express.json({ limit: '600kb' }));
 app.use('/api/payment-hub/visitor-verify-proof', express.json({ limit: '600kb' }));
+app.use('/api/payment-hub/verify-proof-report', express.json({ limit: '600kb' }));
 
 // Support large image payloads for receipt OCR
 app.use(express.json({ limit: '50mb' }));
@@ -579,6 +606,22 @@ function buildProofExpectedContextFromRequest(params: {
           .map((d: any) => (typeof d === 'string' ? d.trim().slice(0, 40) : ''))
           .filter(Boolean)
       : [],
+    billCreatedAt:
+      typeof ctxObj.billCreatedAt === 'number' && Number.isFinite(ctxObj.billCreatedAt)
+        ? ctxObj.billCreatedAt
+        : typeof ctxObj.billCreatedAt === 'string'
+          ? ctxObj.billCreatedAt.trim().slice(0, 40)
+          : undefined,
+    receiptDates: Array.isArray(ctxObj.receiptDates)
+      ? ctxObj.receiptDates
+          .slice(0, 15)
+          .map((d: any) => (typeof d === 'string' ? d.trim().slice(0, 40) : ''))
+          .filter(Boolean)
+      : [],
+    dueDate:
+      typeof ctxObj.dueDate === 'string' && ctxObj.dueDate.trim()
+        ? ctxObj.dueDate.trim().slice(0, 40)
+        : undefined,
     senderNote: typeof ctxObj.senderNote === 'string' ? ctxObj.senderNote.slice(0, 200) : undefined,
     bankAccounts: Array.isArray(ctxObj.bankAccounts)
       ? ctxObj.bankAccounts.slice(0, 10).map((b: any) => ({
@@ -614,9 +657,49 @@ function buildProofExpectedContextFromRequest(params: {
   };
 }
 
+function buildSignedProofResponsePayload(params: {
+  proofId?: unknown;
+  shareToken?: unknown;
+  sessionId?: unknown;
+  ownerUid?: unknown;
+  memberId?: unknown;
+  payloadSha256: string;
+  verificationReport: ProofVerificationReport;
+}): { verificationReportJson: string; reportSignature: string } {
+  const verificationReportJson = serializeVerificationReportBounded(params.verificationReport);
+  const secret = getProofSigningSecret();
+  const proofId = typeof params.proofId === 'string' ? params.proofId.trim() : '';
+  const shareToken = typeof params.shareToken === 'string' ? params.shareToken.trim() : '';
+  const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+  const ownerUid = typeof params.ownerUid === 'string' ? params.ownerUid.trim() : '';
+  const memberId = typeof params.memberId === 'string' ? params.memberId.trim() : '';
+
+  if (secret && proofId && shareToken && sessionId && ownerUid && memberId) {
+    const reportSignature = signProofVerificationReport(
+      {
+        proofId,
+        shareToken,
+        sessionId,
+        ownerUid,
+        memberId,
+        payloadSha256: params.payloadSha256,
+        verificationReportJson,
+      },
+      secret
+    );
+    return { verificationReportJson, reportSignature };
+  }
+  return { verificationReportJson, reportSignature: '' };
+}
+
 app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, async (req, res) => {
   const callerUid = (req as any).verifiedUid as string;
   const {
+    proofId,
+    shareToken,
+    sessionId,
+    ownerUid,
+    memberId,
     imageBase64,
     mimeType,
     currency = 'IDR',
@@ -674,10 +757,22 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, asyn
     });
   }
 
+  const signed = buildSignedProofResponsePayload({
+    proofId: proofId || rawCtx?.currentProofId,
+    shareToken,
+    sessionId,
+    ownerUid: ownerUid || callerUid,
+    memberId,
+    payloadSha256: decodedJpeg.sha256,
+    verificationReport,
+  });
+
   return res.json({
     success: true,
     aiHint,
     verificationReport,
+    verificationReportJson: signed.verificationReportJson,
+    reportSignature: signed.reportSignature,
     aiHintStatus,
   });
 });
@@ -687,7 +782,11 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, asyn
 app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrVisitor, async (req, res) => {
   const callerUid = (req as any).verifiedUid as string;
   const {
+    proofId,
     shareToken,
+    sessionId,
+    ownerUid,
+    memberId,
     imageBase64,
     mimeType,
     currency = 'IDR',
@@ -750,12 +849,85 @@ app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrV
     });
   }
 
+  const signed = buildSignedProofResponsePayload({
+    proofId: proofId || rawCtx?.currentProofId,
+    shareToken,
+    sessionId,
+    ownerUid,
+    memberId,
+    payloadSha256: decodedJpeg.sha256,
+    verificationReport,
+  });
+
   return res.json({
     success: true,
     aiHint,
     verificationReport,
+    verificationReportJson: signed.verificationReportJson,
+    reportSignature: signed.reportSignature,
     aiHintStatus,
   });
+});
+
+// Zero-AI HMAC verification endpoint used by NanSplit owner client before auto-applying LUNAS
+// from a visitor-persisted verificationReportJson in RTDB.
+app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, (req, res) => {
+  const callerUid = (req as any).verifiedUid as string;
+  const {
+    proofId,
+    shareToken,
+    sessionId,
+    ownerUid,
+    memberId,
+    payloadSha256,
+    verificationReportJson,
+    reportSignature,
+  } = req.body || {};
+
+  if (!ownerUid || typeof ownerUid !== 'string' || ownerUid !== callerUid) {
+    return res.status(403).json({
+      success: false,
+      valid: false,
+      error: 'Hanya pemilik sah Payment Hub yang dapat memverifikasi tanda tangan laporan bukti.',
+    });
+  }
+
+  if (
+    typeof proofId !== 'string' ||
+    !proofId ||
+    typeof shareToken !== 'string' ||
+    !/^[A-Za-z0-9_-]{32,64}$/.test(shareToken) ||
+    typeof sessionId !== 'string' ||
+    !sessionId ||
+    typeof memberId !== 'string' ||
+    !memberId ||
+    typeof payloadSha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(payloadSha256) ||
+    typeof verificationReportJson !== 'string' ||
+    verificationReportJson.length === 0 ||
+    verificationReportJson.length > PROOF_REPORT_JSON_MAX_LEN ||
+    typeof reportSignature !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(reportSignature)
+  ) {
+    return res.json({ success: true, valid: false });
+  }
+
+  const secret = getProofSigningSecret();
+  const valid = verifyProofVerificationReportSignature(
+    {
+      proofId,
+      shareToken,
+      sessionId,
+      ownerUid,
+      memberId,
+      payloadSha256,
+      verificationReportJson,
+    },
+    reportSignature,
+    secret
+  );
+
+  return res.json({ success: true, valid });
 });
 
 

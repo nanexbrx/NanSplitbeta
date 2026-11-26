@@ -31,7 +31,8 @@ export default function handler(req: ServerlessReq, res: ServerResponse) {
   if (req.body !== undefined && req._body !== true && req.readableEnded) {
     if (
       req.url.startsWith('/api/payment-hub/analyze-proof-hint') ||
-      req.url.startsWith('/api/payment-hub/visitor-verify-proof')
+      req.url.startsWith('/api/payment-hub/visitor-verify-proof') ||
+      req.url.startsWith('/api/payment-hub/verify-proof-report')
     ) {
       const contentLength = Number(req.headers['content-length'] || 0);
       const serializedBytes =

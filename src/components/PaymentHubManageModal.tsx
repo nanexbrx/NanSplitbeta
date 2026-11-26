@@ -40,6 +40,7 @@ import {
 } from '../types';
 import {
   PaymentHubService,
+  ProofAutoVerificationQueue,
   PublicOriginStatus,
   buildPublicHubUrl,
   defaultAutoVerificationQueue,
@@ -133,7 +134,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
   const triggerAutoVerificationForList = React.useCallback(
     (list: TransferProofSubmission[], ownerUid: string, token: string) => {
-      const pending = list.filter((p) => p.aiHintStatus === 'not_requested');
+      const pending = list.filter((p) =>
+        ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current)
+      );
       if (pending.length === 0) return;
 
       for (const proof of pending) {
@@ -1250,13 +1253,33 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                       )}
                                     </strong>
                                   </span>
-                                  {report.billComparisonSummary.billDates &&
+                                  {report.billComparisonSummary.billCreatedDate && (
+                                    <span>
+                                      Tgl Dibuat Bill:{' '}
+                                      <strong>{report.billComparisonSummary.billCreatedDate}</strong>
+                                    </span>
+                                  )}
+                                  {report.billComparisonSummary.receiptDates &&
+                                  report.billComparisonSummary.receiptDates.length > 0 ? (
+                                    <span>
+                                      Tgl Struk:{' '}
+                                      <strong>{report.billComparisonSummary.receiptDates.join(', ')}</strong>
+                                    </span>
+                                  ) : (
+                                    report.billComparisonSummary.billDates &&
                                     report.billComparisonSummary.billDates.length > 0 && (
                                       <span>
                                         Tgl Struk/Bill:{' '}
                                         <strong>{report.billComparisonSummary.billDates.join(', ')}</strong>
                                       </span>
-                                    )}
+                                    )
+                                  )}
+                                  {report.billComparisonSummary.dueDate && (
+                                    <span>
+                                      Jatuh Tempo:{' '}
+                                      <strong>{report.billComparisonSummary.dueDate}</strong>
+                                    </span>
+                                  )}
                                   {report.billComparisonSummary.merchantOrRecipientExpected &&
                                     report.billComparisonSummary.merchantOrRecipientExpected.length > 0 && (
                                       <span className="w-full text-[10px] text-slate-600">
