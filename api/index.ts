@@ -29,7 +29,10 @@ export default function handler(req: ServerlessReq, res: ServerResponse) {
 
   // If the runtime pre-parsed req.body and drained the stream, mark _body so express.json() will not hang.
   if (req.body !== undefined && req._body !== true && req.readableEnded) {
-    if (req.url.startsWith('/api/payment-hub/analyze-proof-hint')) {
+    if (
+      req.url.startsWith('/api/payment-hub/analyze-proof-hint') ||
+      req.url.startsWith('/api/payment-hub/visitor-verify-proof')
+    ) {
       const contentLength = Number(req.headers['content-length'] || 0);
       const serializedBytes =
         typeof req.body === 'string'

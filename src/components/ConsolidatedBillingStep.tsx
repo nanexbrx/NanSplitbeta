@@ -21,17 +21,25 @@ import {
   CreditCard,
   Tag,
   Link2,
+  FileText,
+  Lock,
+  Unlock,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
-import { BillSession, MemberConsolidatedBill } from '../types';
+import { BillSession, MemberConsolidatedBill, Receipt, TransferProofSubmission } from '../types';
 import { calculateSessionBill, formatMemberQuantity } from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
+import { PaymentHubService, defaultAutoVerificationQueue } from '../services/paymentHubService';
+import { FirebaseService } from '../services/firebase';
 import { QrisModal } from './QrisModal';
 import { ShareBillModal } from './ShareBillModal';
 import { TotalSummaryModal } from './TotalSummaryModal';
 import { SessionPaymentMethodsModal } from './SessionPaymentMethodsModal';
 import { MemberDiscountModal } from './MemberDiscountModal';
 import { PaymentHubManageModal } from './PaymentHubManageModal';
+import { ReceiptPhotoModal } from './ReceiptPhotoModal';
 
 interface ConsolidatedBillingStepProps {
   session: BillSession;
@@ -62,6 +70,92 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
   const [showPaymentHubModal, setShowPaymentHubModal] = useState(false);
   const [selectedMemberForDiscount, setSelectedMemberForDiscount] = useState<string | undefined>(undefined);
   const [expandedMembers, setExpandedMembers] = useState<Record<string, boolean>>({});
+  const [viewingReceiptPhoto, setViewingReceiptPhoto] = useState<Receipt | null>(null);
+  const [togglingClosed, setTogglingClosed] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [ownerAuthUid, setOwnerAuthUid] = useState<string | null>(() => {
+    const u = FirebaseService.getCurrentUser();
+    return u && !u.isAnonymous ? u.uid : null;
+  });
+  const [hubProofs, setHubProofs] = useState<TransferProofSubmission[]>([]);
+  const [autoAnalyzingCount, setAutoAnalyzingCount] = useState(0);
+  const latestSessionRef = React.useRef<BillSession>(session);
+  const latestOnUpdateSessionRef = React.useRef(onUpdateSession);
+  latestSessionRef.current = session;
+  latestOnUpdateSessionRef.current = onUpdateSession;
+
+  const isClosed = Boolean(session.paymentHub?.isClosed);
+  const activeShareToken = session.paymentHub?.shareToken || '';
+
+  React.useEffect(() => {
+    const unsub = FirebaseService.subscribeAuth((u) => {
+      setOwnerAuthUid(u && !u.isAnonymous ? u.uid : null);
+    });
+    return () => unsub();
+  }, []);
+
+  React.useEffect(() => {
+    if (!activeShareToken || !ownerAuthUid) {
+      setHubProofs([]);
+      setAutoAnalyzingCount(0);
+      return;
+    }
+
+    const unsub = PaymentHubService.subscribeOwnerProofs(
+      ownerAuthUid,
+      activeShareToken,
+      (proofList) => {
+        setHubProofs(proofList);
+        const billsSnap = calculateSessionBill(latestSessionRef.current).members;
+        const pendingAi = proofList.filter((p) => p.aiHintStatus === 'not_requested');
+        if (pendingAi.length === 0) return;
+
+        for (const proof of pendingAi) {
+          if (defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, proof.proofId)) {
+            continue;
+          }
+          const memberBill = billsSnap.find((m) => m.memberId === proof.memberId);
+          setAutoAnalyzingCount((c) => c + 1);
+          defaultAutoVerificationQueue
+            .processSingleProof({
+              proof,
+              expectedAmount: memberBill?.finalTotal || 0,
+              allProofs: proofList,
+              getLatestSession: () => latestSessionRef.current,
+              trigger: 'auto',
+              onProofUpdated: (updatedProof) => {
+                setHubProofs((prev) =>
+                  prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
+                );
+              },
+              onSessionUpdated: (updatedSession) => {
+                latestSessionRef.current = updatedSession;
+                latestOnUpdateSessionRef.current(updatedSession);
+              },
+            })
+            .catch(() => {})
+            .finally(() => {
+              setAutoAnalyzingCount((c) => Math.max(0, c - 1));
+            });
+        }
+      }
+    );
+
+    return () => unsub();
+  }, [activeShareToken, ownerAuthUid]);
+
+  const handleToggleClosed = async () => {
+    setTogglingClosed(true);
+    setLifecycleError(null);
+    try {
+      const updated = await PaymentHubService.setSessionClosedState(session, !isClosed);
+      onUpdateSession(updated);
+    } catch (err: any) {
+      setLifecycleError(err?.message || 'Gagal mengubah status tutup tagihan.');
+    } finally {
+      setTogglingClosed(false);
+    }
+  };
 
   // Run calculation engine with Hamilton-Hare deterministic rounding
   const sessionCalculation = calculateSessionBill(session);
@@ -193,8 +287,16 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
       {/* Session Title & Overview */}
       <div className="space-y-2">
-        <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600">
-          Langkah 4 • Hasil Akhir Split Bill
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600">
+            Langkah 4 • Hasil Akhir Split Bill
+          </div>
+          {isClosed && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+              <Lock className="w-2.5 h-2.5" />
+              Tagihan Ditutup (Final)
+            </span>
+          )}
         </div>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -497,11 +599,89 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             <span>
               {session.paymentHub?.shareToken
                 ? session.paymentHub.isActive
-                  ? 'Kelola Payment Hub (Aktif)'
+                  ? isClosed
+                    ? 'Kelola Hub (Ditutup)'
+                    : 'Kelola Payment Hub (Aktif)'
                   : 'Kelola Payment Hub (Nonaktif)'
                 : 'Buat Link Payment Hub'}
             </span>
           </button>
+        </div>
+
+        {/* Live AI Proof Verification Activity Banner */}
+        {activeShareToken && (hubProofs.length > 0 || autoAnalyzingCount > 0) && (() => {
+          const pendingReviewCount = hubProofs.filter((p) => p.status === 'pending_review').length;
+          const autoApprovedCount = hubProofs.filter(
+            (p) => p.verificationReport?.autoApprovedApplied || (p.status === 'approved' && p.reviewNote?.includes('[AUTO-APPROVE AI'))
+          ).length;
+          const failedAiCount = hubProofs.filter(
+            (p) => p.aiHintStatus === 'unavailable' || p.aiHintStatus === 'rate_limited'
+          ).length;
+          return (
+            <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+              <div className="flex items-center gap-2 flex-wrap text-slate-300">
+                {autoAnalyzingCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-sky-300 font-bold">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>AI memverifikasi {autoAnalyzingCount} bukti baru secara otomatis...</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>
+                      {hubProofs.length} bukti masuk
+                      {autoApprovedCount > 0 ? ` • ${autoApprovedCount} otomatis LUNAS` : ''}
+                      {pendingReviewCount > 0 ? ` • ${pendingReviewCount} menunggu review` : ''}
+                      {failedAiCount > 0 ? ` • ${failedAiCount} gagal analisa AI` : ''}
+                    </span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPaymentHubModal(true)}
+                className="text-sky-300 hover:text-sky-200 font-bold underline shrink-0"
+              >
+                Lihat Hasil Analisis AI
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Bill Lifecycle: Close / Reopen without deleting history */}
+        <div className="pt-2 border-t border-slate-800 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-[11px] text-slate-400">
+              {isClosed
+                ? 'Tagihan ditutup: riwayat tetap tersimpan & upload bukti baru di Payment Hub dinonaktifkan.'
+                : 'Tandai tagihan selesai jika semua sudah final (upload bukti baru ditutup, riwayat tetap tersimpan).'}
+            </p>
+            <button
+              type="button"
+              disabled={togglingClosed}
+              onClick={handleToggleClosed}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60 ${
+                isClosed
+                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-500/40'
+                  : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-500/40'
+              }`}
+            >
+              {togglingClosed ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : isClosed ? (
+                <Unlock className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span>{isClosed ? 'Buka Kembali Tagihan' : 'Tutup Tagihan'}</span>
+            </button>
+          </div>
+          {lifecycleError && (
+            <div className="p-2.5 bg-rose-950/70 border border-rose-500/40 rounded-lg text-[11px] text-rose-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{lifecycleError}</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -539,6 +719,45 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           </button>
         </div>
       </div>
+
+      {/* Prominent Receipt Inspection Strip (distinct from emerald approval & indigo billing actions) */}
+      {session.receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl)) && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-2xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-sky-600" />
+              <span>Arsip Foto &amp; Hasil Scan Struk</span>
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+            {session.receipts
+              .filter((r) => Boolean(r.hasReceiptImage || r.imageUrl))
+              .map((rec) => (
+                <div
+                  key={rec.id}
+                  className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex-1 min-w-[230px]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 truncate">
+                      {rec.merchantName || rec.name}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono">
+                      {formatCurrency(rec.grandTotal, session.currency)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewingReceiptPhoto(rec)}
+                    className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0"
+                  >
+                    <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+                    <span>Lihat Struk</span>
+                  </button>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Members Consolidated Cards */}
       <div className="space-y-3">
@@ -842,6 +1061,20 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           onPreviewPublicHub={(token) => onPreviewPublicHub?.(token)}
         />
       )}
+
+      <ReceiptPhotoModal
+        receipt={viewingReceiptPhoto}
+        isOpen={Boolean(viewingReceiptPhoto)}
+        onClose={() => setViewingReceiptPhoto(null)}
+        onUpdateReceipt={(updatedRec) => {
+          setViewingReceiptPhoto(updatedRec);
+          onUpdateSession({
+            ...session,
+            receipts: session.receipts.map((r) => (r.id === updatedRec.id ? updatedRec : r)),
+            updatedAt: Date.now(),
+          });
+        }}
+      />
 
       {/* Sticky Bottom Actions */}
       <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3 px-4 z-20 shadow-lg">

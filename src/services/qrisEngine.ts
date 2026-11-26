@@ -179,7 +179,19 @@ export function inspectMerchantQris(rawPayload: string): MerchantQrisInfo {
 
     // Tag 00 is Payload Format Indicator (must be "01")
     const tag00 = findTag(nodes, '00');
-    if (!tag00 || tag00.value !== '01') {
+    if (tag00 && tag00.value !== '01') {
+      return {
+        merchantName: 'QRIS Tidak Didukung',
+        merchantCity: 'Indonesia',
+        pointOfInitiation: 'unknown',
+        isValid: false,
+        rawPayload: trimmed,
+        crc: '',
+        crcValid: false,
+        validationError: `Unsupported QRIS Payload Format Indicator (tag 00 = ${tag00.value})`,
+      };
+    }
+    if (!tag00) {
       // If it's a non-EMVCo payload (e.g. custom QR / URL), still allow saving as QRIS
       return {
         merchantName: trimmed.length > 20 ? trimmed.substring(0, 20) + '...' : trimmed,
@@ -262,15 +274,15 @@ export function generateMemberPaymentQris(
 
   try {
     const originalInspection = inspectMerchantQris(originalPayload);
-    if (!originalInspection.isValid) {
+    if (!originalInspection.isValid || !originalInspection.crcValid) {
       return {
         success: false,
-        error: originalInspection.validationError || 'Original merchant QRIS is invalid',
+        error: originalInspection.validationError || 'Original merchant QRIS is invalid or has corrupted CRC',
         formattedAmount: amountStr,
       };
     }
 
-    let nodes = parseTLV(originalPayload.trim());
+    let nodes = parseTLV(originalInspection.rawPayload);
 
     // 1. Remove existing CRC tag 63
     nodes = removeTag(nodes, '63');

@@ -1,8 +1,14 @@
+import type { ProofVerificationReport } from '../types';
+
 const DB_NAME = 'nansplit_receipt_images_v1';
+const DB_VERSION = 2;
 const STORE_NAME = 'receipt_images';
+const VERIFY_STORE_NAME = 'proof_verifications';
+const VERIFY_LS_PREFIX = 'nansplit_proof_verify_v1:';
 export const MAX_STORAGE_IMAGE_BYTES = 204800; // 200 KB (RTDB Spark payload target)
 
 const memoryFallback = new Map<string, Blob>();
+const verificationMemoryCache = new Map<string, ProofVerificationReport>();
 
 function openDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
@@ -19,11 +25,14 @@ function openDb(): Promise<IDBDatabase | null> {
     };
     const timer = setTimeout(() => finish(null), 2500);
     try {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(VERIFY_STORE_NAME)) {
+          db.createObjectStore(VERIFY_STORE_NAME);
         }
       };
       req.onsuccess = () => finish(req.result);
@@ -144,80 +153,139 @@ export async function compressImageToJpegLimit(
   }
 }
 
+async function normalizeToStorableJpegBlob(source: Blob | string): Promise<Blob> {
+  if (typeof source === 'string') {
+    const compressed = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
+    return compressed.blob;
+  }
+  if (source.type === 'image/jpeg' && source.size <= MAX_STORAGE_IMAGE_BYTES) {
+    return source;
+  }
+  const compressed = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
+  return compressed.blob;
+}
+
+async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
+  memoryFallback.set(key, blob);
+  const db = await openDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 3000);
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(blob, key);
+      tx.oncomplete = done;
+      tx.onerror = done;
+      tx.onabort = done;
+    } catch {
+      done();
+    }
+  });
+}
+
+async function getBlobAtKey(key: string): Promise<Blob | null> {
+  if (!key) return null;
+  const mem = memoryFallback.get(key);
+  if (mem) return mem;
+
+  const db = await openDb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => done(null), 3000);
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => {
+        const res = req.result;
+        if (res instanceof Blob) {
+          memoryFallback.set(key, res);
+          done(res);
+        } else {
+          done(null);
+        }
+      };
+      req.onerror = () => done(null);
+      tx.onabort = () => done(null);
+    } catch {
+      done(null);
+    }
+  });
+}
+
+async function deleteBlobAtKey(key: string): Promise<void> {
+  memoryFallback.delete(key);
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 2500);
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = done;
+      tx.onerror = done;
+      tx.onabort = done;
+    } catch {
+      done();
+    }
+  });
+}
+
+export function getOriginalReceiptImageKey(receiptId: string): string {
+  return `${receiptId}_orig`;
+}
+
 export const ReceiptImageStore = {
   async saveReceiptImage(receiptId: string, source: Blob | string): Promise<void> {
     if (!receiptId) return;
-    let blob: Blob;
-    if (typeof source === 'string') {
-      const compressed = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
-      blob = compressed.blob;
-    } else if (source.type === 'image/jpeg' && source.size <= MAX_STORAGE_IMAGE_BYTES) {
-      blob = source;
-    } else {
-      const compressed = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
-      blob = compressed.blob;
-    }
+    const blob = await normalizeToStorableJpegBlob(source);
+    await putBlobAtKey(receiptId, blob);
+  },
 
-    memoryFallback.set(receiptId, blob);
-    const db = await openDb();
-    if (!db) return;
-
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(done, 3000);
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(blob, receiptId);
-        tx.oncomplete = done;
-        tx.onerror = done;
-        tx.onabort = done;
-      } catch {
-        done();
-      }
-    });
+  /**
+   * Stores the immutable original uploaded receipt image once; never overwrites an existing original.
+   */
+  async saveOriginalReceiptImage(receiptId: string, source: Blob | string): Promise<void> {
+    if (!receiptId) return;
+    const origKey = getOriginalReceiptImageKey(receiptId);
+    const existing = await getBlobAtKey(origKey);
+    if (existing) return; // Immutable once written
+    const blob = await normalizeToStorableJpegBlob(source);
+    await putBlobAtKey(origKey, blob);
   },
 
   async getReceiptImageBlob(receiptId: string): Promise<Blob | null> {
     if (!receiptId) return null;
-    const mem = memoryFallback.get(receiptId);
-    if (mem) return mem;
+    const primary = await getBlobAtKey(receiptId);
+    if (primary) return primary;
+    return getBlobAtKey(getOriginalReceiptImageKey(receiptId));
+  },
 
-    const db = await openDb();
-    if (!db) return null;
-
-    return new Promise((resolve) => {
-      let settled = false;
-      const done = (val: Blob | null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(val);
-      };
-      const timer = setTimeout(() => done(null), 3000);
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(receiptId);
-        req.onsuccess = () => {
-          const res = req.result;
-          if (res instanceof Blob) {
-            memoryFallback.set(receiptId, res);
-            done(res);
-          } else {
-            done(null);
-          }
-        };
-        req.onerror = () => done(null);
-        tx.onabort = () => done(null);
-      } catch {
-        done(null);
-      }
-    });
+  async getOriginalReceiptImageBlob(receiptId: string): Promise<Blob | null> {
+    if (!receiptId) return null;
+    return getBlobAtKey(getOriginalReceiptImageKey(receiptId));
   },
 
   async getReceiptImageDataUrl(receiptId: string): Promise<string | null> {
@@ -226,8 +294,32 @@ export const ReceiptImageStore = {
     return blobToDataUrl(blob);
   },
 
+  async getOriginalReceiptImageDataUrl(receiptId: string): Promise<string | null> {
+    const blob = await this.getOriginalReceiptImageBlob(receiptId);
+    if (!blob) return null;
+    return blobToDataUrl(blob);
+  },
+
   async deleteReceiptImage(receiptId: string): Promise<void> {
-    memoryFallback.delete(receiptId);
+    if (!receiptId) return;
+    await deleteBlobAtKey(receiptId);
+    await deleteBlobAtKey(getOriginalReceiptImageKey(receiptId));
+  },
+
+  async saveProofVerificationReport(
+    ownerUid: string,
+    shareToken: string,
+    proofId: string,
+    report: ProofVerificationReport
+  ): Promise<void> {
+    if (!ownerUid || !shareToken || !proofId) return;
+    const key = `${ownerUid}:${shareToken}:${proofId}`;
+    verificationMemoryCache.set(key, report);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`${VERIFY_LS_PREFIX}${key}`, JSON.stringify(report));
+      }
+    } catch {}
     const db = await openDb();
     if (!db) return;
     await new Promise<void>((resolve) => {
@@ -240,8 +332,8 @@ export const ReceiptImageStore = {
       };
       const timer = setTimeout(done, 2500);
       try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(receiptId);
+        const tx = db.transaction(VERIFY_STORE_NAME, 'readwrite');
+        tx.objectStore(VERIFY_STORE_NAME).put(report, key);
         tx.oncomplete = done;
         tx.onerror = done;
         tx.onabort = done;
@@ -249,5 +341,55 @@ export const ReceiptImageStore = {
         done();
       }
     });
+  },
+
+  async getProofVerificationReport(
+    ownerUid: string,
+    shareToken: string,
+    proofId: string
+  ): Promise<ProofVerificationReport | null> {
+    if (!ownerUid || !shareToken || !proofId) return null;
+    const key = `${ownerUid}:${shareToken}:${proofId}`;
+    const mem = verificationMemoryCache.get(key);
+    if (mem) return mem;
+
+    const db = await openDb();
+    if (db) {
+      const fromIdb = await new Promise<ProofVerificationReport | null>((resolve) => {
+        let settled = false;
+        const done = (val: ProofVerificationReport | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        };
+        const timer = setTimeout(() => done(null), 2500);
+        try {
+          const tx = db.transaction(VERIFY_STORE_NAME, 'readonly');
+          const req = tx.objectStore(VERIFY_STORE_NAME).get(key);
+          req.onsuccess = () => done((req.result as ProofVerificationReport) || null);
+          req.onerror = () => done(null);
+          tx.onabort = () => done(null);
+        } catch {
+          done(null);
+        }
+      });
+      if (fromIdb) {
+        verificationMemoryCache.set(key, fromIdb);
+        return fromIdb;
+      }
+    }
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(`${VERIFY_LS_PREFIX}${key}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as ProofVerificationReport;
+          verificationMemoryCache.set(key, parsed);
+          return parsed;
+        }
+      }
+    } catch {}
+    return null;
   },
 };

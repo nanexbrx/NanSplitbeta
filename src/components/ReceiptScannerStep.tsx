@@ -1,7 +1,52 @@
 import React, { useState, useRef } from 'react';
-import { Camera, Upload, Edit3, Sparkles, AlertCircle, ArrowLeft, RefreshCw, FileText, Clipboard, Check } from 'lucide-react';
-import { BillSession, Receipt, ReceiptItem } from '../types';
-import { compressImageToJpegLimit, MAX_STORAGE_IMAGE_BYTES, ReceiptImageStore } from '../services/receiptImageStore';
+import {
+  Camera,
+  Upload,
+  Edit3,
+  Sparkles,
+  AlertCircle,
+  ArrowLeft,
+  RefreshCw,
+  Clipboard,
+  ScanLine,
+  Eye,
+  Crop,
+  Loader2,
+  Image as ImageIcon,
+} from 'lucide-react';
+import { BillSession, Receipt, ReceiptItem, ReceiptScanMode } from '../types';
+import { ReceiptImageStore } from '../services/receiptImageStore';
+import {
+  prepareReceiptScanDraft,
+  renderReceiptScanDraft,
+  orderQuadCorners,
+  ReceiptScanDraft,
+  ReceiptScanProcessResult,
+  ReceiptQuad,
+} from '../services/receiptScannerEnhancer';
+import { ReceiptCornerEditor } from './ReceiptCornerEditor';
+
+const SCAN_MODE_OPTIONS: Array<{
+  id: ReceiptScanMode;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'enhanced_color',
+    label: 'Enhanced Color',
+    desc: 'Rekomendasi • Bersih & tajam dengan warna logo tetap hidup',
+  },
+  {
+    id: 'document',
+    label: 'Document',
+    desc: 'Kertas putih bersih & teks gelap kontras tinggi',
+  },
+  {
+    id: 'original_color',
+    label: 'Original Color',
+    desc: 'Luruskan perspektif dengan warna foto natural',
+  },
+];
 
 interface ReceiptScannerStepProps {
   session: BillSession;
@@ -17,10 +62,18 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   onBack,
 }) => {
   const [isScanning, setIsScanning] = useState(false);
+  const [isPreparingScan, setIsPreparingScan] = useState(false);
+  const [isRenderingPreview, setIsRenderingPreview] = useState(false);
   const [scanStepMessage, setScanStepMessage] = useState('Menganalisis struk...');
   const [scanError, setScanError] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
+  const [scanDraft, setScanDraft] = useState<ReceiptScanDraft | null>(null);
+  const [scanProcessResult, setScanProcessResult] = useState<ReceiptScanProcessResult | null>(null);
+  const [scanMode, setScanMode] = useState<ReceiptScanMode>('enhanced_color');
+  const [activeQuad, setActiveQuad] = useState<ReceiptQuad | null>(null);
+  const [hasCustomQuad, setHasCustomQuad] = useState(false);
+  const [isEditingCorners, setIsEditingCorners] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'enhanced' | 'original'>('enhanced');
   const [compressionMetrics, setCompressionMetrics] = useState<{ originalKB: number; compressedKB: number } | null>(null);
 
   // Pre-scan stage state (Fitur 2: Natural Language Contextual Receipt Processing)
@@ -35,26 +88,72 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
-  // Auto-compress image to optimal JPEG <= 200 KB for both Gemini AI OCR and RTDB Payment Hub
-  const processImageFile = async (file: File): Promise<string> => {
-    const originalKB = Math.round(file.size / 1024);
-    const compressed = await compressImageToJpegLimit(file, MAX_STORAGE_IMAGE_BYTES);
-    const approximateCompressedKB = Math.max(1, Math.round(compressed.sizeBytes / 1024));
-    setCompressionMetrics({ originalKB, compressedKB: approximateCompressedKB });
-    return compressed.dataUrl;
+  const rerenderFromDraft = async (
+    draft: ReceiptScanDraft,
+    mode: ReceiptScanMode,
+    quad: ReceiptQuad | null,
+    originalKB?: number
+  ) => {
+    setIsRenderingPreview(true);
+    try {
+      const result = await renderReceiptScanDraft(draft, { mode, quad });
+      setScanProcessResult(result);
+      setPreviewImage(result.primaryDataUrl);
+      setPreviewMode(result.status === 'enhanced' || result.wasCropped ? 'enhanced' : 'original');
+      setCompressionMetrics((prev) => ({
+        originalKB: originalKB ?? prev?.originalKB ?? Math.max(1, Math.round(draft.originalSizeBytes / 1024)),
+        compressedKB: Math.max(1, Math.round(result.primarySizeBytes / 1024)),
+      }));
+      return result;
+    } finally {
+      setIsRenderingPreview(false);
+    }
   };
 
-  // Called when user selects or captures a photo: loads preview & pauses at instruction stage
+  // Called when user selects or captures a photo: prepares interactive draft + default Enhanced Color preview
   const handleSelectImage = async (file: File) => {
     try {
-      setLastUploadedFile(file);
       setScanError(null);
-      const base64Data = await processImageFile(file);
-      setPreviewImage(base64Data);
+      setIsPreparingScan(true);
+      setIsEditingCorners(false);
+      const originalKB = Math.max(1, Math.round(file.size / 1024));
+      const draft = await prepareReceiptScanDraft(file);
+      const defaultMode: ReceiptScanMode = 'enhanced_color';
+      const defaultQuad = draft.detectedQuad;
+      setScanDraft(draft);
+      setScanMode(defaultMode);
+      setActiveQuad(defaultQuad);
+      setHasCustomQuad(false);
+      await rerenderFromDraft(draft, defaultMode, defaultQuad, originalKB);
       setIsPreScanStage(true);
     } catch (err: any) {
       setScanError(err?.message || 'Gagal memuat gambar struk.');
+    } finally {
+      setIsPreparingScan(false);
     }
+  };
+
+  const handleChangeScanMode = async (nextMode: ReceiptScanMode) => {
+    setScanMode(nextMode);
+    if (!scanDraft) return;
+    await rerenderFromDraft(scanDraft, nextMode, activeQuad);
+  };
+
+  const handleApplyCustomQuad = async (rawQuad: ReceiptQuad) => {
+    if (!scanDraft) return;
+    const ordered = orderQuadCorners([rawQuad.tl, rawQuad.tr, rawQuad.br, rawQuad.bl]);
+    setActiveQuad(ordered);
+    setHasCustomQuad(true);
+    setIsEditingCorners(false);
+    await rerenderFromDraft(scanDraft, scanMode, ordered);
+  };
+
+  const handleUseFullFrame = async () => {
+    if (!scanDraft) return;
+    setActiveQuad(null);
+    setHasCustomQuad(true);
+    setIsEditingCorners(false);
+    await rerenderFromDraft(scanDraft, scanMode, null);
   };
 
   // Triggered when user clicks "Process Receipt" / "Proses Struk dengan AI"
@@ -183,7 +282,19 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       const receiptLabel = isGeneric ? `Struk #${receiptNumber}` : detectedMerchant;
 
       const newReceiptId = `rec_${Date.now()}`;
-      await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
+      if (scanProcessResult) {
+        await ReceiptImageStore.saveOriginalReceiptImage(
+          newReceiptId,
+          scanProcessResult.originalBlob
+        ).catch(() => {});
+        await ReceiptImageStore.saveReceiptImage(
+          newReceiptId,
+          scanProcessResult.primaryBlob
+        ).catch(() => {});
+      } else {
+        await ReceiptImageStore.saveOriginalReceiptImage(newReceiptId, previewImage).catch(() => {});
+        await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
+      }
 
       const newReceipt: Receipt = {
         id: newReceiptId,
@@ -192,6 +303,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         date: data.date || new Date().toISOString().split('T')[0],
         currency: session.currency || 'IDR',
         hasReceiptImage: true,
+        scanImageStatus: scanProcessResult?.status || 'original_fallback',
+        scanMode: scanProcessResult?.scanMode || scanMode,
         items,
         subtotal,
         tax,
@@ -392,6 +505,21 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         onChange={handleFileChange}
       />
 
+      {/* Preparing CamScanner enhancement state */}
+      {isPreparingScan && !isScanning && (
+        <div className="bg-white border border-indigo-200 rounded-2xl p-6 text-center space-y-3 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto border border-indigo-100">
+            <ScanLine className="w-6 h-6 animate-pulse" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Merapikan &amp; Memperjelas Scan Struk...</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Mendeteksi batas kertas, meluruskan perspektif, dan membersihkan pencahayaan tanpa memotong isi struk.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Scanning loading card */}
       {isScanning ? (
         <div className="bg-[#0F172A] text-white rounded-2xl p-8 text-center space-y-4 shadow-lg border border-slate-800">
@@ -464,36 +592,180 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         </div>
       )}
 
-      {/* Pre-scan Contextual Instruction Stage (Fitur 2) */}
-      {isPreScanStage && previewImage && !isScanning && (
+      {/* Pre-scan CamScanner Preview + Mode Switcher + 4-Corner Correction + Contextual Instruction */}
+      {isPreScanStage && previewImage && !isScanning && !isPreparingScan && (
         <div className="bg-white border-2 border-indigo-500/30 rounded-2xl p-5 sm:p-6 shadow-md space-y-5 animate-in fade-in duration-150">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                <Sparkles className="w-3 h-3" />
-                Foto Struk Terpilih
-              </span>
-              <h2 className="text-lg font-bold text-slate-900 mt-1">
-                Beri Instruksi Tambahan ke AI
-              </h2>
-              <p className="text-xs text-slate-500">
-                Tulis konteks khusus agar Gemini AI memproses struk persis seperti yang Anda inginkan sebelum pembacaan dimulai.
-              </p>
-            </div>
+          {/* Header & Status Badges */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <ScanLine className="w-3 h-3" />
+                  {scanProcessResult?.status === 'enhanced'
+                    ? 'Scan Struk Siap'
+                    : 'Foto Struk Siap'}
+                </span>
+                {scanProcessResult?.wasCropped ? (
+                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    {hasCustomQuad ? 'Kustom 4 Sudut + Perspektif' : 'Auto-Crop + Luruskan Perspektif'}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+                    Full Frame
+                  </span>
+                )}
+              </div>
 
-            {/* Thumbnail */}
-            <div className="relative group shrink-0">
-              <img
-                src={previewImage}
-                alt="Preview struk"
-                className="w-16 h-20 object-cover rounded-xl border border-slate-200 shadow-xs"
-              />
               {compressionMetrics && (
-                <span className="absolute -bottom-1.5 -right-1 px-1 py-0.5 bg-slate-900/80 text-[9px] text-white rounded font-mono">
-                  {compressionMetrics.compressedKB}KB
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                  {compressionMetrics.compressedKB} KB JPEG
                 </span>
               )}
             </div>
+
+            <h2 className="text-lg font-bold text-slate-900">
+              Pratinjau Scan &amp; Instruksi AI
+            </h2>
+            <p className="text-xs text-slate-500">
+              Periksa hasil scan atau atur 4 sudut kertas sebelum diproses AI. Foto asli selalu tersimpan utuh sebagai cadangan.
+            </p>
+          </div>
+
+          {/* Interactive Scanner Preview or 4-Corner Editor */}
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-3">
+            {/* Top View Switcher: Hasil Scan / Foto Asli / Atur 4 Sudut */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditingCorners(false);
+                    setPreviewMode('enhanced');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    !isEditingCorners && previewMode === 'enhanced'
+                      ? 'bg-sky-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>Hasil Scan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditingCorners(false);
+                    setPreviewMode('original');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    !isEditingCorners && previewMode === 'original'
+                      ? 'bg-slate-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Foto Asli</span>
+                </button>
+              </div>
+
+              {scanDraft && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingCorners((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    isEditingCorners
+                      ? 'bg-sky-50 border-sky-300 text-sky-800'
+                      : 'bg-white border-slate-200 hover:border-sky-300 text-slate-700 hover:text-sky-800'
+                  }`}
+                >
+                  <Crop className="w-3.5 h-3.5" />
+                  <span>{isEditingCorners ? 'Tutup Editor Sudut' : 'Atur 4 Sudut'}</span>
+                </button>
+              )}
+            </div>
+
+            {isEditingCorners && scanDraft ? (
+              <ReceiptCornerEditor
+                imageUrl={scanDraft.sourcePreviewDataUrl}
+                imgW={scanDraft.workW}
+                imgH={scanDraft.workH}
+                initialQuad={activeQuad || scanDraft.editableDefaultQuad}
+                hasAutoDetectedQuad={Boolean(scanDraft.detectedQuad)}
+                isRendering={isRenderingPreview}
+                onAutoDetect={() => scanDraft.detectedQuad || scanDraft.editableDefaultQuad}
+                onUseFullFrame={handleUseFullFrame}
+                onApply={handleApplyCustomQuad}
+                onCancel={() => setIsEditingCorners(false)}
+              />
+            ) : (
+              <>
+                {/* Large Scan Preview Container */}
+                <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 flex items-center justify-center p-2 max-h-80 overflow-auto">
+                  {isRenderingPreview && (
+                    <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
+                      <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
+                      <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                    </div>
+                  )}
+                  <img
+                    src={
+                      previewMode === 'original' && scanProcessResult?.originalDataUrl
+                        ? scanProcessResult.originalDataUrl
+                        : previewImage
+                    }
+                    alt={previewMode === 'original' ? 'Foto asli struk' : 'Hasil scan struk'}
+                    className="max-h-72 w-auto max-w-full object-contain rounded-lg shadow-2xs bg-white"
+                  />
+                </div>
+
+                {/* 3 Scan Enhancement Modes */}
+                {scanDraft && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-slate-700 uppercase tracking-wider">
+                        Mode Scan
+                      </span>
+                      <span className="text-slate-500">
+                        {SCAN_MODE_OPTIONS.find((m) => m.id === scanMode)?.desc}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {SCAN_MODE_OPTIONS.map((modeOpt) => {
+                        const selected = scanMode === modeOpt.id;
+                        return (
+                          <button
+                            key={modeOpt.id}
+                            type="button"
+                            disabled={isRenderingPreview}
+                            onClick={() => handleChangeScanMode(modeOpt.id)}
+                            className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer text-center ${
+                              selected
+                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300 hover:text-indigo-700'
+                            }`}
+                          >
+                            {modeOpt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {scanDraft && !scanDraft.detectedQuad && !scanDraft.isAlreadyTightFrame && !hasCustomQuad && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                    <span>Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingCorners(true)}
+                      className="font-bold text-amber-950 underline shrink-0 cursor-pointer"
+                    >
+                      Pilih Manual
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           {/* Context Textarea */}
@@ -542,7 +814,11 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               type="button"
               onClick={() => {
                 setIsPreScanStage(false);
+                setIsEditingCorners(false);
                 setPreviewImage(null);
+                setScanDraft(null);
+                setScanProcessResult(null);
+                setActiveQuad(null);
               }}
               className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
             >
@@ -551,8 +827,9 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
             <button
               type="button"
+              disabled={isRenderingPreview}
               onClick={handleExecuteScan}
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               <span>Proses Struk dengan AI</span>
@@ -562,7 +839,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       )}
 
       {/* Main Options Grid */}
-      {!isScanning && !isPreScanStage && (
+      {!isScanning && !isPreparingScan && !isPreScanStage && (
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Option 1: Take Photo */}

@@ -390,3 +390,1840 @@ export function buildExplicitOwnerPaymentStatusUpdate(params: {
 
   return { ok: true, status: nextStatus, updatedAt: now };
 }
+
+export const PROOF_ADVISORY_DISCLAIMER =
+  'Analisis AI ini hanya bersifat penasihat (advisory) berdasarkan tampilan gambar dan bukan bukti bahwa dana telah masuk ke rekening. Selalu periksa mutasi rekening/e-wallet Anda secara langsung sebelum menekan Konfirmasi Lunas.';
+
+export type ProofVerificationVerdict = 'likely_valid' | 'needs_review' | 'high_fraud_risk';
+
+export type FieldMatchState = 'MATCH' | 'MISMATCH' | 'NOT AVAILABLE';
+
+export type ProofRiskLevel = 'low' | 'medium' | 'high';
+
+export type ProofAutoDecision = 'auto_approved_lunas' | 'manual_review';
+
+export type ProofIndicatorCategory =
+  | 'image_manipulation'
+  | 'transaction_mismatch'
+  | 'ocr_inconsistency'
+  | 'duplicate_reuse'
+  | 'prompt_injection'
+  | 'incomplete_evidence';
+
+export interface ProofFieldComparison {
+  field: string;
+  label: string;
+  state?: FieldMatchState;
+  expected?: string;
+  observed: string;
+  severity?: 'low' | 'medium' | 'high';
+  matchConfidence?: 'exact_or_strong' | 'contextual_partial' | 'none';
+  detail: string;
+}
+
+export interface ProofSuspiciousIndicator {
+  category: ProofIndicatorCategory;
+  title: string;
+  severity: 'low' | 'medium' | 'high';
+  explanation: string;
+}
+
+export interface ProofDuplicateCheckResult {
+  isDuplicateImage: boolean;
+  isDuplicateReference: boolean;
+  matchedProofIds: string[];
+  detail: string | null;
+}
+
+export interface ProofVerificationExtractedDetails {
+  detectedAmount: number | null;
+  currency: string | null;
+  recipientName: string | null;
+  destinationAccount: string | null;
+  senderName: string | null;
+  paymentMethod: string | null;
+  transactionStatus: string | null;
+  transactionTimestamp: string | null;
+  transactionReference: string | null;
+  payerFullName?: string | null;
+  payerShortName?: string | null;
+  panOrMaskedPan?: string | null;
+  qrisMerchantName?: string | null;
+  merchantDetail?: string | null;
+  transactionAmount?: number | null;
+  adminFee?: number | null;
+  totalAmount?: number | null;
+  transactionDate?: string | null;
+  transactionTime?: string | null;
+  referenceNumber?: string | null;
+  transactionId?: string | null;
+  transactionCode?: string | null;
+  transactionNote?: string | null;
+  rawExtractedText?: string | null;
+  additionalMetadata?: Record<string, string> | null;
+}
+
+export interface ProofVerificationBillSummary {
+  expectedAmount: number;
+  currency: string;
+  memberName?: string;
+  merchantOrRecipientExpected?: string[];
+  billDates?: string[];
+  sessionName?: string;
+}
+
+export interface ProofVerificationReport {
+  verdict: ProofVerificationVerdict;
+  riskLevel: ProofRiskLevel;
+  decision: ProofAutoDecision;
+  decisionReason: string;
+  confidenceScore: number;
+  riskScore: number;
+  extracted: ProofVerificationExtractedDetails;
+  matchedFields: ProofFieldComparison[];
+  mismatchedFields: ProofFieldComparison[];
+  notAvailableFields: ProofFieldComparison[];
+  fieldEvaluations: ProofFieldComparison[];
+  suspiciousIndicators: ProofSuspiciousIndicator[];
+  missingOrUnverifiable: string[];
+  duplicateCheck: ProofDuplicateCheckResult;
+  billComparisonSummary: ProofVerificationBillSummary;
+  recommendedAction: string;
+  advisoryDisclaimer: string;
+  analyzedAt: number;
+  payloadSha256?: string;
+}
+
+export interface ExistingProofSummaryForCheck {
+  proofId: string;
+  memberId: string;
+  memberName?: string;
+  payloadSha256?: string;
+  transactionReference?: string | null;
+  submittedAt?: number;
+}
+
+export interface ProofExpectedContext {
+  currency: string;
+  expectedAmount: number;
+  memberName?: string;
+  payerName?: string;
+  qrisMerchantName?: string;
+  sessionName?: string;
+  billDates?: string[];
+  senderNote?: string;
+  bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
+  eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
+  currentProofId?: string;
+  currentSha256?: string;
+  existingProofs?: ExistingProofSummaryForCheck[];
+}
+
+export interface RawAiProofVerificationInput {
+  detectedAmount?: number | null;
+  currency?: string | null;
+  recipientName?: string | null;
+  destinationAccount?: string | null;
+  senderName?: string | null;
+  paymentMethod?: string | null;
+  transactionStatus?: string | null;
+  transactionTimestamp?: string | null;
+  transactionReference?: string | null;
+  payerFullName?: string | null;
+  payerShortName?: string | null;
+  panOrMaskedPan?: string | null;
+  qrisMerchantName?: string | null;
+  merchantDetail?: string | null;
+  transactionAmount?: number | null;
+  adminFee?: number | null;
+  totalAmount?: number | null;
+  transactionDate?: string | null;
+  transactionTime?: string | null;
+  referenceNumber?: string | null;
+  transactionId?: string | null;
+  transactionCode?: string | null;
+  transactionNote?: string | null;
+  rawExtractedText?: string | null;
+  additionalMetadata?: Array<{ key?: string; value?: string }> | Record<string, string> | null;
+  promptInjectionDetected?: boolean;
+  promptInjectionEvidence?: string | null;
+  visualIndicators?: Array<{
+    category?: string;
+    title?: string;
+    severity?: string;
+    explanation?: string;
+  }>;
+  missingOrUnverifiable?: string[];
+  modelConfidence?: number;
+  modelRiskScore?: number;
+  modelSummaryNotes?: string | null;
+}
+
+function cleanOptString(v: unknown, maxLen: number): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (!trimmed || /^(null|undefined|n\/a|-|none|tidak ada|not available)$/i.test(trimmed)) return null;
+  return trimmed.slice(0, maxLen);
+}
+
+function cleanOptInt(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+  return Math.round(v);
+}
+
+function normalizeAdditionalMetadata(
+  raw: RawAiProofVerificationInput['additionalMetadata']
+): Record<string, string> | null {
+  if (!raw) return null;
+  const out: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const entry of raw.slice(0, 15)) {
+      const k = cleanOptString(entry?.key, 60);
+      const val = cleanOptString(entry?.value, 160);
+      if (k && val) out[k] = val;
+    }
+  } else if (typeof raw === 'object') {
+    for (const [kRaw, vRaw] of Object.entries(raw).slice(0, 15)) {
+      const k = cleanOptString(kRaw, 60);
+      const val = cleanOptString(vRaw, 160);
+      if (k && val) out[k] = val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function normalizeAlnum(v: string): string {
+  return v.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function normalizeHumanText(v: string): string {
+  return v.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const HONORIFIC_WORDS = new Set([
+  'pak',
+  'bpk',
+  'bapak',
+  'bu',
+  'ibu',
+  'mas',
+  'mbak',
+  'kak',
+  'sdr',
+  'sdri',
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'hj',
+  'h',
+  'pt',
+  'cv',
+  'tbk',
+]);
+
+function normalizePhoneticIndonesian(v: string): string {
+  return normalizeHumanText(v)
+    .replace(/dj/g, 'j')
+    .replace(/tj/g, 'c')
+    .replace(/oe/g, 'u')
+    .replace(/th/g, 't')
+    .replace(/dh/g, 'd')
+    .replace(/ph/g, 'f')
+    .replace(/kh/g, 'k')
+    .replace(/sy/g, 's')
+    .replace(/sh/g, 's')
+    .replace(/ch/g, 'c')
+    .replace(/y/g, 'i')
+    .replace(/([a-z0-9])\1+/g, '$1');
+}
+
+function extractNameTokens(v: string): string[] {
+  return normalizeHumanText(v)
+    .split(' ')
+    .filter((w) => w.length >= 1 && !HONORIFIC_WORDS.has(w));
+}
+
+function humanTokensOverlap(a: string, b: string): boolean {
+  const na = normalizeHumanText(a);
+  const nb = normalizeHumanText(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = extractNameTokens(a).filter((w) => w.length >= 3);
+  const tb = extractNameTokens(b).filter((w) => w.length >= 3);
+  if (ta.some((w) => tb.includes(w))) return true;
+  const pa = normalizePhoneticIndonesian(na);
+  const pb = normalizePhoneticIndonesian(nb);
+  if (pa && pb && pa === pb) return true;
+  return false;
+}
+
+export interface NameMatchEvaluation {
+  state: FieldMatchState;
+  confidence: 'exact_or_strong' | 'contextual_partial' | 'none';
+  matchedAgainst?: string;
+  detail: string;
+}
+
+/**
+ * Contextual Indonesian payer identity matcher:
+ * - Compares proof payerFullName / payerShortName / senderName ONLY against Bill memberName.
+ * - Supports full-name vs nickname & phonetic Indonesian variants (e.g. "Dita" <-> "ANIENDITHA PUTRI FAUZI")
+ *   as contextual partial matches without rejecting long legal names or false-matching unrelated names.
+ */
+export function evaluatePayerIdentityMatch(
+  billMemberName: string | undefined,
+  observedCandidates: Array<string | null | undefined>
+): NameMatchEvaluation {
+  const cleanMember = cleanOptString(billMemberName, 120);
+  const validObserved = observedCandidates
+    .map((c) => cleanOptString(c, 120))
+    .filter((c): c is string => Boolean(c));
+
+  if (validObserved.length === 0) {
+    return {
+      state: 'NOT AVAILABLE',
+      confidence: 'none',
+      detail: 'Nama pengirim/pembayar tidak tercantum pada gambar bukti.',
+    };
+  }
+
+  if (!cleanMember) {
+    return {
+      state: 'NOT AVAILABLE',
+      confidence: 'none',
+      detail: `Nama pembayar terbaca (${validObserved[0]}), tetapi nama pembanding pada Bill tidak tersedia.`,
+    };
+  }
+
+  const memberTokens = extractNameTokens(cleanMember);
+  const memberPhoneticTokens = memberTokens.map(normalizePhoneticIndonesian).filter(Boolean);
+  const memberPhoneticFull = normalizePhoneticIndonesian(cleanMember).replace(/\s+/g, '');
+
+  let bestPartial: NameMatchEvaluation | null = null;
+
+  for (const candidate of validObserved) {
+    const obsTokens = extractNameTokens(candidate);
+    const obsPhoneticTokens = obsTokens.map(normalizePhoneticIndonesian).filter(Boolean);
+    const obsPhoneticFull = normalizePhoneticIndonesian(candidate).replace(/\s+/g, '');
+
+    if (!memberPhoneticFull || !obsPhoneticFull) continue;
+
+    // 1. Exact or token-for-token phonetic match (allows reordered words like "Budi Santoso" <-> "SANTOSO BUDI")
+    if (memberPhoneticFull === obsPhoneticFull) {
+      return {
+        state: 'MATCH',
+        confidence: 'exact_or_strong',
+        matchedAgainst: candidate,
+        detail: `Nama pembayar "${candidate}" cocok langsung dengan "${cleanMember}".`,
+      };
+    }
+
+    // Check exact token overlap (case- & phonetic-insensitive, whole word >= 2 chars)
+    let exactTokenMatches = 0;
+    let initialMatches = 0;
+    for (let i = 0; i < memberPhoneticTokens.length; i++) {
+      const mt = memberPhoneticTokens[i];
+      if (mt.length >= 2 && obsPhoneticTokens.includes(mt)) {
+        exactTokenMatches += 1;
+      } else if (mt.length === 1 && obsPhoneticTokens.some((ot) => ot.startsWith(mt))) {
+        initialMatches += 1;
+      } else if (
+        mt.length >= 3 &&
+        obsPhoneticTokens.some((ot) => ot.length === 1 && mt.startsWith(ot))
+      ) {
+        initialMatches += 1;
+      }
+    }
+
+    // Strong match when all distinctive bill tokens match whole tokens OR 1 bill word matches full token + no conflict, or >=2 tokens match
+    const significantMemberTokens = memberPhoneticTokens.filter((t) => t.length >= 2);
+    if (
+      significantMemberTokens.length > 0 &&
+      exactTokenMatches === significantMemberTokens.length
+    ) {
+      return {
+        state: 'MATCH',
+        confidence: 'exact_or_strong',
+        matchedAgainst: candidate,
+        detail: `Nama pembayar "${candidate}" cocok kuat dengan anggota "${cleanMember}".`,
+      };
+    }
+
+    if (exactTokenMatches >= 1 && exactTokenMatches + initialMatches === memberPhoneticTokens.length) {
+      return {
+        state: 'MATCH',
+        confidence: 'exact_or_strong',
+        matchedAgainst: candidate,
+        detail: `Nama & inisial pembayar "${candidate}" sesuai dengan "${cleanMember}".`,
+      };
+    }
+
+    if (exactTokenMatches >= 1 && significantMemberTokens.length >= 2) {
+      bestPartial = {
+        state: 'MATCH',
+        confidence: 'contextual_partial',
+        matchedAgainst: candidate,
+        detail: `Sebagian unsur nama "${candidate}" cocok dengan "${cleanMember}" (kecocokan parsial).`,
+      };
+      continue;
+    }
+
+    // 2. Indonesian nickname / syllable match (e.g. "Dita" inside "ANIENDITHA PUTRI FAUZI")
+    // Guard against weak short false positives (e.g. "Adi" vs "Budi" or "Nadia"):
+    // - Length >= 4 can match phonetically inside a longer token (e.g., "dita" inside "aniendita")
+    // - Length == 3 only matches as a clear token prefix (e.g., "adi" at start of "aditia")
+    let nicknameMatched = false;
+    for (const mt of significantMemberTokens) {
+      if (mt.length >= 4) {
+        if (
+          obsPhoneticTokens.some((ot) => ot.length > mt.length && ot.includes(mt))
+        ) {
+          nicknameMatched = true;
+          break;
+        }
+      } else if (mt.length === 3) {
+        if (obsPhoneticTokens.some((ot) => ot.length >= 4 && ot.startsWith(mt))) {
+          nicknameMatched = true;
+          break;
+        }
+      }
+    }
+    // Reverse: proof uses short nickname while Bill uses full legal name (e.g., Bill "Anienditha", Proof "Dita")
+    if (!nicknameMatched) {
+      for (const ot of obsPhoneticTokens) {
+        if (ot.length >= 4 && memberPhoneticTokens.some((mt) => mt.length > ot.length && mt.includes(ot))) {
+          nicknameMatched = true;
+          break;
+        }
+        if (ot.length === 3 && memberPhoneticTokens.some((mt) => mt.length >= 4 && mt.startsWith(ot))) {
+          nicknameMatched = true;
+          break;
+        }
+      }
+    }
+
+    if (nicknameMatched) {
+      bestPartial = {
+        state: 'MATCH',
+        confidence: 'contextual_partial',
+        matchedAgainst: candidate,
+        detail: `Kecocokan nama kontekstual/parsial: "${candidate}" relevan sebagai nama lengkap/panggilan dari "${cleanMember}".`,
+      };
+    }
+  }
+
+  if (bestPartial) return bestPartial;
+
+  return {
+    state: 'MISMATCH',
+    confidence: 'none',
+    matchedAgainst: validObserved[0],
+    detail: `Nama pembayar pada bukti ("${validObserved.join(' / ')}") berbeda dengan nama anggota Bill ("${cleanMember}").`,
+  };
+}
+
+function accountMatchesConfigured(observedAcc: string, configuredAcc: string): boolean {
+  const obsDigits = observedAcc.replace(/[^0-9a-z]/gi, '').toLowerCase();
+  const cfgDigits = configuredAcc.replace(/[^0-9a-z]/gi, '').toLowerCase();
+  if (!obsDigits || !cfgDigits) return false;
+  if (obsDigits === cfgDigits) return true;
+  if (obsDigits.length >= 4 && cfgDigits.endsWith(obsDigits.slice(-4))) return true;
+  if (cfgDigits.length >= 4 && obsDigits.endsWith(cfgDigits.slice(-4))) return true;
+  return false;
+}
+
+const MERCHANT_STOP_WORDS = new Set([
+  'toko',
+  'warung',
+  'kedai',
+  'resto',
+  'restaurant',
+  'cafe',
+  'kafe',
+  'store',
+  'shop',
+  'mart',
+  'official',
+  'indonesia',
+  'id',
+  'qris',
+  'merchant',
+  'pt',
+  'cv',
+]);
+
+function merchantNamesMatch(observed: string, expected: string): { matched: boolean; truncated: boolean } {
+  if (humanTokensOverlap(observed, expected)) {
+    return { matched: true, truncated: false };
+  }
+  const cleanObsRaw = observed.replace(/\.{2,}$|…$/g, '').trim();
+  const cleanExpRaw = expected.replace(/\.{2,}$|…$/g, '').trim();
+  const obsAlnum = normalizeAlnum(cleanObsRaw);
+  const expAlnum = normalizeAlnum(cleanExpRaw);
+  if (!obsAlnum || !expAlnum) return { matched: false, truncated: false };
+  if (obsAlnum === expAlnum) return { matched: true, truncated: false };
+
+  // Prefix / truncation tolerance for QRIS terminal truncation (e.g. "NANEBRX ST..." vs "Nanebrx Store")
+  if (obsAlnum.length >= 5 && expAlnum.startsWith(obsAlnum)) {
+    return { matched: true, truncated: true };
+  }
+  if (expAlnum.length >= 5 && obsAlnum.startsWith(expAlnum)) {
+    return { matched: true, truncated: obsAlnum.length > expAlnum.length };
+  }
+
+  // Distinctive brand tokens >= 4 chars (excluding generic store suffixes)
+  const obsTokens = extractNameTokens(cleanObsRaw).filter(
+    (t) => t.length >= 4 && !MERCHANT_STOP_WORDS.has(t)
+  );
+  const expTokens = extractNameTokens(cleanExpRaw).filter(
+    (t) => t.length >= 4 && !MERCHANT_STOP_WORDS.has(t)
+  );
+  for (const ot of obsTokens) {
+    for (const et of expTokens) {
+      if (ot === et || (ot.length >= 5 && et.startsWith(ot)) || (et.length >= 5 && ot.startsWith(et))) {
+        return { matched: true, truncated: ot !== et };
+      }
+    }
+  }
+  return { matched: false, truncated: false };
+}
+
+const ID_MONTHS: Record<string, number> = {
+  jan: 0,
+  januari: 0,
+  january: 0,
+  feb: 1,
+  februari: 1,
+  february: 1,
+  peb: 1,
+  mar: 2,
+  maret: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  mei: 4,
+  may: 4,
+  jun: 5,
+  juni: 5,
+  june: 5,
+  jul: 6,
+  juli: 6,
+  july: 6,
+  agu: 7,
+  ags: 7,
+  agustus: 7,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  okt: 9,
+  oktober: 9,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  nop: 10,
+  nopember: 10,
+  des: 11,
+  desember: 11,
+  dec: 11,
+  december: 11,
+};
+
+export interface ParsedTimestampInfo {
+  parsedMs: number | null;
+  hasTime: boolean;
+  calendarDateIso: string | null;
+  explicitTz: boolean;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/**
+ * Deterministic parser for Indonesian & ISO banking timestamps (with WIB/WITA/WIT & dot-time support).
+ * Defaults unspecified timezone to WIB (+07:00), returning calendarDateIso (`YYYY-MM-DD`).
+ */
+export function parseIndonesianDateTime(rawInput: string | null | undefined): ParsedTimestampInfo {
+  const s = cleanOptString(rawInput, 120);
+  if (!s) {
+    return { parsedMs: null, hasTime: false, calendarDateIso: null, explicitTz: false };
+  }
+
+  let tzOffsetHours = 7; // Default Indonesia WIB (+7)
+  let explicitTz = false;
+  if (/\bWITA\b/i.test(s)) {
+    tzOffsetHours = 8;
+    explicitTz = true;
+  } else if (/\bWIT\b/i.test(s)) {
+    tzOffsetHours = 9;
+    explicitTz = true;
+  } else if (/\bWIB\b/i.test(s)) {
+    tzOffsetHours = 7;
+    explicitTz = true;
+  } else if (/\b(?:UTC|GMT|Z)\b/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s)) {
+    explicitTz = true;
+  }
+
+  // Try extracting time first: HH:MM(:SS)? or HH.MM(.SS)? (avoid matching DD.MM.YYYY)
+  let hour = 12;
+  let minute = 0;
+  let second = 0;
+  let hasTime = false;
+  const timeMatch = s.match(/(?:^|[\s,T])(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*(?:WIB|WITA|WIT|UTC|GMT))?(?=$|\s|Z|[+-])/i);
+  if (timeMatch) {
+    const h = Number(timeMatch[1]);
+    const m = Number(timeMatch[2]);
+    const sec = timeMatch[3] ? Number(timeMatch[3]) : 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && sec >= 0 && sec <= 59) {
+      hour = h;
+      minute = m;
+      second = sec;
+      hasTime = true;
+    }
+  }
+
+  let year: number | null = null;
+  let month: number | null = null; // 0..11
+  let day: number | null = null;
+
+  // Pattern 1: ISO YYYY-MM-DD
+  const isoMatch = s.match(/\b(20\d{2}|19\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]) - 1;
+    day = Number(isoMatch[3]);
+  }
+
+  // Pattern 2: DD Mon YYYY (e.g., "24 Nov 2026", "05 Agu 25")
+  if (year == null) {
+    const dmyTextMatch = s.match(/\b(\d{1,2})[\s-]+([a-zA-Z]+)[\s,-]+(\d{2,4})\b/);
+    if (dmyTextMatch) {
+      const mLookup = ID_MONTHS[dmyTextMatch[2].toLowerCase()];
+      if (mLookup !== undefined) {
+        day = Number(dmyTextMatch[1]);
+        month = mLookup;
+        const yRaw = Number(dmyTextMatch[3]);
+        year = yRaw < 100 ? 2000 + yRaw : yRaw;
+      }
+    }
+  }
+
+  // Pattern 3: Mon DD, YYYY (e.g., "Nov 24, 2026")
+  if (year == null) {
+    const mdyTextMatch = s.match(/\b([a-zA-Z]+)[\s]+(\d{1,2})[\s,-]+(\d{2,4})\b/);
+    if (mdyTextMatch) {
+      const mLookup = ID_MONTHS[mdyTextMatch[1].toLowerCase()];
+      if (mLookup !== undefined) {
+        month = mLookup;
+        day = Number(mdyTextMatch[2]);
+        const yRaw = Number(mdyTextMatch[3]);
+        year = yRaw < 100 ? 2000 + yRaw : yRaw;
+      }
+    }
+  }
+
+  // Pattern 4: DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+  if (year == null) {
+    const dmyNumMatch = s.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/);
+    if (dmyNumMatch) {
+      const first = Number(dmyNumMatch[1]);
+      const second = Number(dmyNumMatch[2]);
+      const yRaw = Number(dmyNumMatch[3]);
+      year = yRaw < 100 ? 2000 + yRaw : yRaw;
+      if (second >= 1 && second <= 12) {
+        day = first;
+        month = second - 1;
+      } else if (first >= 1 && first <= 12) {
+        month = first - 1;
+        day = second;
+      }
+    }
+  }
+
+  if (
+    year != null &&
+    month != null &&
+    day != null &&
+    month >= 0 &&
+    month <= 11 &&
+    day >= 1 &&
+    day <= 31
+  ) {
+    const calendarDateIso = `${year}-${pad2(month + 1)}-${pad2(day)}`;
+    // Respect explicit numeric offset or Z if parsed cleanly by Date.parse for ISO timestamps
+    let parsedMs: number;
+    if (explicitTz && /[+-]\d{2}:?\d{2}$|Z$/i.test(s) && !Number.isNaN(Date.parse(s))) {
+      parsedMs = Date.parse(s);
+    } else if (explicitTz && /\b(?:UTC|GMT)\b/i.test(s)) {
+      parsedMs = Date.UTC(year, month, day, hour, minute, second);
+    } else {
+      parsedMs = Date.UTC(year, month, day, hour, minute, second) - tzOffsetHours * 3600 * 1000;
+    }
+    return {
+      parsedMs: Number.isFinite(parsedMs) ? parsedMs : null,
+      hasTime,
+      calendarDateIso,
+      explicitTz,
+    };
+  }
+
+  // Fallback native Date.parse for uncommon formats
+  const fallback = Date.parse(s);
+  if (!Number.isNaN(fallback)) {
+    const d = new Date(fallback + tzOffsetHours * 3600 * 1000);
+    return {
+      parsedMs: fallback,
+      hasTime,
+      calendarDateIso: `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`,
+      explicitTz: true,
+    };
+  }
+
+  return { parsedMs: null, hasTime, calendarDateIso: null, explicitTz };
+}
+
+function mapIndicatorCategory(rawCat: unknown): ProofIndicatorCategory {
+  if (
+    rawCat === 'image_manipulation' ||
+    rawCat === 'transaction_mismatch' ||
+    rawCat === 'ocr_inconsistency' ||
+    rawCat === 'duplicate_reuse' ||
+    rawCat === 'prompt_injection' ||
+    rawCat === 'incomplete_evidence'
+  ) {
+    return rawCat;
+  }
+  const s = String(rawCat || '').toLowerCase();
+  if (s.includes('manip') || s.includes('edit') || s.includes('tamper') || s.includes('font') || s.includes('splice') || s.includes('visual')) {
+    return 'image_manipulation';
+  }
+  if (s.includes('ocr') || s.includes('text') || s.includes('format')) {
+    return 'ocr_inconsistency';
+  }
+  if (s.includes('dup') || s.includes('reus')) {
+    return 'duplicate_reuse';
+  }
+  if (s.includes('inject') || s.includes('prompt')) {
+    return 'prompt_injection';
+  }
+  if (s.includes('miss') || s.includes('incomp') || s.includes('blur')) {
+    return 'incomplete_evidence';
+  }
+  return 'transaction_mismatch';
+}
+
+function mapSeverity(raw: unknown): 'low' | 'medium' | 'high' {
+  if (raw === 'high' || raw === 'medium' || raw === 'low') return raw;
+  return 'medium';
+}
+
+function clampScore(n: unknown, fallback: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(v)));
+}
+
+/**
+ * Pure guardrail helper determining whether an AI verification report is eligible
+ * for automatic payment settlement (LOW RISK -> LUNAS).
+ */
+export function shouldApplyAutoApproveLunas(params: {
+  report: {
+    verdict: ProofVerificationVerdict;
+    riskLevel?: ProofRiskLevel;
+    decision?: ProofAutoDecision;
+    riskScore: number;
+    duplicateCheck: ProofDuplicateCheckResult;
+    mismatchedFields: ProofFieldComparison[];
+    suspiciousIndicators: ProofSuspiciousIndicator[];
+  };
+  currentProofStatus?: 'pending_review' | 'approved' | 'rejected';
+  memberPaymentStatus?: 'unpaid' | 'qr_generated' | 'manually_paid';
+  isPayer?: boolean;
+}): boolean {
+  const { report, currentProofStatus, memberPaymentStatus, isPayer } = params;
+  if (isPayer) return false;
+  if (memberPaymentStatus === 'manually_paid') return false;
+  if (currentProofStatus === 'rejected') return false;
+  return (
+    report.riskLevel === 'low' &&
+    report.decision === 'auto_approved_lunas' &&
+    report.verdict === 'likely_valid' &&
+    report.riskScore < 30 &&
+    !report.duplicateCheck.isDuplicateImage &&
+    !report.duplicateCheck.isDuplicateReference &&
+    report.mismatchedFields.length === 0 &&
+    report.suspiciousIndicators.length === 0
+  );
+}
+
+export function finalizeProofVerificationReport(
+  raw: RawAiProofVerificationInput,
+  context: ProofExpectedContext,
+  now = Date.now()
+): ProofVerificationReport {
+  const txAmount = cleanOptInt(raw.transactionAmount);
+  const adminFee = cleanOptInt(raw.adminFee);
+  const totalAmount = cleanOptInt(raw.totalAmount);
+  const rawDetected = cleanOptInt(raw.detectedAmount);
+  const detectedAmount = txAmount ?? rawDetected ?? totalAmount;
+
+  const refNum = cleanOptString(raw.referenceNumber, 120);
+  const trxId = cleanOptString(raw.transactionId, 120);
+  const trxCode = cleanOptString(raw.transactionCode, 80);
+  const rawTrxRef = cleanOptString(raw.transactionReference, 120);
+  const combinedRef = rawTrxRef || refNum || trxId || trxCode || null;
+
+  const txDateStr = cleanOptString(raw.transactionDate, 60);
+  const txTimeStr = cleanOptString(raw.transactionTime, 40);
+  const combinedTimestamp =
+    cleanOptString(raw.transactionTimestamp, 80) ||
+    ([txDateStr, txTimeStr].filter(Boolean).join(' ') || null);
+
+  const payerFull = cleanOptString(raw.payerFullName, 120);
+  const payerShort = cleanOptString(raw.payerShortName, 80);
+  const senderGeneric = cleanOptString(raw.senderName, 120) || payerFull || payerShort || null;
+
+  const qrisMerchant = cleanOptString(raw.qrisMerchantName, 120);
+  const recipientGeneric = cleanOptString(raw.recipientName, 120) || qrisMerchant || null;
+
+  const extracted: ProofVerificationExtractedDetails = {
+    detectedAmount,
+    currency: cleanOptString(raw.currency, 12)?.toUpperCase() || null,
+    recipientName: recipientGeneric,
+    destinationAccount: cleanOptString(raw.destinationAccount, 80),
+    senderName: senderGeneric,
+    paymentMethod: cleanOptString(raw.paymentMethod, 80),
+    transactionStatus: cleanOptString(raw.transactionStatus, 80),
+    transactionTimestamp: combinedTimestamp,
+    transactionReference: combinedRef,
+    payerFullName: payerFull,
+    payerShortName: payerShort,
+    panOrMaskedPan: cleanOptString(raw.panOrMaskedPan, 60),
+    qrisMerchantName: qrisMerchant,
+    merchantDetail: cleanOptString(raw.merchantDetail, 160),
+    transactionAmount: txAmount,
+    adminFee,
+    totalAmount,
+    transactionDate: txDateStr,
+    transactionTime: txTimeStr,
+    referenceNumber: refNum,
+    transactionId: trxId,
+    transactionCode: trxCode,
+    transactionNote: cleanOptString(raw.transactionNote, 200),
+    rawExtractedText: cleanOptString(raw.rawExtractedText, 4000),
+    additionalMetadata: normalizeAdditionalMetadata(raw.additionalMetadata),
+  };
+
+  const matchedFields: ProofFieldComparison[] = [];
+  const mismatchedFields: ProofFieldComparison[] = [];
+  const notAvailableFields: ProofFieldComparison[] = [];
+  const fieldEvaluations: ProofFieldComparison[] = [];
+  const suspiciousIndicators: ProofSuspiciousIndicator[] = [];
+  const missingSet = new Set<string>();
+
+  const recordField = (entry: ProofFieldComparison) => {
+    fieldEvaluations.push(entry);
+    if (entry.state === 'MATCH') matchedFields.push(entry);
+    else if (entry.state === 'MISMATCH') mismatchedFields.push(entry);
+    else notAvailableFields.push(entry);
+  };
+
+  // --------------------------------------------------------------------------
+  // 1. Amount Check (distinguishing transactionAmount vs adminFee vs totalAmount)
+  // --------------------------------------------------------------------------
+  const expectedAmount = Math.max(0, Math.round(Number(context.expectedAmount) || 0));
+  const expectedCurrency = (context.currency || 'IDR').toUpperCase();
+  let hasExactAmountMatch = false;
+  let hasRoundingAmountMatch = false;
+
+  // Internal arithmetic check inside the same screenshot
+  if (txAmount != null && adminFee != null && totalAmount != null) {
+    if (Math.abs(txAmount + adminFee - totalAmount) > 10) {
+      suspiciousIndicators.push({
+        category: 'ocr_inconsistency',
+        title: 'Inkonsistensi Nominal + Biaya Admin != Total',
+        severity: 'high',
+        explanation: `Nominal pokok (${txAmount.toLocaleString('id-ID')}) + biaya admin (${adminFee.toLocaleString('id-ID')}) tidak sama dengan total tercetak (${totalAmount.toLocaleString('id-ID')}).`,
+      });
+    }
+  }
+
+  if (expectedAmount > 0) {
+    const netFromTotal =
+      totalAmount != null && adminFee != null ? Math.max(0, totalAmount - adminFee) : null;
+    const candidateAmounts = Array.from(
+      new Set(
+        [txAmount, detectedAmount, netFromTotal, totalAmount].filter(
+          (v): v is number => v != null && Number.isFinite(v)
+        )
+      )
+    );
+
+    if (candidateAmounts.length === 0) {
+      missingSet.add('Nominal transfer tidak terbaca jelas pada gambar');
+      recordField({
+        field: 'amount',
+        label: 'Nominal Transfer',
+        state: 'NOT AVAILABLE',
+        expected: `${expectedCurrency} ${expectedAmount.toLocaleString('id-ID')}`,
+        observed: 'Tidak terbaca',
+        detail: 'Nominal transfer tidak terlihat jelas pada screenshot.',
+      });
+    } else {
+      // Choose candidate closest to expectedAmount
+      let bestAmt = candidateAmounts[0];
+      let bestDiff = Math.abs(bestAmt - expectedAmount);
+      for (const cand of candidateAmounts) {
+        const d = Math.abs(cand - expectedAmount);
+        if (d < bestDiff) {
+          bestDiff = d;
+          bestAmt = cand;
+        }
+      }
+      const pct = bestDiff / expectedAmount;
+      const feeContext =
+        adminFee != null && adminFee > 0 && totalAmount != null
+          ? ` (termasuk admin ${expectedCurrency} ${adminFee.toLocaleString('id-ID')} -> Total ${expectedCurrency} ${totalAmount.toLocaleString('id-ID')})`
+          : '';
+
+      if (bestDiff <= 5) {
+        hasExactAmountMatch = true;
+        recordField({
+          field: 'amount',
+          label: 'Nominal Transfer',
+          state: 'MATCH',
+          matchConfidence: 'exact_or_strong',
+          expected: `${expectedCurrency} ${expectedAmount.toLocaleString('id-ID')}`,
+          observed: `${extracted.currency || expectedCurrency} ${bestAmt.toLocaleString('id-ID')}${feeContext}`,
+          detail:
+            bestDiff === 0
+              ? `Nominal cocok persis dengan tagihan${feeContext ? ` (${feeContext.trim()})` : ''}.`
+              : `Nominal cocok dengan toleransi pembulatan minimal.${feeContext}`,
+        });
+      } else if (bestDiff <= 500 && pct <= 0.005) {
+        hasRoundingAmountMatch = true;
+        recordField({
+          field: 'amount',
+          label: 'Nominal Transfer',
+          state: 'MATCH',
+          matchConfidence: 'contextual_partial',
+          expected: `${expectedCurrency} ${expectedAmount.toLocaleString('id-ID')}`,
+          observed: `${extracted.currency || expectedCurrency} ${bestAmt.toLocaleString('id-ID')}${feeContext}`,
+          detail: `Nominal mendekati tagihan (selisih pembulatan ${expectedCurrency} ${bestDiff.toLocaleString('id-ID')}).`,
+        });
+      } else if (bestDiff <= 1000 || pct <= 0.02) {
+        recordField({
+          field: 'amount',
+          label: 'Nominal Transfer',
+          state: 'MISMATCH',
+          severity: 'low',
+          expected: `${expectedCurrency} ${expectedAmount.toLocaleString('id-ID')}`,
+          observed: `${extracted.currency || expectedCurrency} ${bestAmt.toLocaleString('id-ID')}${feeContext}`,
+          detail: `Selisih tipis sebesar ${expectedCurrency} ${bestDiff.toLocaleString('id-ID')} (${(pct * 100).toFixed(1)}%).`,
+        });
+        suspiciousIndicators.push({
+          category: 'transaction_mismatch',
+          title: 'Selisih Nominal Kecil',
+          severity: 'low',
+          explanation: `Nominal terbaca (${bestAmt.toLocaleString('id-ID')}) berbeda tipis dari tagihan (${expectedAmount.toLocaleString('id-ID')}).`,
+        });
+      } else {
+        const isShortfallLarge = bestAmt < expectedAmount && pct > 0.15;
+        const severity: 'medium' | 'high' = isShortfallLarge || pct > 0.25 ? 'high' : 'medium';
+        recordField({
+          field: 'amount',
+          label: 'Nominal Transfer',
+          state: 'MISMATCH',
+          severity,
+          expected: `${expectedCurrency} ${expectedAmount.toLocaleString('id-ID')}`,
+          observed: `${extracted.currency || expectedCurrency} ${bestAmt.toLocaleString('id-ID')}${feeContext}`,
+          detail: `Selisih signifikan sebesar ${expectedCurrency} ${bestDiff.toLocaleString('id-ID')} (${(pct * 100).toFixed(1)}%).`,
+        });
+        suspiciousIndicators.push({
+          category: 'transaction_mismatch',
+          title: 'Nominal Transfer Tidak Cocok',
+          severity,
+          explanation: `Nominal pada bukti (${bestAmt.toLocaleString('id-ID')}) berbeda dari tagihan anggota (${expectedAmount.toLocaleString('id-ID')}).`,
+        });
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. Currency Check
+  // --------------------------------------------------------------------------
+  if (extracted.currency) {
+    const isIdrAlias =
+      (expectedCurrency === 'IDR' && (extracted.currency === 'RP' || extracted.currency === 'RUPIAH')) ||
+      (extracted.currency === 'IDR' && expectedCurrency === 'RP') ||
+      extracted.currency === expectedCurrency;
+    if (isIdrAlias) {
+      recordField({
+        field: 'currency',
+        label: 'Mata Uang',
+        state: 'MATCH',
+        matchConfidence: 'exact_or_strong',
+        expected: expectedCurrency,
+        observed: extracted.currency,
+        detail: 'Mata uang transaksi sesuai.',
+      });
+    } else {
+      recordField({
+        field: 'currency',
+        label: 'Mata Uang',
+        state: 'MISMATCH',
+        severity: 'high',
+        expected: expectedCurrency,
+        observed: extracted.currency,
+        detail: `Mata uang bukti (${extracted.currency}) tidak sesuai dengan mata uang tagihan (${expectedCurrency}).`,
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: 'Mata Uang Tidak Sesuai',
+        severity: 'high',
+        explanation: `Bukti menggunakan mata uang ${extracted.currency}, sedangkan sesi tagihan memakai ${expectedCurrency}.`,
+      });
+    }
+  } else {
+    recordField({
+      field: 'currency',
+      label: 'Mata Uang',
+      state: 'NOT AVAILABLE',
+      expected: expectedCurrency,
+      observed: 'Tidak tercetak eksplisit',
+      detail: 'Kode mata uang tidak tercetak terpisah (netral).',
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. Transaction Status Check
+  // --------------------------------------------------------------------------
+  let statusKind: 'success' | 'pending' | 'failed' | 'unknown' = 'unknown';
+  if (extracted.transactionStatus) {
+    const st = extracted.transactionStatus.toLowerCase();
+    if (/(gagal|failed|batal|cancel|ditolak|reject|expired|kadaluarsa|kedaluwarsa|error|declined|unsuccessful)/.test(st)) {
+      statusKind = 'failed';
+      recordField({
+        field: 'transactionStatus',
+        label: 'Status Transaksi',
+        state: 'MISMATCH',
+        severity: 'high',
+        expected: 'Berhasil / Sukses',
+        observed: extracted.transactionStatus,
+        detail: 'Status transaksi menunjukkan gagal, dibatalkan, atau kedaluwarsa.',
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: 'Status Transaksi Gagal / Dibatalkan',
+        severity: 'high',
+        explanation: `Tertulis status "${extracted.transactionStatus}" pada gambar bukti.`,
+      });
+    } else if (/(pending|proses|processing|menunggu|wait|hold|antri|queue)/.test(st)) {
+      statusKind = 'pending';
+      recordField({
+        field: 'transactionStatus',
+        label: 'Status Transaksi',
+        state: 'MISMATCH',
+        severity: 'medium',
+        expected: 'Berhasil / Selesai',
+        observed: extracted.transactionStatus,
+        detail: 'Transaksi masih berstatus menunggu / dalam proses.',
+      });
+      suspiciousIndicators.push({
+        category: 'incomplete_evidence',
+        title: 'Status Transaksi Masih Pending',
+        severity: 'medium',
+        explanation: `Status "${extracted.transactionStatus}" belum menunjukkan transaksi selesai.`,
+      });
+    } else if (/(berhasil|sukses|success|selesai|complete|settled|lunas|paid|terkirim|done|approved)/.test(st)) {
+      statusKind = 'success';
+      recordField({
+        field: 'transactionStatus',
+        label: 'Status Transaksi',
+        state: 'MATCH',
+        matchConfidence: 'exact_or_strong',
+        expected: 'Berhasil / Selesai',
+        observed: extracted.transactionStatus,
+        detail: 'Status pada bukti menyatakan transaksi berhasil.',
+      });
+    } else {
+      missingSet.add(`Status transaksi tidak konklusif ("${extracted.transactionStatus}")`);
+      recordField({
+        field: 'transactionStatus',
+        label: 'Status Transaksi',
+        state: 'NOT AVAILABLE',
+        expected: 'Berhasil / Selesai',
+        observed: extracted.transactionStatus,
+        detail: 'Label status tidak cukup konklusif.',
+      });
+    }
+  } else {
+    missingSet.add('Status transaksi (berhasil/gagal) tidak terbaca');
+    recordField({
+      field: 'transactionStatus',
+      label: 'Status Transaksi',
+      state: 'NOT AVAILABLE',
+      expected: 'Berhasil / Selesai',
+      observed: 'Tidak terbaca',
+      detail: 'Status keberhasilan transaksi tidak terlihat pada bukti.',
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. Destination / QRIS Merchant / Recipient Check (NEVER compares senderName here!)
+  // --------------------------------------------------------------------------
+  const knownQrisMerchants: string[] = [];
+  const knownHolders: string[] = [];
+  const knownAccounts: Array<{ label: string; accountNumber: string }> = [];
+  if (context.qrisMerchantName) {
+    knownQrisMerchants.push(context.qrisMerchantName);
+    knownHolders.push(context.qrisMerchantName);
+  }
+  if (context.payerName) knownHolders.push(context.payerName);
+  for (const b of context.bankAccounts || []) {
+    if (b.accountHolder) knownHolders.push(b.accountHolder);
+    if (b.accountNumber) {
+      knownAccounts.push({ label: `${b.bankName} ${b.accountNumber}`, accountNumber: b.accountNumber });
+    }
+  }
+  for (const w of context.eWallets || []) {
+    if (w.accountHolder) knownHolders.push(w.accountHolder);
+    if (w.accountNumber) {
+      knownAccounts.push({ label: `${w.walletType} ${w.accountNumber}`, accountNumber: w.accountNumber });
+    }
+  }
+
+  const hasConfiguredDestinations = knownHolders.length > 0 || knownAccounts.length > 0;
+  let destinationState: FieldMatchState = 'NOT AVAILABLE';
+  let destinationMatchConfidence: 'exact_or_strong' | 'contextual_partial' | 'none' = 'none';
+
+  const observedDestNames = [
+    extracted.qrisMerchantName,
+    extracted.recipientName,
+    extracted.merchantDetail,
+  ].filter((s): s is string => Boolean(s));
+
+  if (hasConfiguredDestinations) {
+    let destAccountMatched = false;
+    let destAccountConflict = false;
+    let destNameMatched = false;
+    let destNameTruncated = false;
+    let destNameConflict = false;
+    let isQrisConflict = false;
+
+    if (extracted.destinationAccount && knownAccounts.length > 0) {
+      destAccountMatched = knownAccounts.some((a) =>
+        accountMatchesConfigured(extracted.destinationAccount!, a.accountNumber)
+      );
+      if (!destAccountMatched) {
+        destAccountConflict = true;
+      }
+    }
+
+    if (observedDestNames.length > 0 && knownHolders.length > 0) {
+      for (const obsName of observedDestNames) {
+        for (const expName of knownHolders) {
+          const res = merchantNamesMatch(obsName, expName);
+          if (res.matched) {
+            destNameMatched = true;
+            if (res.truncated) destNameTruncated = true;
+            break;
+          }
+        }
+        if (destNameMatched) break;
+      }
+
+      if (!destNameMatched && !destAccountMatched) {
+        destNameConflict = true;
+        if (
+          knownQrisMerchants.length > 0 &&
+          (extracted.qrisMerchantName || /qris/i.test(extracted.paymentMethod || ''))
+        ) {
+          isQrisConflict = true;
+        }
+      }
+    }
+
+    const expectedSummary = Array.from(
+      new Set([
+        ...knownQrisMerchants,
+        ...knownAccounts.slice(0, 2).map((a) => a.label),
+        ...knownHolders.slice(0, 2),
+      ])
+    )
+      .filter(Boolean)
+      .join(' / ');
+
+    const observedSummary = [
+      extracted.qrisMerchantName || extracted.recipientName,
+      extracted.destinationAccount,
+      extracted.merchantDetail,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    if (destAccountMatched || destNameMatched) {
+      destinationState = 'MATCH';
+      destinationMatchConfidence = destNameTruncated && !destAccountMatched ? 'contextual_partial' : 'exact_or_strong';
+      recordField({
+        field: 'destination',
+        label: 'Merchant / Penerima Tujuan',
+        state: 'MATCH',
+        matchConfidence: destinationMatchConfidence,
+        expected: expectedSummary || 'Tujuan Sesi',
+        observed: observedSummary || 'Cocok',
+        detail: destNameTruncated
+          ? 'Nama merchant/penerima cocok dengan nama tujuan yang terpotong (truncated) pada struk/QRIS.'
+          : 'Nama merchant/penerima atau nomor rekening cocok dengan tujuan pembayaran sesi ini.',
+      });
+    } else if (destAccountConflict || destNameConflict) {
+      destinationState = 'MISMATCH';
+      const severity: 'medium' | 'high' = destAccountConflict || isQrisConflict ? 'high' : 'medium';
+      recordField({
+        field: 'destination',
+        label: 'Merchant / Penerima Tujuan',
+        state: 'MISMATCH',
+        severity,
+        expected: expectedSummary || 'Rekening/Merchant Pemilik Sesi',
+        observed: observedSummary,
+        detail: destAccountConflict
+          ? 'Nomor rekening/akun tujuan pada bukti tidak cocok dengan rekening sesi ini.'
+          : isQrisConflict
+            ? 'Nama merchant QRIS pada bukti berbeda dari merchant QRIS sesi ini.'
+            : 'Nama penerima pada bukti tidak cocok dengan pemilik/merchant sesi ini.',
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: destAccountConflict
+          ? 'Nomor Tujuan Transfer Berbeda'
+          : isQrisConflict
+            ? 'Merchant QRIS Berbeda'
+            : 'Nama Penerima Berbeda',
+        severity,
+        explanation: `Tertulis tujuan "${observedSummary}", sementara tujuan sesi adalah ${expectedSummary}.`,
+      });
+    } else {
+      missingSet.add('Nama merchant/penerima atau rekening tujuan tidak terbaca');
+      recordField({
+        field: 'destination',
+        label: 'Merchant / Penerima Tujuan',
+        state: 'NOT AVAILABLE',
+        expected: expectedSummary || 'Tujuan Sesi',
+        observed: 'Tidak terbaca',
+        detail: 'Tujuan pembayaran tidak tercantum pada screenshot (tidak otomatis dianggap kecurangan).',
+      });
+    }
+  } else {
+    recordField({
+      field: 'destination',
+      label: 'Merchant / Penerima Tujuan',
+      state: 'NOT AVAILABLE',
+      observed:
+        [extracted.qrisMerchantName || extracted.recipientName, extracted.destinationAccount]
+          .filter(Boolean)
+          .join(' • ') || 'Tidak terbaca',
+      detail: 'Tujuan pembayaran pada sesi Bill belum dikonfigurasi untuk dibandingkan.',
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. Payer Identity Check (ONLY compares payerFullName / payerShortName / senderName vs context.memberName)
+  // --------------------------------------------------------------------------
+  const payerEval = evaluatePayerIdentityMatch(context.memberName, [
+    extracted.payerFullName,
+    extracted.payerShortName,
+    extracted.senderName,
+  ]);
+
+  const observedPayerDisplay = [extracted.payerFullName, extracted.payerShortName]
+    .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+    .join(' / ') || extracted.senderName || 'Tidak terlihat di bukti';
+
+  if (payerEval.state === 'MATCH') {
+    recordField({
+      field: 'payerIdentity',
+      label: 'Identitas Pembayar',
+      state: 'MATCH',
+      matchConfidence: payerEval.confidence,
+      expected: context.memberName || undefined,
+      observed: observedPayerDisplay,
+      detail: payerEval.detail,
+    });
+  } else if (payerEval.state === 'MISMATCH') {
+    recordField({
+      field: 'payerIdentity',
+      label: 'Identitas Pembayar',
+      state: 'MISMATCH',
+      severity: 'medium',
+      expected: context.memberName || undefined,
+      observed: observedPayerDisplay,
+      detail: payerEval.detail,
+    });
+    suspiciousIndicators.push({
+      category: 'transaction_mismatch',
+      title: 'Nama Pembayar Berbeda dari Anggota Bill',
+      severity: 'medium',
+      explanation: payerEval.detail,
+    });
+  } else {
+    // Missing payer name on e.g. buyer QRIS screenshot is NOT a conflict or fraud indicator!
+    recordField({
+      field: 'payerIdentity',
+      label: 'Identitas Pembayar',
+      state: 'NOT AVAILABLE',
+      expected: context.memberName || undefined,
+      observed: 'Tidak terlihat di bukti',
+      detail: payerEval.detail,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. Date & Time Chronology Check (against Bill/Receipt dates & actual `now`)
+  // --------------------------------------------------------------------------
+  const normalizedBillDates = (context.billDates || [])
+    .map((d) => parseIndonesianDateTime(d).calendarDateIso)
+    .filter((d): d is string => Boolean(d))
+    .sort();
+
+  const parsedTs = parseIndonesianDateTime(extracted.transactionTimestamp);
+  let timestampState: FieldMatchState = 'NOT AVAILABLE';
+  let timestampSeverity: 'low' | 'medium' | 'high' | undefined;
+
+  if (!extracted.transactionTimestamp) {
+    missingSet.add('Tanggal & jam transaksi tidak terlihat');
+    recordField({
+      field: 'transactionTimestamp',
+      label: 'Waktu Transaksi',
+      state: 'NOT AVAILABLE',
+      expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : undefined,
+      observed: 'Tidak terlihat',
+      detail: 'Tanggal/jam transaksi tidak terbaca pada screenshot.',
+    });
+  } else if (parsedTs.parsedMs == null) {
+    recordField({
+      field: 'transactionTimestamp',
+      label: 'Waktu Transaksi',
+      state: 'MATCH',
+      matchConfidence: 'contextual_partial',
+      expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : undefined,
+      observed: extracted.transactionTimestamp,
+      detail: 'Teks waktu transaksi terbaca tetapi format tanggalnya tidak standar untuk cek kronologi otomatis.',
+    });
+  } else {
+    // Adjust for easternmost Indonesian timezone (WIT +9 vs default parsed WIB +7) + 15m clock skew
+    const earliestPossibleUtcMs =
+      parsedTs.parsedMs - (parsedTs.explicitTz ? 0 : 2 * 3600 * 1000);
+    const nowPlusSkewMs = now + 15 * 60 * 1000;
+    const nowInWit = new Date(now + 9 * 3600 * 1000);
+    const maxCurrentDateIsoWit = `${nowInWit.getUTCFullYear()}-${pad2(nowInWit.getUTCMonth() + 1)}-${pad2(nowInWit.getUTCDate())}`;
+
+    const isFutureTime = parsedTs.hasTime
+      ? earliestPossibleUtcMs > nowPlusSkewMs
+      : Boolean(parsedTs.calendarDateIso && parsedTs.calendarDateIso > maxCurrentDateIsoWit);
+
+    let billChronologyIssue: 'none' | 'mild_before' | 'far_before' = 'none';
+    if (!isFutureTime && normalizedBillDates.length > 0 && parsedTs.calendarDateIso) {
+      const earliestBillIso = normalizedBillDates[0];
+      const proofDayMs = Date.parse(`${parsedTs.calendarDateIso}T00:00:00Z`);
+      const billDayMs = Date.parse(`${earliestBillIso}T00:00:00Z`);
+      const daysAfterBill = (proofDayMs - billDayMs) / 86_400_000;
+      if (daysAfterBill < -14) {
+        billChronologyIssue = 'far_before';
+      } else if (daysAfterBill < -2) {
+        billChronologyIssue = 'mild_before';
+      }
+    }
+
+    if (isFutureTime) {
+      timestampState = 'MISMATCH';
+      timestampSeverity = 'high';
+      recordField({
+        field: 'transactionTimestamp',
+        label: 'Waktu Transaksi',
+        state: 'MISMATCH',
+        severity: 'high',
+        expected: `Maksimal ${new Date(now).toISOString().slice(0, 10)}`,
+        observed: extracted.transactionTimestamp,
+        detail: 'Waktu transaksi pada bukti berada di masa depan terhadap jam sistem aktual.',
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: 'Waktu Transaksi di Masa Depan',
+        severity: 'high',
+        explanation: `Tertulis waktu transaksi "${extracted.transactionTimestamp}" yang melampaui waktu sistem saat ini.`,
+      });
+    } else if (billChronologyIssue === 'far_before') {
+      timestampState = 'MISMATCH';
+      timestampSeverity = 'high';
+      recordField({
+        field: 'transactionTimestamp',
+        label: 'Waktu Transaksi',
+        state: 'MISMATCH',
+        severity: 'high',
+        expected: `Tanggal Bill/Struk ${normalizedBillDates[0]}`,
+        observed: extracted.transactionTimestamp,
+        detail: `Tanggal bukti lebih dari 14 hari lebih awal daripada tanggal struk/Bill (${normalizedBillDates[0]}).`,
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: 'Anomali Kronologi Tanggal Pembayaran',
+        severity: 'high',
+        explanation: `Transaksi terjadi jauh sebelum tanggal struk (${normalizedBillDates[0]}). Pastikan bukan bukti lama.`,
+      });
+    } else if (billChronologyIssue === 'mild_before') {
+      timestampState = 'MISMATCH';
+      timestampSeverity = 'medium';
+      recordField({
+        field: 'transactionTimestamp',
+        label: 'Waktu Transaksi',
+        state: 'MISMATCH',
+        severity: 'medium',
+        expected: `Tanggal Bill/Struk ${normalizedBillDates[0]}`,
+        observed: extracted.transactionTimestamp,
+        detail: `Tanggal bukti beberapa hari sebelum tanggal struk (${normalizedBillDates[0]}), perlu pengecekan pemilik.`,
+      });
+      suspiciousIndicators.push({
+        category: 'transaction_mismatch',
+        title: 'Tanggal Bukti Mendahului Tanggal Struk',
+        severity: 'medium',
+        explanation: `Tertulis tanggal "${extracted.transactionTimestamp}", lebih awal dari tanggal struk (${normalizedBillDates[0]}).`,
+      });
+    } else {
+      timestampState = 'MATCH';
+      recordField({
+        field: 'transactionTimestamp',
+        label: 'Waktu Transaksi',
+        state: 'MATCH',
+        matchConfidence: 'exact_or_strong',
+        expected: normalizedBillDates[0] ? `Sekitar/setelah ${normalizedBillDates[0]}` : 'Waktu valid <= sekarang',
+        observed: extracted.transactionTimestamp,
+        detail: normalizedBillDates[0]
+          ? `Waktu transaksi wajar terhadap tanggal struk (${normalizedBillDates[0]}) dan waktu saat ini.`
+          : 'Tanggal/jam transaksi valid (tidak di masa depan).',
+      });
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. Duplicate / Reused Proof Detection (SHA-256 & Reference Number / Transaction ID)
+  // --------------------------------------------------------------------------
+  const otherProofs = (context.existingProofs || []).filter(
+    (p) => p.proofId && p.proofId !== context.currentProofId
+  );
+  const matchedProofIds = new Set<string>();
+  let isDuplicateImage = false;
+  let isDuplicateReference = false;
+
+  if (context.currentSha256) {
+    for (const other of otherProofs) {
+      if (other.payloadSha256 && other.payloadSha256 === context.currentSha256) {
+        isDuplicateImage = true;
+        matchedProofIds.add(other.proofId);
+      }
+    }
+  }
+
+  const refCandidatesToCheck = Array.from(
+    new Set(
+      [extracted.transactionReference, extracted.referenceNumber, extracted.transactionId]
+        .filter((r): r is string => Boolean(r))
+        .map((r) => normalizeAlnum(r))
+        .filter((norm) => norm.length >= 5)
+    )
+  );
+
+  if (refCandidatesToCheck.length > 0) {
+    for (const other of otherProofs) {
+      if (other.transactionReference) {
+        const otherNorm = normalizeAlnum(other.transactionReference);
+        if (otherNorm.length >= 5 && refCandidatesToCheck.includes(otherNorm)) {
+          isDuplicateReference = true;
+          matchedProofIds.add(other.proofId);
+        }
+      }
+    }
+  }
+
+  const dupIdsList = Array.from(matchedProofIds);
+  let duplicateDetail: string | null = null;
+  if (isDuplicateImage || isDuplicateReference) {
+    duplicateDetail =
+      isDuplicateImage && isDuplicateReference
+        ? `File gambar identik (SHA-256) dan nomor referensi "${extracted.transactionReference}" sudah pernah diunggah sebelumnya.`
+        : isDuplicateImage
+          ? `File gambar yang sama persis (SHA-256) terdeteksi pada ${dupIdsList.length} unggahan bukti lain di hub ini.`
+          : `Nomor referensi "${extracted.transactionReference}" sudah pernah digunakan pada bukti lain di hub ini.`;
+
+    recordField({
+      field: 'duplicate',
+      label: 'Keunikan Bukti & Referensi',
+      state: 'MISMATCH',
+      severity: 'high',
+      expected: 'Bukti & referensi transaksi unik',
+      observed: duplicateDetail,
+      detail: duplicateDetail,
+    });
+    suspiciousIndicators.push({
+      category: 'duplicate_reuse',
+      title: isDuplicateImage
+        ? 'Gambar Bukti Terdeteksi Duplikat'
+        : 'Nomor Referensi Transaksi Digunakan Ulang',
+      severity: 'high',
+      explanation: duplicateDetail,
+    });
+  } else {
+    recordField({
+      field: 'duplicate',
+      label: 'Keunikan Bukti & Referensi',
+      state: 'MATCH',
+      matchConfidence: 'exact_or_strong',
+      observed: 'Tidak ada duplikasi gambar/referensi pada hub ini',
+      detail: 'Belum ditemukan duplikasi SHA-256 maupun nomor referensi pada bukti lain.',
+    });
+  }
+
+  const duplicateCheck: ProofDuplicateCheckResult = {
+    isDuplicateImage,
+    isDuplicateReference,
+    matchedProofIds: dupIdsList,
+    detail: duplicateDetail,
+  };
+
+  // --------------------------------------------------------------------------
+  // 8. Optional Informational Fields (NEVER raise risk when NOT AVAILABLE)
+  // --------------------------------------------------------------------------
+  if (extracted.paymentMethod) {
+    recordField({
+      field: 'paymentMethod',
+      label: 'Bank / E-Wallet / Kanal',
+      state: 'MATCH',
+      matchConfidence: 'exact_or_strong',
+      observed: extracted.paymentMethod,
+      detail: 'Kanal pembayaran tercantum pada bukti.',
+    });
+  } else {
+    recordField({
+      field: 'paymentMethod',
+      label: 'Bank / E-Wallet / Kanal',
+      state: 'NOT AVAILABLE',
+      observed: 'Tidak terbaca',
+      detail: 'Nama bank/e-wallet tidak tercetak eksplisit.',
+    });
+  }
+
+  if (extracted.transactionReference || extracted.referenceNumber || extracted.transactionId) {
+    recordField({
+      field: 'transactionReference',
+      label: 'No. Referensi / Transaction ID',
+      state: isDuplicateReference ? 'MISMATCH' : 'MATCH',
+      matchConfidence: isDuplicateReference ? 'none' : 'exact_or_strong',
+      observed:
+        [extracted.referenceNumber, extracted.transactionId, extracted.transactionCode]
+          .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+          .join(' • ') || extracted.transactionReference!,
+      detail: isDuplicateReference
+        ? 'Nomor referensi terdeteksi duplikat.'
+        : 'Nomor referensi/ID transaksi tercantum.',
+    });
+  } else {
+    recordField({
+      field: 'transactionReference',
+      label: 'No. Referensi / Transaction ID',
+      state: 'NOT AVAILABLE',
+      observed: 'Tidak tersedia di format bukti ini',
+      detail: 'Tidak semua bank/e-wallet menampilkan nomor referensi di ringkasan (bukan indikator kecurangan).',
+    });
+  }
+
+  if (extracted.panOrMaskedPan) {
+    recordField({
+      field: 'panOrMaskedPan',
+      label: 'PAN / Masked PAN',
+      state: 'MATCH',
+      matchConfidence: 'exact_or_strong',
+      observed: extracted.panOrMaskedPan,
+      detail: 'Nomor kartu / masked PAN sumber terbaca.',
+    });
+  } else {
+    recordField({
+      field: 'panOrMaskedPan',
+      label: 'PAN / Masked PAN',
+      state: 'NOT AVAILABLE',
+      observed: 'Tidak tercantum',
+      detail: 'PAN/rekening pengirim disamarkan atau tidak ditampilkan oleh bank (normal).',
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 9. Prompt Injection & Forensic Visual Indicators
+  // --------------------------------------------------------------------------
+  if (raw.promptInjectionDetected) {
+    suspiciousIndicators.push({
+      category: 'prompt_injection',
+      title: 'Upaya Manipulasi Instruksi (Prompt Injection)',
+      severity: 'high',
+      explanation:
+        cleanOptString(raw.promptInjectionEvidence, 240) ||
+        'Teks di dalam gambar berisi instruksi yang mencoba memaksa sistem menyetujui/meluluskan verifikasi.',
+    });
+  }
+
+  const seenTitles = new Set(suspiciousIndicators.map((s) => s.title.toLowerCase()));
+  for (const ind of raw.visualIndicators || []) {
+    const title = cleanOptString(ind?.title, 100);
+    const explanation = cleanOptString(ind?.explanation, 280);
+    if (!title || !explanation) continue;
+    // Prevent Gemini from duplicating deterministic timestamp/missing-field hallucinations in visualIndicators
+    const lowerCombined = `${title} ${explanation}`.toLowerCase();
+    if (
+      /(tidak ada pan|tanpa pan|tanpa nomor referensi|referensi tidak ada|masked pan)/.test(
+        lowerCombined
+      )
+    ) {
+      continue;
+    }
+    if (seenTitles.has(lowerCombined)) continue;
+    if (seenTitles.has(title.toLowerCase())) continue;
+    seenTitles.add(title.toLowerCase());
+    suspiciousIndicators.push({
+      category: mapIndicatorCategory(ind?.category),
+      title,
+      severity: mapSeverity(ind?.severity),
+      explanation,
+    });
+  }
+
+  // Optional raw missing list (filtered to exclude optional bank fields so UI isn't noisy)
+  if (Array.isArray(raw.missingOrUnverifiable)) {
+    for (const s of raw.missingOrUnverifiable) {
+      const cleaned = cleanOptString(s, 140);
+      if (cleaned) missingSet.add(cleaned);
+    }
+  }
+  const missingOrUnverifiable = Array.from(missingSet).slice(0, 10);
+
+  // --------------------------------------------------------------------------
+  // 10. 3-Tier Risk Scoring & Automatic Decision Policy
+  // --------------------------------------------------------------------------
+  const highIndicators = suspiciousIndicators.filter((s) => s.severity === 'high');
+  const medIndicators = suspiciousIndicators.filter((s) => s.severity === 'medium');
+  const lowIndicators = suspiciousIndicators.filter((s) => s.severity === 'low');
+
+  let confidenceScore = clampScore(raw.modelConfidence, 65);
+  if (detectedAmount == null) confidenceScore = Math.min(confidenceScore, 55);
+  if (statusKind === 'unknown') confidenceScore = Math.min(confidenceScore, 65);
+  if (!extracted.paymentMethod && !extracted.transactionTimestamp) {
+    confidenceScore = Math.min(confidenceScore, 55);
+  }
+
+  const isHighRisk =
+    highIndicators.length > 0 ||
+    medIndicators.length >= 2 ||
+    statusKind === 'failed' ||
+    isDuplicateImage ||
+    isDuplicateReference ||
+    Boolean(raw.promptInjectionDetected) ||
+    timestampSeverity === 'high';
+
+  const hasAmountReadyForAuto = expectedAmount === 0 || hasExactAmountMatch;
+  const hasPayerStrongMatch =
+    payerEval.state === 'MATCH' && payerEval.confidence === 'exact_or_strong';
+  const hasDestinationSatisfied = hasConfiguredDestinations
+    ? destinationState === 'MATCH'
+    : Boolean(extracted.paymentMethod && extracted.transactionTimestamp);
+  const hasTimestampOk = timestampState === 'MATCH';
+  const zeroConflictsOrWarnings =
+    mismatchedFields.length === 0 && suspiciousIndicators.length === 0;
+
+  // Low Risk Auto-Approve conditions (strictly requires convincing payer + destination + exact amount + success + valid timestamp + zero conflicts)
+  const qualifiesLowRiskAutoApprove =
+    !isHighRisk &&
+    zeroConflictsOrWarnings &&
+    hasAmountReadyForAuto &&
+    statusKind === 'success' &&
+    hasDestinationSatisfied &&
+    hasPayerStrongMatch &&
+    hasTimestampOk &&
+    confidenceScore >= 60;
+
+  const riskLevel: ProofRiskLevel = isHighRisk
+    ? 'high'
+    : qualifiesLowRiskAutoApprove
+      ? 'low'
+      : 'medium';
+
+  const verdict: ProofVerificationVerdict =
+    riskLevel === 'high'
+      ? 'high_fraud_risk'
+      : riskLevel === 'low'
+        ? 'likely_valid'
+        : 'needs_review';
+
+  let riskScore = clampScore(raw.modelRiskScore, 18);
+  if (riskLevel === 'high') {
+    riskScore = Math.max(
+      riskScore,
+      75 + Math.min(25, (highIndicators.length > 0 ? highIndicators.length - 1 : 0) * 8)
+    );
+    riskScore = Math.min(100, riskScore);
+  } else if (riskLevel === 'medium') {
+    const baseMed =
+      medIndicators.length > 0 || mismatchedFields.length > 0
+        ? 45
+        : lowIndicators.length > 0 || hasRoundingAmountMatch
+          ? 38
+          : 35;
+    riskScore = Math.max(baseMed, Math.min(Math.max(riskScore, baseMed), 69));
+  } else {
+    // Low risk never gets penalized just for missing optional bank details like PAN or Ref No
+    riskScore = Math.min(Math.max(5, riskScore), 29);
+  }
+
+  const decision: ProofAutoDecision =
+    riskLevel === 'low' ? 'auto_approved_lunas' : 'manual_review';
+
+  // Explainable decision rationale
+  let decisionReason: string;
+  if (decision === 'auto_approved_lunas') {
+    decisionReason =
+      'Otomatis disetujui LUNAS (Risiko Rendah): nominal cocok, status transaksi berhasil, identitas pembayar & merchant/tujuan meyakinkan, waktu transaksi wajar, dan tidak ada indikasi duplikasi maupun manipulasi.';
+  } else if (riskLevel === 'high') {
+    const reasons = [
+      ...highIndicators.map((i) => i.title),
+      ...mismatchedFields.filter((m) => m.severity === 'high').map((m) => m.label),
+    ];
+    decisionReason = `Ditahan untuk review pemilik (Risiko Tinggi): ${reasons.slice(0, 3).join('; ') || 'terdapat konflik data utama atau indikasi risiko tinggi'}. Sistem tidak pernah menolak otomatis.`;
+  } else {
+    const medReasons: string[] = [];
+    if (detectedAmount == null) medReasons.push('nominal tidak terbaca');
+    else if (!hasExactAmountMatch) medReasons.push('nominal memerlukan konfirmasi selisih/pembulatan');
+    if (statusKind !== 'success') medReasons.push('status berhasil belum terkonfirmasi');
+    if (hasConfiguredDestinations && destinationState !== 'MATCH') {
+      medReasons.push(
+        destinationState === 'MISMATCH'
+          ? 'merchant/penerima perlu dicek'
+          : 'tujuan pembayaran tidak tercantum'
+      );
+    }
+    if (payerEval.state === 'NOT AVAILABLE') {
+      medReasons.push('nama pembayar tidak terlihat di bukti');
+    } else if (payerEval.state === 'MISMATCH') {
+      medReasons.push('nama pengirim di bukti berbeda dari nama anggota');
+    } else if (payerEval.confidence === 'contextual_partial') {
+      medReasons.push('kecocokan nama bersifat parsial/kontekstual (nama panggilan vs lengkap)');
+    }
+    if (!hasTimestampOk) medReasons.push('waktu transaksi belum terverifikasi');
+    if (medIndicators.length > 0 || lowIndicators.length > 0) {
+      medReasons.push(
+        ...[...medIndicators, ...lowIndicators].slice(0, 2).map((i) => i.title.toLowerCase())
+      );
+    }
+    decisionReason = `Menunggu verifikasi pemilik (Risiko Sedang): ${medReasons.join(', ') || 'bukti belum cukup konklusif untuk auto-approve'}.`;
+  }
+
+  let recommendedAction: string;
+  if (riskLevel === 'high') {
+    recommendedAction =
+      'Jangan tandai Lunas dulu. Periksa mutasi rekening/e-wallet secara ketat, inspeksi kontras gambar bukti, atau minta pengirim mengunggah bukti transfer ulang yang jelas & asli.';
+  } else if (riskLevel === 'medium') {
+    recommendedAction =
+      'Tinjau manual rincian bukti dan cocokkan nominal, tanggal, nama, serta tujuan dengan mutasi rekening/e-wallet Anda sebelum mengonfirmasi Lunas.';
+  } else {
+    recommendedAction =
+      'Sistem telah menyetujui otomatis sebagai LUNAS berdasarkan konsistensi data visual (Low Risk). Pemilik tetap disarankan sesekali mengecek mutasi bank dan dapat membatalkan status Lunas kapan saja.';
+  }
+
+  const merchantOrRecipientExpected = Array.from(
+    new Set([
+      ...knownQrisMerchants,
+      ...(context.payerName ? [context.payerName] : []),
+      ...(context.bankAccounts || []).map((b) => `${b.bankName} ${b.accountNumber} (${b.accountHolder})`),
+      ...(context.eWallets || []).map((w) => `${w.walletType} ${w.accountNumber} (${w.accountHolder})`),
+    ])
+  ).filter(Boolean);
+
+  return {
+    verdict,
+    riskLevel,
+    decision,
+    decisionReason,
+    confidenceScore,
+    riskScore,
+    extracted,
+    matchedFields,
+    mismatchedFields,
+    notAvailableFields,
+    fieldEvaluations,
+    suspiciousIndicators,
+    missingOrUnverifiable,
+    duplicateCheck,
+    billComparisonSummary: {
+      expectedAmount,
+      currency: expectedCurrency,
+      ...(context.memberName ? { memberName: context.memberName } : {}),
+      ...(merchantOrRecipientExpected.length > 0 ? { merchantOrRecipientExpected } : {}),
+      ...(normalizedBillDates.length > 0 ? { billDates: normalizedBillDates } : {}),
+      ...(context.sessionName ? { sessionName: context.sessionName } : {}),
+    },
+    recommendedAction,
+    advisoryDisclaimer: PROOF_ADVISORY_DISCLAIMER,
+    analyzedAt: now,
+    ...(context.currentSha256 ? { payloadSha256: context.currentSha256 } : {}),
+  };
+}
+
+export function buildRtdbCompatAiHintFromReport(report: ProofVerificationReport): {
+  detectedAmount?: number;
+  detectedSender?: string;
+  detectedBankOrWallet?: string;
+  detectedTimestamp?: string;
+  confidence: 'high' | 'medium' | 'low';
+  notes: string;
+} {
+  const verdictLabel =
+    report.verdict === 'high_fraud_risk'
+      ? 'Risiko Tinggi'
+      : report.verdict === 'needs_review'
+        ? 'Perlu Tinjau'
+        : report.decision === 'auto_approved_lunas'
+          ? 'Auto-LUNAS (Low Risk)'
+          : 'Kemungkinan Sesuai';
+
+  const confidence: 'high' | 'medium' | 'low' =
+    report.confidenceScore >= 75 ? 'high' : report.confidenceScore >= 50 ? 'medium' : 'low';
+
+  const topReason =
+    report.suspiciousIndicators[0]?.title ||
+    report.mismatchedFields[0]?.detail ||
+    (report.decision === 'auto_approved_lunas'
+      ? 'Data utama konsisten & cocok'
+      : report.missingOrUnverifiable[0]
+        ? `Perlu cek: ${report.missingOrUnverifiable[0]}`
+        : 'Cocokkan dgn mutasi bank');
+
+  const summaryNote = `[${verdictLabel} • Risiko ${report.riskScore}%] ${topReason}`.slice(0, 200);
+
+  return {
+    ...(report.extracted.detectedAmount != null
+      ? { detectedAmount: report.extracted.detectedAmount }
+      : {}),
+    ...(report.extracted.senderName
+      ? { detectedSender: report.extracted.senderName.slice(0, 120) }
+      : {}),
+    ...(report.extracted.paymentMethod
+      ? { detectedBankOrWallet: report.extracted.paymentMethod.slice(0, 80) }
+      : {}),
+    ...(report.extracted.transactionTimestamp
+      ? { detectedTimestamp: report.extracted.transactionTimestamp.slice(0, 80) }
+      : {}),
+    confidence,
+    notes: summaryNote,
+  };
+}
+
+

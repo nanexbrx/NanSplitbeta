@@ -76,8 +76,12 @@ export interface Receipt {
   feeDistribution: FeeDistributionMethod;
   discountDistribution: FeeDistributionMethod;
   hasReceiptImage?: boolean;
+  scanImageStatus?: 'enhanced' | 'original_fallback' | 'unprocessed';
+  scanMode?: ReceiptScanMode;
   notes?: string;
 }
+
+export type ReceiptScanMode = 'enhanced_color' | 'document' | 'original_color';
 
 export interface MerchantQrisInfo {
   merchantName: string;
@@ -99,6 +103,8 @@ export type SyncState = 'local_only' | 'pending_sync' | 'synced';
 export interface PaymentHubConfig {
   shareToken: string;
   isActive: boolean;
+  isClosed?: boolean;
+  closedAt?: number;
   publishedAt: number;
   updatedAt: number;
   lastSyncedAt?: number;
@@ -173,6 +179,121 @@ export interface TransferProofAiHint {
   notes?: string | null;
 }
 
+export type ProofVerificationVerdict = 'likely_valid' | 'needs_review' | 'high_fraud_risk';
+
+export type ProofIndicatorCategory =
+  | 'image_manipulation'
+  | 'transaction_mismatch'
+  | 'ocr_inconsistency'
+  | 'duplicate_reuse'
+  | 'prompt_injection'
+  | 'incomplete_evidence';
+
+export type FieldMatchState = 'MATCH' | 'MISMATCH' | 'NOT AVAILABLE';
+
+export type ProofRiskLevel = 'low' | 'medium' | 'high';
+
+export type ProofAutoDecision = 'auto_approved_lunas' | 'manual_review';
+
+export interface ProofFieldComparison {
+  field: string;
+  label: string;
+  state?: FieldMatchState;
+  expected?: string;
+  observed: string;
+  severity?: 'low' | 'medium' | 'high';
+  matchConfidence?: 'exact_or_strong' | 'contextual_partial' | 'none';
+  detail: string;
+}
+
+export interface ProofSuspiciousIndicator {
+  category: ProofIndicatorCategory;
+  title: string;
+  severity: 'low' | 'medium' | 'high';
+  explanation: string;
+}
+
+export interface ProofDuplicateCheckResult {
+  isDuplicateImage: boolean;
+  isDuplicateReference: boolean;
+  matchedProofIds: string[];
+  detail: string | null;
+}
+
+export interface ProofVerificationExtractedDetails {
+  detectedAmount: number | null;
+  currency: string | null;
+  recipientName: string | null;
+  destinationAccount: string | null;
+  senderName: string | null;
+  paymentMethod: string | null;
+  transactionStatus: string | null;
+  transactionTimestamp: string | null;
+  transactionReference: string | null;
+  // Extended multi-field extraction
+  payerFullName?: string | null;
+  payerShortName?: string | null;
+  panOrMaskedPan?: string | null;
+  qrisMerchantName?: string | null;
+  merchantDetail?: string | null;
+  transactionAmount?: number | null;
+  adminFee?: number | null;
+  totalAmount?: number | null;
+  transactionDate?: string | null;
+  transactionTime?: string | null;
+  referenceNumber?: string | null;
+  transactionId?: string | null;
+  transactionCode?: string | null;
+  transactionNote?: string | null;
+  rawExtractedText?: string | null;
+  additionalMetadata?: Record<string, string> | null;
+}
+
+export interface ProofAnalysisHistoryEntry {
+  analyzedAt: number;
+  verdict: ProofVerificationVerdict;
+  riskLevel: ProofRiskLevel;
+  riskScore: number;
+  confidenceScore: number;
+  decision: ProofAutoDecision;
+  decisionReason: string;
+  trigger: 'auto' | 'manual_retry' | 'auto_sync';
+  autoApprovedLunas?: boolean;
+}
+
+export interface ProofVerificationBillSummary {
+  expectedAmount: number;
+  currency: string;
+  memberName?: string;
+  merchantOrRecipientExpected?: string[];
+  billDates?: string[];
+  sessionName?: string;
+}
+
+export interface ProofVerificationReport {
+  verdict: ProofVerificationVerdict;
+  riskLevel?: ProofRiskLevel;
+  decision?: ProofAutoDecision;
+  decisionReason?: string;
+  confidenceScore: number; // 0..100
+  riskScore: number; // 0..100
+  extracted: ProofVerificationExtractedDetails;
+  matchedFields: ProofFieldComparison[];
+  mismatchedFields: ProofFieldComparison[];
+  notAvailableFields?: ProofFieldComparison[];
+  fieldEvaluations?: ProofFieldComparison[];
+  suspiciousIndicators: ProofSuspiciousIndicator[];
+  missingOrUnverifiable: string[];
+  duplicateCheck: ProofDuplicateCheckResult;
+  billComparisonSummary?: ProofVerificationBillSummary;
+  recommendedAction: string;
+  advisoryDisclaimer: string;
+  analyzedAt: number;
+  payloadSha256?: string;
+  autoApprovedApplied?: boolean;
+  analysisHistory?: ProofAnalysisHistoryEntry[];
+}
+
 export type ProofReviewStatus = 'pending_review' | 'approved' | 'rejected';
 
 export interface TransferProofSubmission {
@@ -193,7 +314,10 @@ export interface TransferProofSubmission {
   status: ProofReviewStatus;
   senderNote?: string | null;
   aiHint?: TransferProofAiHint | null;
+  verificationReport?: ProofVerificationReport | null;
   aiHintStatus: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
+  aiLastError?: string | null;
+  aiInProgress?: boolean;
   submittedAt: number;
   reviewedByUid?: string | null;
   reviewedAt?: number | null;

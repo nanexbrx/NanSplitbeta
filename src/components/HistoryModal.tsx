@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Calendar, Users, ArrowRight, Trash2, Receipt, AlertTriangle } from 'lucide-react';
+import { X, Calendar, Users, Trash2, Receipt, AlertTriangle, Lock, Loader2, AlertCircle } from 'lucide-react';
 import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateSessionBill } from '../services/calculationEngine';
@@ -7,7 +7,7 @@ import { calculateSessionBill } from '../services/calculationEngine';
 interface HistoryModalProps {
   sessions: BillSession[];
   onSelectSession: (session: BillSession) => void;
-  onDeleteSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -18,6 +18,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   onClose,
 }) => {
   const [sessionToDelete, setSessionToDelete] = useState<BillSession | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 max-h-[85vh] flex flex-col">
@@ -60,8 +62,16 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   className="bg-white hover:bg-indigo-50/30 border border-slate-200 hover:border-indigo-300 rounded-lg p-3 transition-all flex items-center justify-between gap-3 cursor-pointer group shadow-xs"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900 text-sm truncate group-hover:text-indigo-600 transition-colors">
-                      {session.name || 'Untitled Split'}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-slate-900 text-sm truncate group-hover:text-indigo-600 transition-colors">
+                        {session.name || 'Untitled Split'}
+                      </span>
+                      {session.paymentHub?.isClosed && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                          <Lock className="w-2.5 h-2.5" />
+                          Ditutup
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5">
                       <span className="flex items-center gap-1">
@@ -87,6 +97,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setDeleteError(null);
                         setSessionToDelete(session);
                       }}
                       className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
@@ -108,30 +119,55 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
                 <AlertTriangle className="w-4 h-4" />
               </div>
-              <div>
+              <div className="space-y-1.5">
                 <h4 className="font-bold text-slate-900 text-sm">Hapus Sesi?</h4>
                 <p className="text-xs text-slate-500 mt-0.5">
                   "{sessionToDelete.name || 'Untitled Split'}" akan dihapus permanen.
                 </p>
+                {sessionToDelete.paymentHub?.shareToken && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 leading-relaxed">
+                    Link Payment Hub yang terhubung juga akan dinonaktifkan permanen.
+                  </p>
+                )}
+                {deleteError && (
+                  <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-[11px] text-rose-800 flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{deleteError}</span>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setSessionToDelete(null)}
-                  className="flex-1 py-1.5 px-3 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  disabled={isDeleting}
+                  onClick={() => {
+                    setSessionToDelete(null);
+                    setDeleteError(null);
+                  }}
+                  className="flex-1 py-1.5 px-3 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={isDeleting}
+                  onClick={async () => {
                     const id = sessionToDelete.id;
-                    setSessionToDelete(null);
-                    onDeleteSession(id);
+                    setIsDeleting(true);
+                    setDeleteError(null);
+                    try {
+                      await onDeleteSession(id);
+                      setSessionToDelete(null);
+                    } catch (err: any) {
+                      setDeleteError(err?.message || 'Gagal menghapus tagihan.');
+                    } finally {
+                      setIsDeleting(false);
+                    }
                   }}
-                  className="flex-1 py-1.5 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold"
+                  className="flex-1 py-1.5 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
                 >
-                  Hapus
+                  {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>{isDeleting ? 'Menghapus...' : 'Hapus'}</span>
                 </button>
               </div>
             </div>

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Users, UserCheck, AlertTriangle, ArrowRight, ArrowLeft, Plus, Sparkles, Sliders } from 'lucide-react';
+import { Check, Users, UserCheck, AlertTriangle, ArrowRight, ArrowLeft, Plus, Sparkles, Sliders, FileText } from 'lucide-react';
 import { BillSession, Member, Receipt, ReceiptItem, ItemAllocation } from '../types';
 import { formatCurrency } from '../utils/currency';
+import { ReceiptPhotoModal } from './ReceiptPhotoModal';
 
 interface ItemAllocationStepProps {
   session: BillSession;
@@ -23,6 +24,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
   const members = session.members;
   const items = receipt.items || [];
   const [customModeItems, setCustomModeItems] = useState<Record<string, boolean>>({});
+  const [showReceiptPhotoModal, setShowReceiptPhotoModal] = useState(false);
 
   // Helper to check if an item is assigned
   const getItemTotalPortions = (item: ReceiptItem): number => {
@@ -119,8 +121,8 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-32">
       {/* Header with Progress Bar */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
             <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-0.5">
               Allocation • {receipt.merchantName || receipt.name}
             </div>
@@ -129,9 +131,19 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
             </h1>
           </div>
 
-          <div className="text-right">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {(receipt.hasReceiptImage || receipt.imageUrl) && (
+              <button
+                type="button"
+                onClick={() => setShowReceiptPhotoModal(true)}
+                className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+              >
+                <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+                <span>Lihat Struk</span>
+              </button>
+            )}
             <span
-              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-md ${
+              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg ${
                 isFullyAssigned
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   : 'bg-amber-50 text-amber-700 border border-amber-200'
@@ -394,6 +406,13 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
           </div>
         </div>
       </div>
+
+      <ReceiptPhotoModal
+        receipt={receipt}
+        isOpen={showReceiptPhotoModal}
+        onClose={() => setShowReceiptPhotoModal(false)}
+        onUpdateReceipt={onUpdateReceipt}
+      />
     </div>
   );
 };

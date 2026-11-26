@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert } from 'lucide-react';
+import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText } from 'lucide-react';
 import { Receipt, ReceiptItem, FeeDistributionMethod, Member, ReceiptCharge, ChargeCategory, ChargeType } from '../types';
 import { getReceiptEffectiveCharges } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
+import { ReceiptPhotoModal } from './ReceiptPhotoModal';
 
 const CHARGE_CATEGORY_CONFIG: Record<
   ChargeCategory,
@@ -50,6 +51,7 @@ interface ReceiptReviewStepProps {
   initialReceipt: Receipt;
   members?: Member[];
   onSaveReceipt: (receipt: Receipt) => void;
+  onUpdateReceipt?: (receipt: Receipt) => void;
   onBack: () => void;
 }
 
@@ -57,6 +59,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
   initialReceipt,
   members = [],
   onSaveReceipt,
+  onUpdateReceipt,
   onBack,
 }) => {
   const initialMerchant = (initialReceipt.merchantName || '').trim();
@@ -106,6 +109,21 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
     initialReceipt.memberDiscounts ? Object.values(initialReceipt.memberDiscounts).some((v) => Number(v) > 0) : false
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [showReceiptPhotoModal, setShowReceiptPhotoModal] = useState(false);
+  const [receiptMediaState, setReceiptMediaState] = useState<{
+    hasReceiptImage?: boolean;
+    scanImageStatus?: Receipt['scanImageStatus'];
+  }>({
+    hasReceiptImage: initialReceipt.hasReceiptImage,
+    scanImageStatus: initialReceipt.scanImageStatus,
+  });
+
+  useEffect(() => {
+    setReceiptMediaState({
+      hasReceiptImage: initialReceipt.hasReceiptImage,
+      scanImageStatus: initialReceipt.scanImageStatus,
+    });
+  }, [initialReceipt.id, initialReceipt.hasReceiptImage, initialReceipt.scanImageStatus]);
 
   const totalMemberDiscounts = Object.values(memberDiscounts).reduce<number>(
     (acc, v) => acc + (Number(v) || 0),
@@ -310,6 +328,8 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
     const updatedReceipt: Receipt = {
       ...initialReceipt,
+      hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
+      scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
       merchantName: finalMerchant,
       name: finalReceiptName,
       items: cleanedItems,
@@ -339,16 +359,29 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
       {/* Header */}
-      <div>
-        <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-1">
-          Langkah 4 • Review & Sesuaikan Struk
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-1">
+            Langkah 4 • Review & Sesuaikan Struk
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Review Rincian Struk & Biaya
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Periksa menu makanan, komponen biaya, pajak, dan diskon hasil deteksi AI. Anda dapat mengubah nominal atau kategori sebelum membagikan tagihan.
+          </p>
         </div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-          Review Rincian Struk & Biaya
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Periksa menu makanan, komponen biaya, pajak, dan diskon hasil deteksi AI. Anda dapat mengubah nominal atau kategori sebelum membagikan tagihan.
-        </p>
+
+        {(receiptMediaState.hasReceiptImage || initialReceipt.imageUrl) && (
+          <button
+            type="button"
+            onClick={() => setShowReceiptPhotoModal(true)}
+            className="px-4 py-2.5 min-h-[42px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-colors flex items-center gap-2 shrink-0"
+          >
+            <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>Lihat Struk</span>
+          </button>
+        )}
       </div>
 
       {/* AI Contextual Interpretation & Warnings Banner (Fitur 2) */}
@@ -970,6 +1003,25 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           </div>
         </div>
       </form>
+
+      <ReceiptPhotoModal
+        receipt={{
+          ...initialReceipt,
+          merchantName: merchantName || initialReceipt.merchantName,
+          name: receiptName || initialReceipt.name,
+          hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
+          scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
+        }}
+        isOpen={showReceiptPhotoModal}
+        onClose={() => setShowReceiptPhotoModal(false)}
+        onUpdateReceipt={(updated) => {
+          setReceiptMediaState({
+            hasReceiptImage: updated.hasReceiptImage,
+            scanImageStatus: updated.scanImageStatus,
+          });
+          onUpdateReceipt?.(updated);
+        }}
+      />
     </div>
   );
 };

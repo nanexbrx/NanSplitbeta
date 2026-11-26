@@ -12,6 +12,9 @@ import {
   X,
   Cloud,
   CheckCircle2,
+  Lock,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
@@ -46,7 +49,7 @@ interface HomeScreenProps {
   onLoginGoogle?: () => void;
   onNewSplit: () => void;
   onResumeSession: (session: BillSession) => void;
-  onDeleteSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => Promise<void> | void;
   onOpenQrisSettings: () => void;
 }
 
@@ -61,6 +64,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenQrisSettings,
 }) => {
   const [sessionToDelete, setSessionToDelete] = useState<BillSession | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { sessionTotals, totalVolume } = useMemo(() => {
     const totals = new Map<string, number>();
@@ -263,11 +268,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   onClick={() => onResumeSession(session)}
                 >
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-slate-900 text-sm sm:text-base truncate">
                         {session.name || 'Untitled Split'}
                       </span>
-                      {isToday ? (
+                      {session.paymentHub?.isClosed ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
+                          <Lock className="w-2.5 h-2.5" />
+                          Ditutup
+                        </span>
+                      ) : isToday ? (
                         <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
                           Today
                         </span>
@@ -326,6 +336,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setDeleteError(null);
                           setSessionToDelete(session);
                         }}
                         className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
@@ -356,38 +367,69 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setSessionToDelete(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
+                disabled={isDeleting}
+                onClick={() => {
+                  setSessionToDelete(null);
+                  setDeleteError(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <h3 className="text-base font-bold text-slate-900">Hapus Sesi Patungan?</h3>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Sesi <strong className="text-slate-800">"{sessionToDelete.name || 'Untitled Split'}"</strong> akan dihapus permanen dari riwayat perangkat dan cloud.
               </p>
+              {sessionToDelete.paymentHub?.shareToken && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 leading-relaxed">
+                  Link Payment Hub yang terhubung juga akan dinonaktifkan permanen sehingga pengunjung tidak bisa mengakses tagihan ini lagi.
+                </p>
+              )}
+              {deleteError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-[11px] text-rose-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setSessionToDelete(null)}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                disabled={isDeleting}
+                onClick={() => {
+                  setSessionToDelete(null);
+                  setDeleteError(null);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isDeleting}
+                onClick={async () => {
                   const idToDelete = sessionToDelete.id;
-                  setSessionToDelete(null);
-                  onDeleteSession(idToDelete);
+                  setIsDeleting(true);
+                  setDeleteError(null);
+                  try {
+                    await onDeleteSession(idToDelete);
+                    setSessionToDelete(null);
+                  } catch (err: any) {
+                    setDeleteError(
+                      err?.message || 'Gagal menonaktifkan Payment Hub atau menghapus tagihan.'
+                    );
+                  } finally {
+                    setIsDeleting(false);
+                  }
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-semibold transition-colors shadow-sm"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-semibold transition-colors shadow-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
               >
-                Ya, Hapus
+                {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus'}</span>
               </button>
             </div>
           </div>

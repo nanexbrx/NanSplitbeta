@@ -393,14 +393,19 @@ export const StorageService = {
     return updated;
   },
 
-  // Delete a session (local + Firebase Cloud Firestore)
-  deleteSession(sessionId: string): void {
+  // Remove a session from local namespace & activeSession only (used after atomic cloud delete + hub deactivation)
+  deleteSessionLocalOnly(sessionId: string): void {
     const sessions = this.getSessions().filter((s) => s.id !== sessionId);
     this.saveSessions(sessions);
     const active = this.getActiveSession();
     if (active?.id === sessionId) {
       localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
     }
+  },
+
+  // Delete a session (local + Firebase Cloud Firestore)
+  deleteSession(sessionId: string): void {
+    this.deleteSessionLocalOnly(sessionId);
 
     if (activeGoogleUid) {
       getFirebaseService()

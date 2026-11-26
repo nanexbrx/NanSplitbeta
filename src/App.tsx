@@ -240,8 +240,26 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
     }
   };
 
-  const handleDeleteSession = (sessionId: string) => {
-    StorageService.deleteSession(sessionId);
+  const handleDeleteSession = async (sessionId: string): Promise<void> => {
+    const target =
+      sessions.find((s) => s.id === sessionId) ||
+      (activeSession?.id === sessionId ? activeSession : null);
+
+    const { PaymentHubService } = await import('./services/paymentHubService');
+    await PaymentHubService.deleteSessionWithHubDeactivation(
+      target ||
+        ({
+          id: sessionId,
+          name: '',
+          members: [],
+          receipts: [],
+          date: '',
+          currency: 'IDR',
+          createdAt: 0,
+          updatedAt: 0,
+        } as BillSession)
+    );
+
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));
     if (activeSession?.id === sessionId) {
       setActiveSession(null);
@@ -545,6 +563,7 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
               initialReceipt={currentReceipt}
               members={activeSession?.members || []}
               onSaveReceipt={handleSaveReviewedReceipt}
+              onUpdateReceipt={handleUpdateReceiptInSession}
               onBack={() => setCurrentView('add_receipt')}
             />
           )}
@@ -576,6 +595,7 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
                 const updated = activeSession.receipts.filter((r) => r.id !== recId);
                 handleUpdateActiveSession({ ...activeSession, receipts: updated });
               }}
+              onUpdateReceipt={handleUpdateReceiptInSession}
               onContinueToBilling={() => setCurrentView('consolidated_billing')}
               onBack={() => setCurrentView('members')}
             />

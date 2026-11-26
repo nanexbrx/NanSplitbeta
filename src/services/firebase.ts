@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getFirestore,
+  initializeFirestore,
   collection,
   doc,
   setDoc,
@@ -13,6 +14,7 @@ import {
   limit,
   getDocFromServer,
   writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
 import {
   getAuth,
@@ -36,11 +38,26 @@ import { BillSession, BankAccount, EWalletAccount } from '../types';
 // Initialize Firebase App singleton
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseProjectId = firebaseConfig.projectId;
+export const firebaseApiKey = firebaseConfig.apiKey;
+export const firebaseAppId = firebaseConfig.appId;
+export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
 export const auth = getAuth(firebaseApp);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(firebaseApp);
+
+function createFirestoreClient(): Firestore {
+  const settings = { experimentalForceLongPolling: true };
+  try {
+    return firebaseConfig.firestoreDatabaseId
+      ? initializeFirestore(firebaseApp, settings, firebaseConfig.firestoreDatabaseId)
+      : initializeFirestore(firebaseApp, settings);
+  } catch {
+    return firebaseConfig.firestoreDatabaseId
+      ? getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(firebaseApp);
+  }
+}
+
+export const db = createFirestoreClient();
 
 const resolvedDatabaseUrl =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL) ||
@@ -442,17 +459,29 @@ export const FirebaseService = {
     }
   },
 
+  cancelPendingSessionWrites(sessionId: string): void {
+    const timer = sessionWriteTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      sessionWriteTimers.delete(sessionId);
+    }
+    pendingSessionUpdates.delete(sessionId);
+  },
+
+  async awaitInFlightSessionWrite(sessionId: string, maxWaitMs = 3000): Promise<void> {
+    const inFlight = inFlightSessionWritePromises.get(sessionId);
+    if (!inFlight) return;
+    await Promise.race([
+      inFlight.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+    ]);
+  },
+
   // Delete session from Firestore
   async deleteSession(sessionId: string): Promise<void> {
     if (!isGoogleOwnerUser(auth.currentUser)) return;
     try {
-      const timer = sessionWriteTimers.get(sessionId);
-      if (timer) {
-        clearTimeout(timer);
-        sessionWriteTimers.delete(sessionId);
-      }
-      pendingSessionUpdates.delete(sessionId);
-
+      this.cancelPendingSessionWrites(sessionId);
       const sessionRef = doc(db, SESSIONS_COLLECTION, sessionId);
       await deleteDoc(sessionRef);
     } catch (error) {

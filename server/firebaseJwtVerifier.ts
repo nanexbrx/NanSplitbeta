@@ -60,7 +60,8 @@ export function verifyFirebaseIdTokenWithCerts(
   token: string,
   projectId: string,
   certs: Record<string, string>,
-  nowSec = Math.floor(Date.now() / 1000)
+  nowSec = Math.floor(Date.now() / 1000),
+  options?: { allowAnonymous?: boolean }
 ): VerifiedFirebaseJwt {
   const parts = String(token || '').split('.');
   if (parts.length !== 3) {
@@ -116,7 +117,7 @@ export function verifyFirebaseIdTokenWithCerts(
   }
 
   const signInProvider = payload?.firebase?.sign_in_provider;
-  if (signInProvider === 'anonymous') {
+  if (!options?.allowAnonymous && signInProvider === 'anonymous') {
     throw new Error('Akun pengunjung anonim tidak diizinkan mengakses endpoint pemilik.');
   }
 
@@ -133,15 +134,16 @@ export function verifyFirebaseIdTokenWithCerts(
 
 export async function verifyFirebaseIdToken(
   token: string,
-  projectId: string
+  projectId: string,
+  options?: { allowAnonymous?: boolean }
 ): Promise<VerifiedFirebaseJwt> {
   let certs = await fetchGooglePublicCerts(false);
   try {
-    return verifyFirebaseIdTokenWithCerts(token, projectId, certs);
+    return verifyFirebaseIdTokenWithCerts(token, projectId, certs, Math.floor(Date.now() / 1000), options);
   } catch (err: any) {
     if (err?.message === 'CERT_KID_NOT_FOUND') {
       certs = await fetchGooglePublicCerts(true);
-      return verifyFirebaseIdTokenWithCerts(token, projectId, certs);
+      return verifyFirebaseIdTokenWithCerts(token, projectId, certs, Math.floor(Date.now() / 1000), options);
     }
     throw err;
   }

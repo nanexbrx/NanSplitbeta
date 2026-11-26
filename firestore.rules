@@ -350,7 +350,10 @@ service cloud.firestore {
 
     match /payment_hubs/{shareToken} {
       allow get: if isValidShareToken(shareToken) &&
-        (resource.data.isActive == true || isOwner(resource.data.ownerUid));
+        (
+          (resource == null && isNonAnonymousUser()) ||
+          (resource != null && (resource.data.isActive == true || isOwner(resource.data.ownerUid)))
+        );
       allow list: if isOwner(resource.data.ownerUid);
       allow create: if isValidShareToken(shareToken) &&
         isNonAnonymousUser() &&

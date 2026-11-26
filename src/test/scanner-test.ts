@@ -1,0 +1,427 @@
+import assert from 'node:assert/strict';
+import {
+  BoundaryDetectionOutput,
+  Point2D,
+  ReceiptQuad,
+  computeReceiptQualityMetrics,
+  detectReceiptBoundaryFromRgba,
+  enhanceReceiptRgba,
+  validateReceiptQuad,
+  warpPerspectiveRgba,
+} from '../services/receiptScannerEnhancer';
+
+interface SyntheticSceneOptions {
+  w: number;
+  h: number;
+  trueQuad: ReceiptQuad;
+  bgMode: 'dark_solid' | 'patterned_wood' | 'white_full_bleed';
+  wrinkled?: boolean;
+  castShadow?: boolean;
+  faintThermal?: boolean;
+  withColorLogo?: boolean;
+}
+
+function pointInConvexQuad(px: number, py: number, q: ReceiptQuad): boolean {
+  const pts = [q.tl, q.tr, q.br, q.bl];
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % 4];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  return true;
+}
+
+/**
+ * Computes normalized (u, v) in [0, 1] inside a quad by inverting bilinear interpolation
+ * cleanly via Newton steps so we can plant crisp receipt lines, colored brand logo, and barcode.
+ */
+function inverseBilinear(px: number, py: number, q: ReceiptQuad): { u: number; v: number } | null {
+  let u = 0.5;
+  let v = 0.5;
+  for (let iter = 0; iter < 8; iter++) {
+    const topX = q.tl.x + (q.tr.x - q.tl.x) * u;
+    const topY = q.tl.y + (q.tr.y - q.tl.y) * u;
+    const botX = q.bl.x + (q.br.x - q.bl.x) * u;
+    const botY = q.bl.y + (q.br.y - q.bl.y) * u;
+    const fx = topX + (botX - topX) * v - px;
+    const fy = topY + (botY - topY) * v - py;
+    if (Math.abs(fx) < 1e-3 && Math.abs(fy) < 1e-3) break;
+
+    const dxdu = (1 - v) * (q.tr.x - q.tl.x) + v * (q.br.x - q.bl.x);
+    const dydu = (1 - v) * (q.tr.y - q.tl.y) + v * (q.br.y - q.bl.y);
+    const dxdv = botX - topX;
+    const dydv = botY - topY;
+    const det = dxdu * dydv - dxdv * dydu;
+    if (Math.abs(det) < 1e-6) return null;
+    u -= (dydv * fx - dxdv * fy) / det;
+    v -= (-dydu * fx + dxdu * fy) / det;
+  }
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  return { u, v };
+}
+
+function buildSyntheticReceiptScene(opts: SyntheticSceneOptions): Uint8ClampedArray {
+  const { w, h, trueQuad, bgMode, wrinkled, castShadow, faintThermal, withColorLogo } = opts;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+
+      if (bgMode === 'white_full_bleed') {
+        let r = 248;
+        let g = 248;
+        let b = 248;
+        const u = x / w;
+        const v = y / h;
+        // Digital e-receipt text rows
+        for (let row = 0; row < 10; row++) {
+          const cy = 0.14 + row * 0.075;
+          if (Math.abs(v - cy) < 0.012 && u > 0.1 && u < 0.88 && Math.floor((x + row * 5) / 6) % 3 !== 0) {
+            r = 28;
+            g = 32;
+            b = 38;
+          }
+        }
+        rgba[idx] = r;
+        rgba[idx + 1] = g;
+        rgba[idx + 2] = b;
+        rgba[idx + 3] = 255;
+        continue;
+      }
+
+      const inPaper = pointInConvexQuad(x, y, trueQuad);
+      if (!inPaper) {
+        if (bgMode === 'patterned_wood') {
+          // Textured wooden / patterned tablecloth background (varying grain + diagonal weave)
+          const grain = Math.sin(y * 0.45 + Math.sin(x * 0.08) * 3) * 14;
+          const checker = ((Math.floor(x / 12) + Math.floor(y / 12)) % 2 === 0 ? 10 : -10);
+          rgba[idx] = Math.max(0, Math.min(255, Math.round(78 + grain + checker)));
+          rgba[idx + 1] = Math.max(0, Math.min(255, Math.round(52 + grain * 0.7 + checker)));
+          rgba[idx + 2] = Math.max(0, Math.min(255, Math.round(38 + grain * 0.5 + checker)));
+        } else {
+          // Dark slate desk
+          rgba[idx] = 36;
+          rgba[idx + 1] = 38;
+          rgba[idx + 2] = 44;
+        }
+        rgba[idx + 3] = 255;
+        continue;
+      }
+
+      const uv = inverseBilinear(x, y, trueQuad) || { u: 0.5, v: 0.5 };
+      const { u, v } = uv;
+
+      // Base warm thermal paper
+      let pr = 236;
+      let pg = 232;
+      let pb = 224;
+
+      if (wrinkled) {
+        // Vertical & diagonal paper fold ripples (up to -45 intensity dips across creases)
+        const wave1 = Math.sin(u * 26 + v * 7) * 20;
+        const crease = Math.exp(-Math.pow((v - 0.48 - 0.06 * u) * 28, 2)) * 42;
+        const delta = wave1 - crease - 18;
+        pr += delta;
+        pg += delta;
+        pb += delta;
+      }
+
+      if (castShadow) {
+        // Diagonal harsh shadow cast across lower-right 50% of receipt (drops brightness by ~52%)
+        const shadowMix = 1 / (1 + Math.exp(-(u * 0.9 + v * 1.1 - 0.92) * 18));
+        const factor = 1 - 0.52 * shadowMix;
+        pr *= factor;
+        pg *= factor;
+        pb *= factor;
+      }
+
+      // Planted ink features in paper coordinates
+      const inkStrength = faintThermal ? 0.22 : 0.85;
+      let drawnInk = false;
+
+      // Colored brand logo box near top center (vivid orange-red merchant badge)
+      if (withColorLogo && u >= 0.34 && u <= 0.66 && v >= 0.06 && v <= 0.14) {
+        pr = pr * 0.15 + 224 * 0.85;
+        pg = pg * 0.15 + 68 * 0.85;
+        pb = pb * 0.15 + 42 * 0.85;
+        drawnInk = true;
+      }
+
+      // Text lines (item names left, prices right) + total line
+      if (!drawnInk) {
+        for (let row = 0; row < 9; row++) {
+          const cy = 0.22 + row * 0.075;
+          if (Math.abs(v - cy) < 0.013) {
+            const inItem = u >= 0.1 && u <= 0.55 && Math.floor(u * 60 + row) % 3 !== 0;
+            const inPrice = u >= 0.72 && u <= 0.9 && Math.floor(u * 80) % 2 === 0;
+            if (inItem || inPrice) {
+              pr = pr * (1 - inkStrength) + 20 * inkStrength;
+              pg = pg * (1 - inkStrength) + 22 * inkStrength;
+              pb = pb * (1 - inkStrength) + 26 * inkStrength;
+              drawnInk = true;
+              break;
+            }
+          }
+        }
+      }
+
+      rgba[idx] = Math.max(0, Math.min(255, Math.round(pr)));
+      rgba[idx + 1] = Math.max(0, Math.min(255, Math.round(pg)));
+      rgba[idx + 2] = Math.max(0, Math.min(255, Math.round(pb)));
+      rgba[idx + 3] = 255;
+    }
+  }
+
+  return rgba;
+}
+
+function cornerError(detected: Point2D, truth: Point2D): number {
+  return Math.hypot(detected.x - truth.x, detected.y - truth.y);
+}
+
+function maxQuadCornerError(a: ReceiptQuad, b: ReceiptQuad): number {
+  return Math.max(
+    cornerError(a.tl, b.tl),
+    cornerError(a.tr, b.tr),
+    cornerError(a.br, b.br),
+    cornerError(a.bl, b.bl)
+  );
+}
+
+function rotateRectQuad(cx: number, cy: number, rw: number, rh: number, deg: number): ReceiptQuad {
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const rot = (dx: number, dy: number): Point2D => ({
+    x: cx + dx * c - dy * s,
+    y: cy + dx * s + dy * c,
+  });
+  return {
+    tl: rot(-rw / 2, -rh / 2),
+    tr: rot(rw / 2, -rh / 2),
+    br: rot(rw / 2, rh / 2),
+    bl: rot(-rw / 2, rh / 2),
+  };
+}
+
+function meanChromaOnRegion(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  uMin: number,
+  uMax: number,
+  vMin: number,
+  vMax: number
+): number {
+  let sum = 0;
+  let cnt = 0;
+  const x0 = Math.max(0, Math.floor(uMin * w));
+  const x1 = Math.min(w - 1, Math.floor(uMax * w));
+  const y0 = Math.max(0, Math.floor(vMin * h));
+  const y1 = Math.min(h - 1, Math.floor(vMax * h));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const idx = (y * w + x) * 4;
+      sum += Math.max(rgba[idx], rgba[idx + 1], rgba[idx + 2]) - Math.min(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+      cnt++;
+    }
+  }
+  return cnt > 0 ? sum / cnt : 0;
+}
+
+function runScannerQualitySuite() {
+  const w = 240;
+  const h = 320;
+  const warpedW = 160;
+  const warpedH = 240;
+
+  const scenarios: Array<{
+    name: string;
+    opts: SyntheticSceneOptions;
+    maxAllowedRawErrPx: number;
+  }> = [
+    {
+      name: '1. Straight receipt on dark desk',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 42, y: 30 }, tr: { x: 198, y: 30 }, br: { x: 198, y: 288 }, bl: { x: 42, y: 288 } },
+        bgMode: 'dark_solid',
+        withColorLogo: true,
+      },
+      maxAllowedRawErrPx: 14,
+    },
+    {
+      name: '2. Tilted receipt (11 deg rotated)',
+      opts: {
+        w,
+        h,
+        trueQuad: rotateRectQuad(120, 160, 130, 220, 11),
+        bgMode: 'dark_solid',
+      },
+      maxAllowedRawErrPx: 16,
+    },
+    {
+      name: '3. Perspective-distorted trapezoid receipt',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 64, y: 38 }, tr: { x: 176, y: 44 }, br: { x: 204, y: 280 }, bl: { x: 34, y: 274 } },
+        bgMode: 'dark_solid',
+      },
+      maxAllowedRawErrPx: 18,
+    },
+    {
+      name: '4. Wrinkled & creased thermal paper',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 44, y: 32 }, tr: { x: 196, y: 34 }, br: { x: 198, y: 286 }, bl: { x: 40, y: 284 } },
+        bgMode: 'dark_solid',
+        wrinkled: true,
+      },
+      maxAllowedRawErrPx: 18,
+    },
+    {
+      name: '5. Receipt under heavy diagonal cast shadow',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 44, y: 32 }, tr: { x: 194, y: 34 }, br: { x: 198, y: 284 }, bl: { x: 40, y: 282 } },
+        bgMode: 'dark_solid',
+        castShadow: true,
+      },
+      maxAllowedRawErrPx: 22,
+    },
+    {
+      name: '6. Faint low-contrast thermal ink',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 44, y: 32 }, tr: { x: 194, y: 32 }, br: { x: 196, y: 286 }, bl: { x: 44, y: 286 } },
+        bgMode: 'dark_solid',
+        faintThermal: true,
+      },
+      maxAllowedRawErrPx: 16,
+    },
+    {
+      name: '7. Dark/patterned wood background + colored logo',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 48, y: 36 }, tr: { x: 192, y: 40 }, br: { x: 198, y: 282 }, bl: { x: 42, y: 278 } },
+        bgMode: 'patterned_wood',
+        withColorLogo: true,
+      },
+      maxAllowedRawErrPx: 20,
+    },
+  ];
+
+  console.log('=== RECEIPT SCANNER SYNTHETIC BENCHMARK (7 CONDITIONS + 3 MODES) ===');
+
+  for (const sc of scenarios) {
+    const rgba = buildSyntheticReceiptScene(sc.opts);
+    const det: BoundaryDetectionOutput = detectReceiptBoundaryFromRgba(rgba, w, h);
+
+    assert.equal(det.isAlreadyTightFrame, false, `${sc.name}: must detect outer desk margins`);
+    assert.ok(det.quad && det.rawQuad, `${sc.name}: boundary detector must return a valid 4-corner quad`);
+    assert.equal(validateReceiptQuad(det.quad!, w, h).valid, true, `${sc.name}: quad must pass validity check`);
+
+    const errPx = maxQuadCornerError(det.rawQuad!, sc.opts.trueQuad);
+    assert.equal(
+      errPx <= sc.maxAllowedRawErrPx,
+      true,
+      `${sc.name}: raw corner error ${errPx.toFixed(1)}px exceeded max ${sc.maxAllowedRawErrPx}px`
+    );
+
+    // Anti-overcrop check: padded quad must enclose inside content cleanly
+    const warpRaw = warpPerspectiveRgba(rgba, w, h, warpedW, warpedH, det.quad!);
+    const rawMetrics = computeReceiptQualityMetrics(warpRaw, warpedW, warpedH);
+
+    // Mode 1: Enhanced Color (Default)
+    const enhancedColorBuf = new Uint8ClampedArray(warpRaw);
+    const okEnhanced = enhanceReceiptRgba(enhancedColorBuf, warpedW, warpedH, 'enhanced_color');
+    assert.equal(okEnhanced, true, `${sc.name}: enhanced_color enhancement succeeded`);
+    const enhMetrics = computeReceiptQualityMetrics(enhancedColorBuf, warpedW, warpedH);
+
+    // Mode 2: Document (clean white + dark ink)
+    const docBuf = new Uint8ClampedArray(warpRaw);
+    const okDoc = enhanceReceiptRgba(docBuf, warpedW, warpedH, 'document');
+    assert.equal(okDoc, true, `${sc.name}: document enhancement succeeded`);
+    const docMetrics = computeReceiptQualityMetrics(docBuf, warpedW, warpedH);
+
+    // Mode 3: Original Color (must preserve pixels untouched after perspective warp)
+    const origColorBuf = new Uint8ClampedArray(warpRaw);
+    const okOrig = enhanceReceiptRgba(origColorBuf, warpedW, warpedH, 'original_color');
+    assert.equal(okOrig, true);
+    assert.deepEqual(origColorBuf, warpRaw, `${sc.name}: original_color must not alter warped colors`);
+
+    // Assert measurable readability improvements
+    assert.equal(
+      enhMetrics.inkPaperContrast >= rawMetrics.inkPaperContrast + 15,
+      true,
+      `${sc.name}: enhanced_color contrast (${enhMetrics.inkPaperContrast.toFixed(1)}) should exceed raw (${rawMetrics.inkPaperContrast.toFixed(1)})`
+    );
+    assert.equal(
+      docMetrics.inkPaperContrast >= rawMetrics.inkPaperContrast + 20,
+      true,
+      `${sc.name}: document contrast (${docMetrics.inkPaperContrast.toFixed(1)}) should exceed raw (${rawMetrics.inkPaperContrast.toFixed(1)})`
+    );
+
+    if (sc.opts.wrinkled || sc.opts.castShadow) {
+      assert.equal(
+        enhMetrics.paperUniformityStd < rawMetrics.paperUniformityStd * 0.55,
+        true,
+        `${sc.name}: illumination cleanup must flatten uneven paper std (${enhMetrics.paperUniformityStd.toFixed(1)} vs raw ${rawMetrics.paperUniformityStd.toFixed(1)})`
+      );
+    }
+
+    if (sc.opts.withColorLogo) {
+      const enhLogoChroma = meanChromaOnRegion(enhancedColorBuf, warpedW, warpedH, 0.36, 0.64, 0.08, 0.13);
+      const docLogoChroma = meanChromaOnRegion(docBuf, warpedW, warpedH, 0.36, 0.64, 0.08, 0.13);
+      assert.equal(
+        enhLogoChroma > 35 && enhLogoChroma > docLogoChroma,
+        true,
+        `${sc.name}: enhanced_color must retain vivid brand colors (${enhLogoChroma.toFixed(1)}) > document (${docLogoChroma.toFixed(1)})`
+      );
+    }
+
+    console.log(
+      `PASS ${sc.name} | maxCornerErr=${errPx.toFixed(1)}px | ` +
+        `raw(contrast=${rawMetrics.inkPaperContrast.toFixed(1)}, std=${rawMetrics.paperUniformityStd.toFixed(1)}) -> ` +
+        `enhanced_color(contrast=${enhMetrics.inkPaperContrast.toFixed(1)}, std=${enhMetrics.paperUniformityStd.toFixed(1)}) | ` +
+        `document(contrast=${docMetrics.inkPaperContrast.toFixed(1)}, std=${docMetrics.paperUniformityStd.toFixed(1)})`
+    );
+  }
+
+  // Condition 8: Tight e-receipt screenshot must stay full-frame without overcropping
+  {
+    const tightRgba = buildSyntheticReceiptScene({
+      w,
+      h,
+      trueQuad: { tl: { x: 0, y: 0 }, tr: { x: w - 1, y: 0 }, br: { x: w - 1, y: h - 1 }, bl: { x: 0, y: h - 1 } },
+      bgMode: 'white_full_bleed',
+    });
+    const tightDet = detectReceiptBoundaryFromRgba(tightRgba, w, h);
+    assert.equal(tightDet.isAlreadyTightFrame, true);
+    assert.equal(tightDet.quad, null);
+
+    const enhanced = new Uint8ClampedArray(tightRgba);
+    assert.equal(enhanceReceiptRgba(enhanced, w, h, 'enhanced_color'), true);
+    const mAfter = computeReceiptQualityMetrics(enhanced, w, h);
+    assert.equal(mAfter.inkPaperContrast > 150, true);
+    console.log(
+      `PASS 8. Tight full-bleed digital e-receipt (no overcrop) | enhanced contrast=${mAfter.inkPaperContrast.toFixed(1)}`
+    );
+  }
+
+  console.log('ALL RECEIPT SCANNER QUALITY TESTS PASSED.');
+}
+
+runScannerQualitySuite();

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
+import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, FileText } from 'lucide-react';
 import { BillSession, Receipt } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateReceiptBill } from '../services/calculationEngine';
+import { ReceiptPhotoModal } from './ReceiptPhotoModal';
 
 interface MultiReceiptOverviewProps {
   session: BillSession;
@@ -10,6 +11,7 @@ interface MultiReceiptOverviewProps {
   onEditReceipt: (receiptId: string) => void;
   onAllocateReceipt: (receiptId: string) => void;
   onDeleteReceipt: (receiptId: string) => void;
+  onUpdateReceipt?: (updatedReceipt: Receipt) => void;
   onContinueToBilling: () => void;
   onBack: () => void;
 }
@@ -20,10 +22,12 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
   onEditReceipt,
   onAllocateReceipt,
   onDeleteReceipt,
+  onUpdateReceipt,
   onContinueToBilling,
   onBack,
 }) => {
   const [receiptPendingDelete, setReceiptPendingDelete] = useState<string | null>(null);
+  const [viewingReceiptForPhoto, setViewingReceiptForPhoto] = useState<Receipt | null>(null);
   const receipts = session.receipts || [];
   const members = session.members || [];
 
@@ -105,12 +109,23 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
               </div>
 
               {/* Actions row */}
-              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(receipt.hasReceiptImage || receipt.imageUrl) && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingReceiptForPhoto(receipt)}
+                      className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center gap-1.5"
+                    >
+                      <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+                      <span>Lihat Struk</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onAllocateReceipt(receipt.id)}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1"
+                    className="px-3 py-2 min-h-[38px] bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1"
                   >
                     <span>Allocate Items</span>
                   </button>
@@ -118,7 +133,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                   <button
                     type="button"
                     onClick={() => onEditReceipt(receipt.id)}
-                    className="px-2.5 py-1.5 text-slate-500 hover:text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-100 transition-colors flex items-center gap-1"
+                    className="px-2.5 py-2 min-h-[38px] text-slate-500 hover:text-slate-800 text-xs font-medium rounded-xl hover:bg-slate-100 transition-colors flex items-center gap-1"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     <span>Edit Values</span>
@@ -195,6 +210,16 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
           </button>
         </div>
       </div>
+
+      <ReceiptPhotoModal
+        receipt={viewingReceiptForPhoto}
+        isOpen={Boolean(viewingReceiptForPhoto)}
+        onClose={() => setViewingReceiptForPhoto(null)}
+        onUpdateReceipt={(updated) => {
+          setViewingReceiptForPhoto(updated);
+          onUpdateReceipt?.(updated);
+        }}
+      />
     </div>
   );
 };

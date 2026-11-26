@@ -17,11 +17,60 @@ import {
   MessageCircle,
   ExternalLink,
   Crown,
+  ShieldAlert,
+  AlertTriangle,
+  ScanLine,
+  Image as ImageIcon,
+  Lock,
+  Unlock,
+  FileText,
+  ChevronDown,
+  ChevronUp,
+  History,
+  Clock,
 } from 'lucide-react';
-import { BillSession, MemberConsolidatedBill, PaymentStatus, TransferProofSubmission } from '../types';
-import { PaymentHubService, PublicOriginStatus, buildPublicHubUrl } from '../services/paymentHubService';
+import {
+  BillSession,
+  FieldMatchState,
+  MemberConsolidatedBill,
+  PaymentStatus,
+  ProofIndicatorCategory,
+  ProofVerificationReport,
+  TransferProofSubmission,
+} from '../types';
+import {
+  PaymentHubService,
+  PublicOriginStatus,
+  buildPublicHubUrl,
+  defaultAutoVerificationQueue,
+} from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
+import { createEnhancedProofInspectionDataUrl } from '../services/receiptScannerEnhancer';
 import { formatCurrency } from '../utils/currency';
+
+const MATCH_STATE_BADGE: Record<FieldMatchState, { label: string; className: string }> = {
+  MATCH: {
+    label: 'MATCH',
+    className: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+  },
+  MISMATCH: {
+    label: 'MISMATCH',
+    className: 'bg-rose-100 text-rose-800 border border-rose-200',
+  },
+  'NOT AVAILABLE': {
+    label: 'NOT AVAILABLE',
+    className: 'bg-slate-100 text-slate-600 border border-slate-200',
+  },
+};
+
+const INDICATOR_CATEGORY_LABELS: Record<ProofIndicatorCategory, string> = {
+  image_manipulation: 'Manipulasi Gambar',
+  transaction_mismatch: 'Ketidakcocokan Data',
+  ocr_inconsistency: 'Inkonsistensi Teks / Format',
+  duplicate_reuse: 'Bukti / Referensi Duplikat',
+  prompt_injection: 'Manipulasi Instruksi AI',
+  incomplete_evidence: 'Bukti Tidak Lengkap',
+};
 
 interface PaymentHubManageModalProps {
   session: BillSession;
@@ -49,15 +98,29 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
 
   const [proofs, setProofs] = useState<TransferProofSubmission[]>([]);
   const [loadingProofs, setLoadingProofs] = useState(false);
   const [proofsError, setProofsError] = useState<string | null>(null);
   const [proofImagePreviewUrl, setProofImagePreviewUrl] = useState<string | null>(null);
+  const [proofInspectionUrl, setProofInspectionUrl] = useState<string | null>(null);
+  const [proofViewMode, setProofViewMode] = useState<'original' | 'contrast'>('original');
+  const [loadingInspection, setLoadingInspection] = useState(false);
   const [previewProofMeta, setPreviewProofMeta] = useState<TransferProofSubmission | null>(null);
   const [originStatus, setOriginStatus] = useState<PublicOriginStatus | null>(null);
+  const [expandedOcrProofIds, setExpandedOcrProofIds] = useState<Record<string, boolean>>({});
+  const [expandedHistoryProofIds, setExpandedHistoryProofIds] = useState<Record<string, boolean>>({});
+  const [proofActionFeedback, setProofActionFeedback] = useState<
+    Record<string, { type: 'success' | 'error'; message: string }>
+  >({});
   const actionLockRef = React.useRef<boolean>(false);
+
+  const latestSessionRef = React.useRef<BillSession>(session);
+  const latestMemberBillsRef = React.useRef<MemberConsolidatedBill[]>(memberBills);
+  const latestOnUpdateSessionRef = React.useRef<(updated: BillSession) => void>(onUpdateSession);
+  latestSessionRef.current = session;
+  latestMemberBillsRef.current = memberBills;
+  latestOnUpdateSessionRef.current = onUpdateSession;
 
   useEffect(() => {
     const unsub = FirebaseService.subscribeAuth((u) => setCurrentUser(u));
@@ -66,6 +129,59 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
   const shareToken = session.paymentHub?.shareToken || '';
   const isActive = session.paymentHub?.isActive ?? false;
+  const isClosed = Boolean(session.paymentHub?.isClosed);
+
+  const triggerAutoVerificationForList = React.useCallback(
+    (list: TransferProofSubmission[], ownerUid: string, token: string) => {
+      const pending = list.filter((p) => p.aiHintStatus === 'not_requested');
+      if (pending.length === 0) return;
+
+      for (const proof of pending) {
+        const expectedAmount =
+          latestMemberBillsRef.current.find((m) => m.memberId === proof.memberId)?.finalTotal || 0;
+        defaultAutoVerificationQueue
+          .processSingleProof({
+            proof,
+            expectedAmount,
+            allProofs: list,
+            getLatestSession: () => latestSessionRef.current,
+            trigger: 'auto',
+            onProofUpdated: (updatedProof) => {
+              setProofs((prev) =>
+                prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
+              );
+              setPreviewProofMeta((prev) =>
+                prev?.proofId === updatedProof.proofId ? updatedProof : prev
+              );
+            },
+            onSessionUpdated: (updatedSession) => {
+              latestSessionRef.current = updatedSession;
+              latestOnUpdateSessionRef.current(updatedSession);
+            },
+          })
+          .then((resolved) => {
+            if (resolved) {
+              setProofs((prev) =>
+                prev.map((p) => (p.proofId === resolved.proofId ? resolved : p))
+              );
+            }
+          })
+          .catch(() => {
+            // Failed status is preserved on proof via onProofUpdated or queue state
+            if (!defaultAutoVerificationQueue.isAnalyzing(ownerUid, token, proof.proofId)) {
+              setProofs((prev) =>
+                prev.map((p) =>
+                  p.proofId === proof.proofId && p.aiInProgress
+                    ? { ...p, aiInProgress: false }
+                    : p
+                )
+              );
+            }
+          });
+      }
+    },
+    []
+  );
 
   const loadProofs = async (token: string) => {
     const owner = FirebaseService.getCurrentUser();
@@ -75,6 +191,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     try {
       const list = await PaymentHubService.fetchOwnerProofs(owner.uid, token);
       setProofs(list);
+      triggerAutoVerificationForList(list, owner.uid, token);
     } catch (err: any) {
       setProofsError(err?.message || 'Gagal memuat daftar bukti transfer.');
     } finally {
@@ -90,10 +207,25 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
-    if (isOpen && shareToken && currentUser) {
-      loadProofs(shareToken);
-    }
-  }, [isOpen, shareToken, currentUser]);
+    if (!isOpen || !shareToken || !currentUser || currentUser.isAnonymous) return;
+    setLoadingProofs(true);
+    setProofsError(null);
+    const unsub = PaymentHubService.subscribeOwnerProofs(
+      currentUser.uid,
+      shareToken,
+      (list) => {
+        setProofs(list);
+        setLoadingProofs(false);
+        setProofsError(null);
+        triggerAutoVerificationForList(list, currentUser.uid, shareToken);
+      },
+      (err) => {
+        setProofsError(err || 'Gagal memuat daftar bukti transfer.');
+        setLoadingProofs(false);
+      }
+    );
+    return () => unsub();
+  }, [isOpen, shareToken, currentUser, triggerAutoVerificationForList]);
 
   if (!isOpen) return null;
 
@@ -156,20 +288,22 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     }
   };
 
-  const handleRegenerate = async () => {
-    if (!shareToken || actionLockRef.current) return;
+  const handleToggleClosed = async () => {
+    if (actionLockRef.current) return;
     actionLockRef.current = true;
-    setBusyAction('regenerate');
+    setBusyAction('close_toggle');
     setErrorMsg(null);
-    setWarningMsg(null);
-    setConfirmRegenerate(false);
+    const nextClosed = !isClosed;
     try {
-      const updated = await PaymentHubService.regenerateHubLink(shareToken, session);
+      const updated = await PaymentHubService.setSessionClosedState(session, nextClosed);
       onUpdateSession(updated);
-      setProofs([]);
-      showFeedback('Link baru berhasil dibuat dan link lama langsung dicabut!');
+      showFeedback(
+        nextClosed
+          ? 'Tagihan ditutup. Ringkasan final & status lunas tetap tersimpan, sementara upload bukti transfer baru dinonaktifkan.'
+          : 'Tagihan dibuka kembali. Pengunjung dapat kembali mengunggah bukti transfer.'
+      );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal membuat ulang link Payment Hub.');
+      setErrorMsg(err?.message || 'Gagal mengubah status tutup tagihan.');
     } finally {
       actionLockRef.current = false;
       setBusyAction(null);
@@ -184,19 +318,72 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       return;
     }
     setProofImagePreviewUrl(dataUrl);
+    setProofInspectionUrl(null);
+    setProofViewMode('original');
     setPreviewProofMeta(proof);
+  };
+
+  const handleSwitchProofViewMode = async (mode: 'original' | 'contrast') => {
+    setProofViewMode(mode);
+    if (mode !== 'contrast' || proofInspectionUrl || !proofImagePreviewUrl) return;
+    setLoadingInspection(true);
+    try {
+      const enhanced = await createEnhancedProofInspectionDataUrl(proofImagePreviewUrl);
+      setProofInspectionUrl(enhanced);
+    } catch {
+      setProofInspectionUrl(proofImagePreviewUrl);
+    } finally {
+      setLoadingInspection(false);
+    }
+  };
+
+  const setCardFeedback = (
+    proofId: string | undefined,
+    type: 'success' | 'error',
+    message: string
+  ) => {
+    if (!proofId) return;
+    setProofActionFeedback((prev) => ({ ...prev, [proofId]: { type, message } }));
+    if (type === 'success') {
+      setTimeout(() => {
+        setProofActionFeedback((prev) => {
+          if (prev[proofId]?.message !== message) return prev;
+          const next = { ...prev };
+          delete next[proofId];
+          return next;
+        });
+      }, 4000);
+    }
   };
 
   const handleReviewProof = async (
     proof: TransferProofSubmission,
     decision: 'approved' | 'rejected'
   ) => {
-    if (!shareToken || !currentUser) return;
-    setBusyAction(`rev_${proof.proofId}`);
+    const activeUser = FirebaseService.getCurrentUser() || currentUser;
+    if (!shareToken) {
+      const msg = 'Payment Hub belum aktif untuk sesi ini.';
+      setErrorMsg(msg);
+      setCardFeedback(proof.proofId, 'error', msg);
+      return;
+    }
+    if (!activeUser || activeUser.isAnonymous) {
+      const msg = 'Login Google pemilik diperlukan untuk meninjau bukti transfer.';
+      setErrorMsg(msg);
+      setCardFeedback(proof.proofId, 'error', msg);
+      return;
+    }
+    setBusyAction(`rev_${proof.proofId}_${decision}`);
     setErrorMsg(null);
+    setProofActionFeedback((prev) => {
+      if (!prev[proof.proofId]) return prev;
+      const next = { ...prev };
+      delete next[proof.proofId];
+      return next;
+    });
     try {
       const updated = await PaymentHubService.reviewProof(
-        currentUser.uid,
+        activeUser.uid,
         shareToken,
         proof,
         decision
@@ -205,60 +392,103 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       if (previewProofMeta?.proofId === proof.proofId) {
         setPreviewProofMeta(updated);
       }
-      showFeedback(
+      const okMsg =
         decision === 'approved'
           ? 'Bukti ditandai valid. Silakan klik Konfirmasi Lunas jika dana sudah masuk.'
-          : 'Bukti ditolak.'
-      );
+          : 'Bukti ditolak.';
+      showFeedback(okMsg);
+      setCardFeedback(proof.proofId, 'success', okMsg);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menyimpan review bukti.');
+      const errText = err?.message || 'Gagal menyimpan review bukti.';
+      setErrorMsg(errText);
+      setCardFeedback(proof.proofId, 'error', errText);
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleRunOptionalAiHint = async (proof: TransferProofSubmission, expectedAmount: number) => {
-    if (!shareToken || !currentUser) return;
+  const handleRunAiVerification = async (
+    proof: TransferProofSubmission,
+    expectedAmount: number,
+    trigger: 'manual_retry' | 'auto_sync' = 'manual_retry'
+  ) => {
+    const activeUser = FirebaseService.getCurrentUser() || currentUser;
+    if (!shareToken || !activeUser || activeUser.isAnonymous) {
+      setErrorMsg('Login Google pemilik diperlukan untuk menjalankan analisis AI.');
+      return;
+    }
     setBusyAction(`ai_${proof.proofId}`);
     setErrorMsg(null);
     try {
-      const updated = await PaymentHubService.requestOptionalAiHintForProof({
-        ownerUid: currentUser.uid,
-        shareToken,
+      const updated = await defaultAutoVerificationQueue.processSingleProof({
         proof,
-        currency: session.currency || 'IDR',
         expectedAmount,
+        allProofs: proofs,
+        getLatestSession: () => latestSessionRef.current,
+        trigger,
+        onProofUpdated: (nextProof) => {
+          setProofs((prev) => prev.map((p) => (p.proofId === nextProof.proofId ? nextProof : p)));
+          if (previewProofMeta?.proofId === nextProof.proofId) {
+            setPreviewProofMeta(nextProof);
+          }
+        },
+        onSessionUpdated: (updatedSession) => {
+          latestSessionRef.current = updatedSession;
+          latestOnUpdateSessionRef.current(updatedSession);
+        },
       });
-      setProofs((prev) => prev.map((p) => (p.proofId === proof.proofId ? updated : p)));
-      if (previewProofMeta?.proofId === proof.proofId) {
-        setPreviewProofMeta(updated);
+
+      if (updated?.verificationReport?.autoApprovedApplied) {
+        showFeedback('Analisis AI selesai: Risiko Rendah — status otomatis diperbarui menjadi Lunas.');
+      } else {
+        showFeedback('Analisis AI selesai. Silakan cek rincian kecocokan di bawah.');
       }
-      showFeedback('Analisa AI selesai (opsional). Konfirmasi lunas tetap manual oleh Anda.');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menjalankan analisa AI opsional.');
+      setErrorMsg(err?.message || 'Gagal menjalankan analisis AI bukti transfer.');
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleExplicitOwnerConfirmPayment = async (memberId: string, nextStatus: PaymentStatus) => {
-    if (!shareToken) return;
+  const handleExplicitOwnerConfirmPayment = async (
+    memberId: string,
+    nextStatus: PaymentStatus,
+    proofId?: string
+  ) => {
+    if (!shareToken) {
+      const msg = 'Payment Hub belum aktif untuk sesi ini.';
+      setErrorMsg(msg);
+      setCardFeedback(proofId, 'error', msg);
+      return;
+    }
     setBusyAction(`pay_${memberId}`);
     setErrorMsg(null);
+    if (proofId) {
+      setProofActionFeedback((prev) => {
+        if (!prev[proofId]) return prev;
+        const next = { ...prev };
+        delete next[proofId];
+        return next;
+      });
+    }
     try {
       const updatedSession = await PaymentHubService.confirmMemberPaymentStatus(
-        session,
+        latestSessionRef.current,
         memberId,
         nextStatus
       );
-      onUpdateSession(updatedSession);
-      showFeedback(
+      latestSessionRef.current = updatedSession;
+      latestOnUpdateSessionRef.current(updatedSession);
+      const okMsg =
         nextStatus === 'manually_paid'
           ? 'Pembayaran anggota dikonfirmasi Lunas!'
-          : 'Status pembayaran dikembalikan ke Belum Bayar.'
-      );
+          : 'Status pembayaran dikembalikan ke Belum Bayar.';
+      showFeedback(okMsg);
+      setCardFeedback(proofId, 'success', okMsg);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal mengonfirmasi status pembayaran.');
+      const errText = err?.message || 'Gagal mengonfirmasi status pembayaran.';
+      setErrorMsg(errText);
+      setCardFeedback(proofId, 'error', errText);
     } finally {
       setBusyAction(null);
     }
@@ -299,24 +529,38 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
           </button>
         </div>
 
-        {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="break-words">{errorMsg}</span>
-          </div>
-        )}
+        {(errorMsg || warningMsg || successMsg) && (
+          <div className="sticky top-0 z-20 space-y-2">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start justify-between gap-2 shadow-sm">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="break-words">{errorMsg}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg(null)}
+                  className="p-0.5 text-rose-500 hover:text-rose-800 rounded cursor-pointer shrink-0"
+                  aria-label="Tutup pesan error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
-        {warningMsg && (
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-            <span className="break-words">{warningMsg}</span>
-          </div>
-        )}
+            {warningMsg && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2 shadow-sm">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span className="break-words">{warningMsg}</span>
+              </div>
+            )}
 
-        {successMsg && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
+            {successMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2 shadow-sm">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{successMsg}</span>
+              </div>
+            )}
           </div>
         )}
 
@@ -376,7 +620,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             {/* Link Controls */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span
                     className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md ${
                       isActive
@@ -386,17 +630,42 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   >
                     {isActive ? 'Link Aktif' : 'Link Nonaktif'}
                   </span>
+                  {isClosed && (
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 inline-flex items-center gap-1">
+                      <Lock className="w-2.5 h-2.5" />
+                      <span>Ditutup (Final)</span>
+                    </span>
+                  )}
                   <span className="text-[11px] text-slate-500">
-                    Token unik acak {shareToken.length} karakter
+                    Token unik {shareToken.length} karakter
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={busyAction === 'close_toggle'}
+                    onClick={handleToggleClosed}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
+                      isClosed
+                        ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+                        : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                    }`}
+                    title={
+                      isClosed
+                        ? 'Buka kembali penerimaan bukti transfer'
+                        : 'Tutup tagihan (simpan ringkasan final & blokir upload bukti baru)'
+                    }
+                  >
+                    {isClosed ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                    <span>{isClosed ? 'Buka Kembali' : 'Tutup Tagihan'}</span>
+                  </button>
+
                   <button
                     type="button"
                     disabled={busyAction === 'toggle'}
                     onClick={handleToggleActive}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
                       isActive
                         ? 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
                         : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
@@ -410,7 +679,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     type="button"
                     disabled={busyAction === 'publish'}
                     onClick={handlePublishOrSync}
-                    className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold rounded-lg flex items-center gap-1"
+                    className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer"
                     title="Sinkronkan ulang perubahan sesi ke Payment Hub"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'publish' ? 'animate-spin' : ''}`} />
@@ -448,6 +717,12 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
               )}
 
+              {isClosed && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] leading-relaxed">
+                  <strong>Mode Tagihan Ditutup:</strong> Pengunjung tetap bisa membuka tautan untuk melihat ringkasan final &amp; riwayat pelunasan, namun upload bukti transfer baru diblokir. Menghapus tagihan akan otomatis menonaktifkan tautan ini.
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                 <div className="flex items-center gap-2">
                   <a
@@ -474,47 +749,18 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     <span>Buka Tampilan Publik</span>
                   </button>
                 </div>
-
-                {!confirmRegenerate ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRegenerate(true)}
-                    className="text-xs font-bold text-rose-600 hover:underline"
-                  >
-                    Buat Link Baru (Regenerasi)
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-xl">
-                    <span className="text-[11px] font-bold text-rose-800">Link lama akan mati!</span>
-                    <button
-                      type="button"
-                      disabled={busyAction === 'regenerate'}
-                      onClick={handleRegenerate}
-                      className="px-2 py-0.5 bg-rose-600 text-white text-[11px] font-bold rounded-lg"
-                    >
-                      Ya, Ganti
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRegenerate(false)}
-                      className="px-2 py-0.5 bg-white text-slate-700 text-[11px] font-semibold rounded-lg border border-slate-200"
-                    >
-                      Batal
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
 
             {/* Incoming Proofs Review Section */}
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
                     Bukti Transfer Masuk ({proofs.length})
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    Validasi foto bukti terpisah dari konfirmasi lunas. Status Lunas tetap wajib dikonfirmasi Anda.
+                    AI otomatis memverifikasi bukti masuk. Risiko Rendah otomatis Lunas; Risiko Sedang/Tinggi ditahan untuk review pemilik.
                   </p>
                 </div>
                 <button
@@ -527,6 +773,62 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   <span>Muat Ulang</span>
                 </button>
               </div>
+
+              {proofs.length > 0 && (() => {
+                const analyzingCount = proofs.filter(
+                  (p) =>
+                    p.aiInProgress ||
+                    (currentUser
+                      ? defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, p.proofId)
+                      : false)
+                ).length;
+                const autoApprovedCount = proofs.filter(
+                  (p) => p.verificationReport?.autoApprovedApplied || p.verificationReport?.decision === 'auto_approved_lunas'
+                ).length;
+                const manualReviewCount = proofs.filter(
+                  (p) => p.verificationReport?.decision === 'manual_review'
+                ).length;
+                const failedAiCount = proofs.filter(
+                  (p) =>
+                    !p.aiInProgress &&
+                    (p.aiHintStatus === 'unavailable' || p.aiHintStatus === 'rate_limited') &&
+                    !p.verificationReport
+                ).length;
+
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                    {analyzingCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-bold">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        {analyzingCount} sedang dianalisis AI
+                      </span>
+                    )}
+                    {autoApprovedCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold">
+                        <ShieldCheck className="w-3 h-3" />
+                        {autoApprovedCount} Auto-Lunas
+                      </span>
+                    )}
+                    {manualReviewCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">
+                        <Clock className="w-3 h-3" />
+                        {manualReviewCount} Perlu Review Pemilik
+                      </span>
+                    )}
+                    {failedAiCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold">
+                        <AlertCircle className="w-3 h-3" />
+                        {failedAiCount} Gagal Analisis (Bisa Coba Lagi)
+                      </span>
+                    )}
+                    {analyzingCount === 0 && autoApprovedCount === 0 && manualReviewCount === 0 && failedAiCount === 0 && (
+                      <span className="text-slate-600 font-medium">
+                        Memantau bukti transfer masuk secara otomatis...
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {proofsError && (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
@@ -545,10 +847,55 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   Belum ada bukti transfer yang diunggah pengunjung melalui Payment Hub.
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {proofs.map((proof) => {
                     const memberRow = memberBills.find((m) => m.memberId === proof.memberId);
                     const memberPaid = memberRow?.paymentStatus === 'manually_paid' || memberRow?.isPayer;
+                    const expectedAmount = memberRow?.finalTotal || 0;
+                    const duplicateHashSiblings = proofs.filter(
+                      (p) =>
+                        p.proofId !== proof.proofId &&
+                        p.payloadSha256 &&
+                        p.payloadSha256 === proof.payloadSha256
+                    );
+                    const report: ProofVerificationReport | null = proof.verificationReport || null;
+                    const isAnalyzingThis = Boolean(
+                      proof.aiInProgress ||
+                        busyAction === `ai_${proof.proofId}` ||
+                        (currentUser &&
+                          defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, proof.proofId))
+                    );
+                    const hasAiFailure =
+                      !isAnalyzingThis &&
+                      (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited');
+                    const riskLevel =
+                      report?.riskLevel ||
+                      (report?.verdict === 'high_fraud_risk'
+                        ? 'high'
+                        : report?.verdict === 'likely_valid'
+                          ? 'low'
+                          : 'medium');
+                    const isAutoLunas = Boolean(
+                      report?.autoApprovedApplied || report?.decision === 'auto_approved_lunas'
+                    );
+                    const fieldEvaluations =
+                      report?.fieldEvaluations && report.fieldEvaluations.length > 0
+                        ? report.fieldEvaluations
+                        : report
+                          ? [
+                              ...report.matchedFields.map((m) => ({ ...m, state: m.state || ('MATCH' as FieldMatchState) })),
+                              ...report.mismatchedFields.map((m) => ({
+                                ...m,
+                                state: m.state || ('MISMATCH' as FieldMatchState),
+                              })),
+                              ...(report.notAvailableFields || []).map((m) => ({
+                                ...m,
+                                state: m.state || ('NOT AVAILABLE' as FieldMatchState),
+                              })),
+                            ]
+                          : [];
+                    const ocrExpanded = Boolean(expandedOcrProofIds[proof.proofId]);
+                    const historyExpanded = Boolean(expandedHistoryProofIds[proof.proofId]);
 
                     return (
                       <div
@@ -557,7 +904,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="space-y-0.5">
-                            <div className="flex items-center gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-bold text-sm text-slate-900">
                                 {proof.memberName}
                               </span>
@@ -566,15 +913,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   proof.status === 'approved'
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : proof.status === 'rejected'
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : 'bg-amber-100 text-amber-900'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-900'
                                 }`}
                               >
                                 {proof.status === 'approved'
                                   ? 'Bukti Valid'
                                   : proof.status === 'rejected'
-                                  ? 'Bukti Ditolak'
-                                  : 'Menunggu Review'}
+                                    ? 'Bukti Ditolak'
+                                    : 'Menunggu Review'}
                               </span>
                               <span
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded ${
@@ -583,12 +930,21 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
-                                Status Tagihan: {memberPaid ? 'Lunas' : 'Belum Lunas'}
+                                Tagihan: {memberPaid ? 'Lunas' : 'Belum Lunas'}
                               </span>
+                              {report?.autoApprovedApplied && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-600 text-white inline-flex items-center gap-1">
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  Auto-Lunas AI
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-400">
                               {new Date(proof.submittedAt).toLocaleString('id-ID')} •{' '}
-                              {Math.round(proof.sizeBytes / 1024)} KB
+                              {Math.round(proof.sizeBytes / 1024)} KB • Tagihan:{' '}
+                              <span className="font-semibold text-slate-600">
+                                {formatCurrency(expectedAmount, session.currency)}
+                              </span>
                               {proof.senderNote ? ` • "${proof.senderNote}"` : ''}
                             </div>
                           </div>
@@ -597,7 +953,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             type="button"
                             disabled={busyAction === `img_${proof.proofId}`}
                             onClick={() => handleViewProofImage(proof)}
-                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1 shrink-0"
+                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5 shrink-0"
                           >
                             {busyAction === `img_${proof.proofId}` ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -608,66 +964,587 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           </button>
                         </div>
 
-                        {proof.aiHintStatus === 'available' && proof.aiHint ? (
-                          <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-950 flex items-start gap-2">
-                            <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
-                            <div className="space-y-0.5">
-                              <div className="font-bold text-[11px]">
-                                Catatan AI (Bantu Catat):{' '}
-                                {proof.aiHint.detectedAmount != null
-                                  ? formatCurrency(proof.aiHint.detectedAmount, session.currency)
-                                  : 'Nominal tidak terbaca'}{' '}
-                                {proof.aiHint.detectedBankOrWallet
-                                  ? `(${proof.aiHint.detectedBankOrWallet})`
-                                  : ''}
-                              </div>
-                              {proof.aiHint.notes && (
-                                <div className="text-[11px] text-slate-600">{proof.aiHint.notes}</div>
-                              )}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
-                            <span className="text-[11px] text-slate-500">
-                              Analisa AI opsional (gambar hanya dikirim ke AI jika Anda klik tombol di samping).
+                        {/* Live Auto-Analysis Progress Indicator */}
+                        {isAnalyzingThis && (
+                          <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                            <span className="font-semibold">
+                              AI sedang menganalisis bukti transfer secara otomatis...
                             </span>
+                          </div>
+                        )}
+
+                        {/* Error banner with explicit retry button */}
+                        {hasAiFailure && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                              <div>
+                                <span className="font-bold">Analisis AI gagal / tertunda: </span>
+                                <span className="break-words">
+                                  {proof.aiLastError ||
+                                    'Layanan analisis sedang sibuk atau koneksi terputus. Silakan coba lagi.'}
+                                </span>
+                              </div>
+                            </div>
                             <button
                               type="button"
-                              disabled={busyAction === `ai_${proof.proofId}`}
-                              onClick={() =>
-                                handleRunOptionalAiHint(proof, memberRow?.finalTotal || 0)
-                              }
-                              className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
+                              disabled={isAnalyzingThis}
+                              onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
+                              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
                             >
-                              {busyAction === `ai_${proof.proofId}` ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Sparkles className="w-3 h-3" />
-                              )}
-                              <span>Analisa AI (Opsional)</span>
+                              <RefreshCw className="w-3 h-3" />
+                              <span>Coba Lagi Analisis</span>
                             </button>
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-100">
-                          <div className="flex items-center gap-1.5">
+                        {/* Instant client-side SHA-256 duplicate alert */}
+                        {duplicateHashSiblings.length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2">
+                            <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div>
+                              <span className="font-extrabold">Peringatan Duplikat Gambar (SHA-256):</span>{' '}
+                              <span>
+                                File gambar identik juga diunggah pada {duplicateHashSiblings.length} bukti lain (
+                                {duplicateHashSiblings.map((d) => d.memberName).join(', ')}).
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Full Structured AI Verification Report */}
+                        {report ? (
+                          <div
+                            className={`p-3 rounded-xl border space-y-2.5 text-xs ${
+                              riskLevel === 'high'
+                                ? 'bg-rose-50/70 border-rose-200'
+                                : riskLevel === 'medium'
+                                  ? 'bg-amber-50/70 border-amber-200'
+                                  : 'bg-emerald-50/60 border-emerald-200'
+                            }`}
+                          >
+                            {/* Decision Tier Header + Re-analyze */}
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {riskLevel === 'high' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white font-extrabold text-[11px]">
+                                    <ShieldAlert className="w-3.5 h-3.5" />
+                                    Risiko Tinggi • Review Ketat Pemilik
+                                  </span>
+                                ) : riskLevel === 'medium' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white font-extrabold text-[11px]">
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    Risiko Sedang • Menunggu Verifikasi
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[11px]">
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    {isAutoLunas ? 'Risiko Rendah • Otomatis Lunas' : 'Risiko Rendah • Kemungkinan Sesuai'}
+                                  </span>
+                                )}
+                                <span className="text-[11px] font-bold text-slate-700">
+                                  Risiko: {report.riskScore}% • OCR: {report.confidenceScore}%
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={isAnalyzingThis}
+                                onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
+                                className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${isAnalyzingThis ? 'animate-spin' : ''}`} />
+                                <span>Analisa Ulang</span>
+                              </button>
+                            </div>
+
+                            {/* Explainable Decision Rationale */}
+                            {report.decisionReason && (
+                              <div className="bg-white/90 rounded-lg px-2.5 py-2 border border-slate-200/80 text-[11px] text-slate-800 leading-relaxed">
+                                <span className="font-extrabold text-slate-900">Keputusan AI: </span>
+                                {report.decisionReason}
+                              </div>
+                            )}
+
+                            {/* Separate Risk & OCR Confidence Score Bars */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="bg-white/80 rounded-lg p-2 border border-slate-200/80">
+                                <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-1">
+                                  <span>
+                                    Skor Risiko ({riskLevel === 'high' ? 'Tinggi' : riskLevel === 'medium' ? 'Sedang' : 'Rendah'})
+                                  </span>
+                                  <span>{report.riskScore}/100</span>
+                                </div>
+                                <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full ${
+                                      riskLevel === 'high'
+                                        ? 'bg-rose-600'
+                                        : riskLevel === 'medium'
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                    }`}
+                                    style={{ width: `${report.riskScore}%` }}
+                                  />
+                                </div>
+                              </div>
+                              <div className="bg-white/80 rounded-lg p-2 border border-slate-200/80">
+                                <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-1">
+                                  <span>Keyakinan Baca OCR</span>
+                                  <span>{report.confidenceScore}/100</span>
+                                </div>
+                                <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-indigo-600"
+                                    style={{ width: `${report.confidenceScore}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Complete Multi-Field Extracted Transaction Grid */}
+                            <div className="bg-white/90 rounded-lg p-2.5 border border-slate-200/80 space-y-2">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                Detail Ekstraksi Bukti (Tanpa Fabrikasi)
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 text-[11px]">
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Nominal Pokok</div>
+                                  <div className="font-extrabold text-slate-900">
+                                    {(report.extracted.transactionAmount ?? report.extracted.detectedAmount) != null
+                                      ? formatCurrency(
+                                          (report.extracted.transactionAmount ?? report.extracted.detectedAmount)!,
+                                          report.extracted.currency || session.currency
+                                        )
+                                      : 'Tidak terbaca'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Biaya Admin / Total</div>
+                                  <div className="font-semibold text-slate-800">
+                                    {report.extracted.adminFee != null
+                                      ? `+${formatCurrency(
+                                          report.extracted.adminFee,
+                                          report.extracted.currency || session.currency
+                                        )}`
+                                      : '—'}
+                                    {report.extracted.totalAmount != null
+                                      ? ` • Total ${formatCurrency(
+                                          report.extracted.totalAmount,
+                                          report.extracted.currency || session.currency
+                                        )}`
+                                      : ''}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Metode / Kanal</div>
+                                  <div className="font-bold text-slate-800 truncate">
+                                    {report.extracted.paymentMethod || 'Tidak tersedia'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Pembayar (Lengkap / Singkat)</div>
+                                  <div className="font-semibold text-slate-800 break-words">
+                                    {report.extracted.payerFullName ||
+                                      report.extracted.senderName ||
+                                      'Tidak tercantum'}
+                                    {report.extracted.payerShortName &&
+                                    report.extracted.payerShortName !== report.extracted.payerFullName
+                                      ? ` (${report.extracted.payerShortName})`
+                                      : ''}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">PAN / Masked PAN</div>
+                                  <div className="font-mono text-[10px] text-slate-700 break-words">
+                                    {report.extracted.panOrMaskedPan || 'Tidak tersedia'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Merchant QRIS / Penerima</div>
+                                  <div className="font-semibold text-slate-800 break-words">
+                                    {report.extracted.qrisMerchantName ||
+                                      report.extracted.recipientName ||
+                                      'Tidak tersedia'}
+                                    {report.extracted.destinationAccount
+                                      ? ` (${report.extracted.destinationAccount})`
+                                      : ''}
+                                  </div>
+                                </div>
+                                {report.extracted.merchantDetail && (
+                                  <div className="col-span-2 sm:col-span-3">
+                                    <div className="text-slate-400 font-semibold">Detail / Lokasi Merchant</div>
+                                    <div className="text-slate-700">{report.extracted.merchantDetail}</div>
+                                  </div>
+                                )}
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Status di Gambar</div>
+                                  <div className="font-bold text-slate-800">
+                                    {report.extracted.transactionStatus || 'Tidak tersedia'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">Tanggal &amp; Waktu</div>
+                                  <div className="font-mono text-[10px] text-slate-700">
+                                    {report.extracted.transactionTimestamp ||
+                                      [report.extracted.transactionDate, report.extracted.transactionTime]
+                                        .filter(Boolean)
+                                        .join(' ') ||
+                                      'Tidak tersedia'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400 font-semibold">No. Referensi / Trx ID</div>
+                                  <div className="font-mono text-[10px] text-slate-700 break-all">
+                                    {[
+                                      report.extracted.referenceNumber,
+                                      report.extracted.transactionId,
+                                      report.extracted.transactionCode,
+                                    ]
+                                      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+                                      .join(' • ') ||
+                                      report.extracted.transactionReference ||
+                                      'Tidak tersedia'}
+                                  </div>
+                                </div>
+                                {report.extracted.transactionNote && (
+                                  <div className="col-span-2 sm:col-span-3">
+                                    <div className="text-slate-400 font-semibold">Catatan Transaksi</div>
+                                    <div className="text-slate-700 italic">&ldquo;{report.extracted.transactionNote}&rdquo;</div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {report.extracted.additionalMetadata &&
+                                Object.keys(report.extracted.additionalMetadata).length > 0 && (
+                                  <div className="pt-1.5 border-t border-slate-100 flex flex-wrap gap-1.5 text-[10px]">
+                                    {Object.entries(report.extracted.additionalMetadata).map(([k, v]) => (
+                                      <span
+                                        key={k}
+                                        className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200"
+                                      >
+                                        <span className="font-bold">{k}:</span> {v}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                            </div>
+
+                            {/* Bill Comparison Summary */}
+                            {report.billComparisonSummary && (
+                              <div className="bg-white/80 rounded-lg px-2.5 py-2 border border-slate-200/80 text-[11px] space-y-0.5">
+                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                  Data Pembanding Bill
+                                </div>
+                                <div className="text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                                  <span>
+                                    Anggota: <strong>{report.billComparisonSummary.memberName || proof.memberName}</strong>
+                                  </span>
+                                  <span>
+                                    Tagihan:{' '}
+                                    <strong>
+                                      {formatCurrency(
+                                        report.billComparisonSummary.expectedAmount,
+                                        report.billComparisonSummary.currency || session.currency
+                                      )}
+                                    </strong>
+                                  </span>
+                                  {report.billComparisonSummary.billDates &&
+                                    report.billComparisonSummary.billDates.length > 0 && (
+                                      <span>
+                                        Tgl Struk/Bill:{' '}
+                                        <strong>{report.billComparisonSummary.billDates.join(', ')}</strong>
+                                      </span>
+                                    )}
+                                  {report.billComparisonSummary.merchantOrRecipientExpected &&
+                                    report.billComparisonSummary.merchantOrRecipientExpected.length > 0 && (
+                                      <span className="w-full text-[10px] text-slate-600">
+                                        Tujuan Sesi: {report.billComparisonSummary.merchantOrRecipientExpected.join(' • ')}
+                                      </span>
+                                    )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Per-field Evaluations: MATCH vs MISMATCH vs NOT AVAILABLE */}
+                            {fieldEvaluations.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
+                                  Evaluasi Kecocokan Per Field
+                                </div>
+                                <div className="space-y-1">
+                                  {fieldEvaluations.map((ev, idx) => {
+                                    const state: FieldMatchState = ev.state || 'NOT AVAILABLE';
+                                    const badge = MATCH_STATE_BADGE[state];
+                                    return (
+                                      <div
+                                        key={`${ev.field}_${idx}`}
+                                        className="bg-white/90 rounded-lg px-2.5 py-1.5 border border-slate-200/80 text-[11px] flex items-start justify-between gap-2"
+                                      >
+                                        <div className="min-w-0 space-y-0.5">
+                                          <div className="font-bold text-slate-900">
+                                            {ev.label}
+                                            {ev.matchConfidence === 'contextual_partial' && (
+                                              <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-sky-100 text-sky-800">
+                                                Parsial / Kontekstual
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="text-slate-600">{ev.detail}</div>
+                                          {(ev.expected || ev.observed) && (
+                                            <div className="text-[10px] text-slate-500">
+                                              {ev.expected ? `Bill: ${ev.expected} • ` : ''}
+                                              Terbaca: {ev.observed}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <span
+                                          className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
+                                        >
+                                          {badge.label}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Suspicious Indicators */}
+                            {report.suspiciousIndicators.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                                  Indikator Risiko / Anomali ({report.suspiciousIndicators.length})
+                                </div>
+                                <div className="space-y-1">
+                                  {report.suspiciousIndicators.map((ind, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="bg-white rounded-lg p-2 border border-rose-200/80 text-[11px] space-y-0.5"
+                                    >
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span
+                                          className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded ${
+                                            ind.severity === 'high'
+                                              ? 'bg-rose-100 text-rose-800'
+                                              : ind.severity === 'medium'
+                                                ? 'bg-amber-100 text-amber-800'
+                                                : 'bg-slate-100 text-slate-700'
+                                          }`}
+                                        >
+                                          {INDICATOR_CATEGORY_LABELS[ind.category]}
+                                        </span>
+                                        <span className="font-bold text-slate-900">{ind.title}</span>
+                                      </div>
+                                      <div className="text-slate-600">{ind.explanation}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Verbatim OCR Text Toggle & Analysis History */}
+                            <div className="flex flex-wrap gap-2">
+                              {report.extracted.rawExtractedText && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedOcrProofIds((prev) => ({
+                                      ...prev,
+                                      [proof.proofId]: !prev[proof.proofId],
+                                    }))
+                                  }
+                                  className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1"
+                                >
+                                  <FileText className="w-3 h-3 text-slate-500" />
+                                  <span>{ocrExpanded ? 'Sembunyikan Teks Asli OCR' : 'Lihat Teks Asli OCR'}</span>
+                                  {ocrExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+
+                              {report.analysisHistory && report.analysisHistory.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedHistoryProofIds((prev) => ({
+                                      ...prev,
+                                      [proof.proofId]: !prev[proof.proofId],
+                                    }))
+                                  }
+                                  className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1"
+                                >
+                                  <History className="w-3 h-3 text-slate-500" />
+                                  <span>Riwayat Analisis ({report.analysisHistory.length})</span>
+                                  {historyExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+
+                            {ocrExpanded && report.extracted.rawExtractedText && (
+                              <pre className="bg-slate-900 text-slate-100 rounded-lg p-2.5 text-[10px] font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                                {report.extracted.rawExtractedText}
+                              </pre>
+                            )}
+
+                            {historyExpanded && report.analysisHistory && (
+                              <div className="bg-white/90 rounded-lg p-2 border border-slate-200 space-y-1 text-[10px]">
+                                {report.analysisHistory.map((h, i) => (
+                                  <div
+                                    key={i}
+                                    className="flex items-center justify-between gap-2 border-b last:border-b-0 border-slate-100 pb-1 last:pb-0"
+                                  >
+                                    <span className="text-slate-600">
+                                      {new Date(h.analyzedAt).toLocaleString('id-ID')} • {h.trigger}
+                                    </span>
+                                    <span className="font-bold text-slate-800">
+                                      {h.riskLevel.toUpperCase()} ({h.riskScore}%) →{' '}
+                                      {h.autoApprovedLunas ? 'Auto-Lunas' : 'Manual Review'}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Recommended Action & Honest Limitation Disclaimer */}
+                            <div className="bg-slate-900 text-slate-100 rounded-lg p-2.5 space-y-1 text-[11px]">
+                              <div>
+                                <strong className="text-sky-300">Saran Tindakan:</strong>{' '}
+                                {report.recommendedAction}
+                              </div>
+                              <div className="text-[10px] text-slate-300 border-t border-slate-700 pt-1">
+                                {report.advisoryDisclaimer}
+                              </div>
+                            </div>
+                          </div>
+                        ) : proof.aiHintStatus === 'available' && proof.aiHint ? (
+                          <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-950 flex items-start justify-between gap-2 flex-wrap">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                              <div className="space-y-0.5">
+                                <div className="font-bold text-[11px]">
+                                  Ringkasan AI (Tersinkron):{' '}
+                                  {proof.aiHint.detectedAmount != null
+                                    ? formatCurrency(proof.aiHint.detectedAmount, session.currency)
+                                    : 'Nominal tidak terbaca'}{' '}
+                                  {proof.aiHint.detectedBankOrWallet
+                                    ? `(${proof.aiHint.detectedBankOrWallet})`
+                                    : ''}
+                                </div>
+                                {proof.aiHint.notes && (
+                                  <div className="text-[11px] text-slate-600">{proof.aiHint.notes}</div>
+                                )}
+                              </div>
+                            </div>
                             <button
                               type="button"
-                              disabled={busyAction === `rev_${proof.proofId}`}
-                              onClick={() => handleReviewProof(proof, 'approved')}
-                              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1"
+                              disabled={isAnalyzingThis}
+                              onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
+                              className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
                             >
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>Tandai Bukti Valid</span>
+                              {isAnalyzingThis ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3 h-3" />
+                              )}
+                              <span>Laporan Lengkap</span>
+                            </button>
+                          </div>
+                        ) : !isAnalyzingThis && !hasAiFailure ? (
+                          <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 flex-wrap">
+                            <span className="text-[11px] text-slate-600">
+                              Menunggu antrean analisis AI otomatis untuk bukti ini.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isAnalyzingThis}
+                              onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
+                              className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>Jalankan Sekarang</span>
+                            </button>
+                          </div>
+                        ) : null}
+
+                        {proofActionFeedback[proof.proofId] && (
+                          <div
+                            className={`p-2 rounded-lg text-[11px] font-medium flex items-start gap-1.5 border ${
+                              proofActionFeedback[proof.proofId].type === 'error'
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            {proofActionFeedback[proof.proofId].type === 'error' ? (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            )}
+                            <span className="break-words">{proofActionFeedback[proof.proofId].message}</span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-100">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={
+                                busyAction === `rev_${proof.proofId}_approved` ||
+                                busyAction === `rev_${proof.proofId}_rejected`
+                              }
+                              onClick={() => handleReviewProof(proof, 'approved')}
+                              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                proof.status === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              {busyAction === `rev_${proof.proofId}_approved` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
+                              )}
+                              <span>
+                                {busyAction === `rev_${proof.proofId}_approved`
+                                  ? 'Menyimpan...'
+                                  : proof.status === 'approved'
+                                    ? 'Bukti Valid ✓'
+                                    : 'Tandai Bukti Valid'}
+                              </span>
                             </button>
                             <button
                               type="button"
-                              disabled={busyAction === `rev_${proof.proofId}`}
+                              disabled={
+                                busyAction === `rev_${proof.proofId}_approved` ||
+                                busyAction === `rev_${proof.proofId}_rejected`
+                              }
                               onClick={() => handleReviewProof(proof, 'rejected')}
-                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold rounded-lg flex items-center gap-1"
+                              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                proof.status === 'rejected'
+                                  ? 'bg-rose-600 text-white border-rose-600'
+                                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                              }`}
                             >
-                              <XCircle className="w-3 h-3" />
-                              <span>Tolak</span>
+                              {busyAction === `rev_${proof.proofId}_rejected` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <XCircle className="w-3 h-3" />
+                              )}
+                              <span>
+                                {busyAction === `rev_${proof.proofId}_rejected`
+                                  ? 'Menyimpan...'
+                                  : proof.status === 'rejected'
+                                    ? 'Ditolak'
+                                    : 'Tolak'}
+                              </span>
                             </button>
                           </div>
 
@@ -676,12 +1553,24 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               type="button"
                               disabled={busyAction === `pay_${proof.memberId}`}
                               onClick={() =>
-                                handleExplicitOwnerConfirmPayment(proof.memberId, 'manually_paid')
+                                handleExplicitOwnerConfirmPayment(
+                                  proof.memberId,
+                                  'manually_paid',
+                                  proof.proofId
+                                )
                               }
-                              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shadow-2xs"
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                              <Check className="w-3 h-3" />
-                              <span>Konfirmasi Lunas</span>
+                              {busyAction === `pay_${proof.memberId}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Check className="w-3 h-3" />
+                              )}
+                              <span>
+                                {busyAction === `pay_${proof.memberId}`
+                                  ? 'Menyimpan...'
+                                  : 'Konfirmasi Lunas'}
+                              </span>
                             </button>
                           )}
                         </div>
@@ -731,13 +1620,22 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               isPaid ? 'unpaid' : 'manually_paid'
                             )
                           }
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                             isPaid
                               ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                               : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
                           }`}
                         >
-                          {isPaid ? '✓ Lunas (Batalkan)' : 'Konfirmasi Lunas'}
+                          {busyAction === `pay_${m.memberId}` && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>
+                            {busyAction === `pay_${m.memberId}`
+                              ? 'Menyimpan...'
+                              : isPaid
+                                ? '✓ Lunas (Batalkan)'
+                                : 'Konfirmasi Lunas'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -749,10 +1647,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         )}
       </div>
 
-      {/* Private Proof Image Preview Overlay */}
+      {/* Private Proof Image Preview & Contrast Inspection Overlay */}
       {proofImagePreviewUrl && previewProofMeta && (
         <div className="fixed inset-0 z-[60] bg-slate-950/80 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <div className="text-sm font-bold text-slate-900">
                 Bukti Transfer • {previewProofMeta.memberName}
@@ -761,6 +1659,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 type="button"
                 onClick={() => {
                   setProofImagePreviewUrl(null);
+                  setProofInspectionUrl(null);
                   setPreviewProofMeta(null);
                 }}
                 className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
@@ -768,13 +1667,58 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="max-h-[65vh] overflow-auto bg-slate-100 rounded-xl flex items-center justify-center">
-              <img
-                src={proofImagePreviewUrl}
-                alt="Bukti transfer"
-                className="max-w-full h-auto object-contain"
-              />
+
+            <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => handleSwitchProofViewMode('original')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                  proofViewMode === 'original'
+                    ? 'bg-slate-800 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Foto Bukti Asli</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchProofViewMode('contrast')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                  proofViewMode === 'contrast'
+                    ? 'bg-sky-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                <span>Inspeksi Kontras</span>
+              </button>
             </div>
+
+            {proofViewMode === 'contrast' && (
+              <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5">
+                Mode kontras &amp; ketajaman tepi membantu memeriksa teks buram, blok tempelan, atau angka yang tampak tidak rata.
+              </div>
+            )}
+
+            {loadingInspection && proofViewMode === 'contrast' ? (
+              <div className="py-12 text-center space-y-2">
+                <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
+                <p className="text-xs text-slate-500">Menyiapkan tampilan inspeksi kontras...</p>
+              </div>
+            ) : (
+              <div className="max-h-[62vh] overflow-auto bg-slate-100 rounded-xl flex items-center justify-center p-2 border border-slate-200">
+                <img
+                  src={
+                    proofViewMode === 'contrast' && proofInspectionUrl
+                      ? proofInspectionUrl
+                      : proofImagePreviewUrl
+                  }
+                  alt="Bukti transfer"
+                  className="max-w-full h-auto object-contain rounded-lg"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

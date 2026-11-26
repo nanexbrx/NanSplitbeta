@@ -1,11 +1,14 @@
 import {
   doc,
   getDoc,
+  updateDoc,
+  deleteDoc,
   onSnapshot,
   writeBatch,
   collection,
   getDocs,
-  deleteDoc,
+  query,
+  where,
 } from 'firebase/firestore';
 import {
   getDatabase,
@@ -13,7 +16,7 @@ import {
   get as rtdbGet,
   set as rtdbSet,
   update as rtdbUpdate,
-  remove as rtdbRemove,
+  onValue as rtdbOnValue,
   type Database,
 } from 'firebase/database';
 import {
@@ -21,6 +24,9 @@ import {
   rtdb,
   firebaseApp,
   firebaseProjectId,
+  firebaseApiKey,
+  firebaseAppId,
+  firestoreDatabaseId,
   rtdbDatabaseUrl,
   FirebaseService,
   OperationType,
@@ -31,15 +37,23 @@ import {
 import { StorageService } from './storage';
 import {
   ReceiptImageStore,
+  blobToDataUrl,
   compressImageToJpegLimit,
+  getOriginalReceiptImageKey,
   MAX_STORAGE_IMAGE_BYTES,
 } from './receiptImageStore';
 import { calculateSessionBill } from './calculationEngine';
 import { DEFAULT_PUBLIC_HUB_ORIGIN, isAiStudioPreviewHost } from '../utils/hubRoute';
 import {
+  shouldApplyAutoApproveLunas,
+  PROOF_ADVISORY_DISCLAIMER,
+} from '../../server/paymentHubHelpers';
+import {
   BillSession,
   PaymentStatus,
+  ProofAnalysisHistoryEntry,
   ProofReviewStatus,
+  ProofVerificationReport,
   PublicHubMemberSummary,
   PublicHubReceiptMeta,
   PublicMemberPaymentDetail,
@@ -54,6 +68,7 @@ const PROOF_SLOTS = ['slot_1', 'slot_2', 'slot_3'] as const;
 // Bounded in-memory caches to keep RTDB reads one-shot & bandwidth minimal on Spark
 const receiptImageCache = new Map<string, string>();
 const proofImageCache = new Map<string, string>();
+const proofErrorCache = new Map<string, string>();
 
 function setBoundedCache(cache: Map<string, string>, key: string, val: string, maxEntries = 60) {
   if (cache.has(key)) {
@@ -176,6 +191,7 @@ async function fetchWithTimeout(
 
 const RTDB_REACHABLE_CACHE_TTL_MS = 60_000;
 let cachedActiveRtdb: Database | null = null;
+let cachedActiveRtdbUrl: string = rtdbDatabaseUrl;
 let cachedActiveRtdbAt = 0;
 let inFlightRtdbProbe: Promise<Database> | null = null;
 
@@ -222,11 +238,13 @@ export async function resolveActiveRtdb(): Promise<Database> {
     const primaryStatus = await probeRtdbEndpoint(rtdbDatabaseUrl, 3500);
     if (primaryStatus === 'ok') {
       cachedActiveRtdb = rtdb;
+      cachedActiveRtdbUrl = rtdbDatabaseUrl;
       cachedActiveRtdbAt = Date.now();
       return rtdb;
     }
     if (primaryStatus === 'network-error') {
       // Fall back to default SDK instance when offline/fetch blocked rather than falsely claiming 404
+      cachedActiveRtdbUrl = rtdbDatabaseUrl;
       return rtdb;
     }
 
@@ -249,6 +267,7 @@ export async function resolveActiveRtdb(): Promise<Database> {
     if (activeCandidate) {
       const discoveredDb = getDatabase(firebaseApp, activeCandidate.url);
       cachedActiveRtdb = discoveredDb;
+      cachedActiveRtdbUrl = activeCandidate.url;
       cachedActiveRtdbAt = Date.now();
       return discoveredDb;
     }
@@ -266,6 +285,408 @@ export async function resolveActiveRtdb(): Promise<Database> {
     return await inFlightRtdbProbe;
   } finally {
     inFlightRtdbProbe = null;
+  }
+}
+
+function getFirestoreRestDocsBase(): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseProjectId
+  )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents`;
+}
+
+function buildFirestoreRestHeaders(
+  idToken: string,
+  appCheckToken?: string | null,
+  includeJsonContentType = true
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+    'X-Firebase-GMPID': firebaseAppId,
+  };
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+  return headers;
+}
+
+async function createFirestoreRestError(resp: Response, stageLabel: string): Promise<Error & { code?: string; isDefinitiveRuleOrAuthError?: boolean }> {
+  const body = await resp.json().catch(() => ({}));
+  const apiErr = Array.isArray(body) ? body[0]?.error : body?.error;
+  const statusStr = String(apiErr?.status || '').toUpperCase();
+  const message = String(apiErr?.message || resp.statusText || `HTTP ${resp.status} saat ${stageLabel}`);
+  const err: any = new Error(message);
+
+  if (resp.status === 403 || statusStr === 'PERMISSION_DENIED') {
+    err.code = 'permission-denied';
+    err.isDefinitiveRuleOrAuthError = true;
+  } else if (resp.status === 404 || statusStr === 'NOT_FOUND') {
+    err.code = 'not-found';
+    err.isDefinitiveRuleOrAuthError = true;
+  } else if (resp.status === 401 || statusStr === 'UNAUTHENTICATED') {
+    err.code = 'unauthenticated';
+    err.isDefinitiveRuleOrAuthError = true;
+  } else if (resp.status === 429 || statusStr === 'RESOURCE_EXHAUSTED') {
+    err.code = 'resource-exhausted';
+  } else if (resp.status === 503 || statusStr === 'UNAVAILABLE') {
+    err.code = 'unavailable';
+  } else if (resp.status === 504 || statusStr === 'DEADLINE_EXCEEDED') {
+    err.code = 'deadline-exceeded';
+  } else {
+    err.code = statusStr ? statusStr.toLowerCase().replace(/_/g, '-') : `http-${resp.status}`;
+  }
+  return err;
+}
+
+function extractRestStringField(fields: Record<string, any> | undefined, key: string): string {
+  const val = fields?.[key];
+  if (val && typeof val.stringValue === 'string') {
+    return val.stringValue;
+  }
+  return '';
+}
+
+function extractDocIdFromRestName(name: string | undefined): string {
+  if (!name) return '';
+  const idx = name.lastIndexOf('/');
+  return idx >= 0 ? name.slice(idx + 1) : name;
+}
+
+async function firestoreRestQueryByStringField(params: {
+  collectionId: string;
+  fieldPath: string;
+  value: string;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<Array<{ docId: string; fields: Record<string, any> }>> {
+  const base = getFirestoreRestDocsBase();
+  const url = `${base}:runQuery?key=${encodeURIComponent(firebaseApiKey)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, true),
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: params.collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: params.fieldPath },
+              op: 'EQUAL',
+              value: { stringValue: params.value },
+            },
+          },
+        },
+      }),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+  const rows = await resp.json().catch(() => []);
+  if (!Array.isArray(rows)) return [];
+  const results: Array<{ docId: string; fields: Record<string, any> }> = [];
+  for (const row of rows) {
+    if (row?.document?.name) {
+      results.push({
+        docId: extractDocIdFromRestName(row.document.name),
+        fields: row.document.fields || {},
+      });
+    }
+  }
+  return results;
+}
+
+async function firestoreRestGetDoc(params: {
+  collectionId: string;
+  docId: string;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<{ docId: string; fields: Record<string, any> } | null> {
+  const base = getFirestoreRestDocsBase();
+  const url = `${base}/${encodeURIComponent(params.collectionId)}/${encodeURIComponent(
+    params.docId
+  )}?key=${encodeURIComponent(firebaseApiKey)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'GET',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, false),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+  const docObj = await resp.json().catch(() => null);
+  if (!docObj?.name) return null;
+  return {
+    docId: extractDocIdFromRestName(docObj.name),
+    fields: docObj.fields || {},
+  };
+}
+
+async function firestoreRestDeactivateHubDoc(params: {
+  docId: string;
+  updatedAt: number;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+}): Promise<void> {
+  const base = getFirestoreRestDocsBase();
+  const url =
+    `${base}/${encodeURIComponent(PAYMENT_HUBS_COLLECTION)}/${encodeURIComponent(params.docId)}` +
+    `?updateMask.fieldPaths=isActive&updateMask.fieldPaths=updatedAt&currentDocument.exists=true&key=${encodeURIComponent(
+      firebaseApiKey
+    )}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'PATCH',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, true),
+      body: JSON.stringify({
+        fields: {
+          isActive: { booleanValue: false },
+          updatedAt: { integerValue: String(Math.trunc(params.updatedAt)) },
+        },
+      }),
+    },
+    params.timeoutMs ?? 8000,
+    'menonaktifkan Payment Hub di Firestore'
+  );
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, 'menonaktifkan Payment Hub di Firestore');
+  }
+}
+
+async function firestoreRestDeleteDoc(params: {
+  collectionId: string;
+  docId: string;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  const base = getFirestoreRestDocsBase();
+  const url = `${base}/${encodeURIComponent(params.collectionId)}/${encodeURIComponent(
+    params.docId
+  )}?key=${encodeURIComponent(firebaseApiKey)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'DELETE',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, false),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (resp.status === 404) return;
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+}
+
+function toFirestoreRestValue(val: unknown): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => toFirestoreRestValue(item)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreRestValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((item: any) => fromFirestoreRestValue(item));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+async function firestoreRestPatchDocFields(params: {
+  docPathSegments: string[];
+  fields: Record<string, any>;
+  updateMaskPaths: string[];
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  requireExists?: boolean;
+  stageLabel: string;
+}): Promise<boolean> {
+  const base = getFirestoreRestDocsBase();
+  const encodedPath = params.docPathSegments.map((s) => encodeURIComponent(s)).join('/');
+  const queryParts = params.updateMaskPaths.map(
+    (p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`
+  );
+  if (params.requireExists !== false) {
+    queryParts.push('currentDocument.exists=true');
+  }
+  queryParts.push(`key=${encodeURIComponent(firebaseApiKey)}`);
+  const url = `${base}/${encodedPath}?${queryParts.join('&')}`;
+
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'PATCH',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, true),
+      body: JSON.stringify({ fields: params.fields }),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (resp.status === 404) {
+    return false;
+  }
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+  return true;
+}
+
+async function firestoreRestCreateDoc(params: {
+  parentSegments?: string[];
+  collectionId: string;
+  docId: string;
+  fields: Record<string, any>;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  const base = getFirestoreRestDocsBase();
+  const parentPrefix =
+    params.parentSegments && params.parentSegments.length > 0
+      ? `${params.parentSegments.map((s) => encodeURIComponent(s)).join('/')}/`
+      : '';
+  const url = `${base}/${parentPrefix}${encodeURIComponent(
+    params.collectionId
+  )}?documentId=${encodeURIComponent(params.docId)}&key=${encodeURIComponent(firebaseApiKey)}`;
+
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, true),
+      body: JSON.stringify({ fields: params.fields }),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+}
+
+async function rtdbRestSetJson(params: {
+  rtdbBaseUrl: string;
+  path: string;
+  payload: unknown;
+  idToken: string;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  const cleanBase = params.rtdbBaseUrl.replace(/\/+$/, '');
+  const cleanPath = params.path.replace(/^\/+/, '');
+  const url = `${cleanBase}/${cleanPath}.json?auth=${encodeURIComponent(params.idToken)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params.payload),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    const rawMsg = String(errBody?.error || resp.statusText || `HTTP ${resp.status}`);
+    const err: any = new Error(rawMsg);
+    if (resp.status === 401 || resp.status === 403 || rawMsg.toLowerCase().includes('permission denied')) {
+      err.code = 'PERMISSION_DENIED';
+      err.isDefinitiveRuleOrAuthError = true;
+    } else if (resp.status === 404) {
+      err.code = 'rtdb/not-found';
+    }
+    throw err;
+  }
+}
+
+async function rtdbRestPatchJson(params: {
+  rtdbBaseUrl: string;
+  path: string;
+  payload: Record<string, unknown>;
+  idToken: string;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  const cleanBase = params.rtdbBaseUrl.replace(/\/+$/, '');
+  const cleanPath = params.path.replace(/^\/+/, '');
+  const url = `${cleanBase}/${cleanPath}.json?auth=${encodeURIComponent(params.idToken)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params.payload),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    const rawMsg = String(errBody?.error || resp.statusText || `HTTP ${resp.status}`);
+    const err: any = new Error(rawMsg);
+    if (resp.status === 401 || resp.status === 403 || rawMsg.toLowerCase().includes('permission denied')) {
+      err.code = 'PERMISSION_DENIED';
+      err.isDefinitiveRuleOrAuthError = true;
+    } else if (resp.status === 404) {
+      err.code = 'rtdb/not-found';
+    }
+    throw err;
   }
 }
 
@@ -370,6 +791,163 @@ function sanitizeAiHintForRtdb(raw: TransferProofAiHint | null | undefined): Tra
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+export function isHubClosedFromRegistryMembers(membersVal: unknown): boolean {
+  return Boolean(
+    membersVal &&
+      typeof membersVal === 'object' &&
+      (membersVal as Record<string, unknown>).__closed__ === true
+  );
+}
+
+export function buildClosedRegistryMembersMap(): Record<string, true> {
+  return { __closed__: true };
+}
+
+export function buildDeletedRegistryPayload(sessionId: string, now = Date.now()) {
+  return {
+    isActive: false,
+    sessionId,
+    updatedAt: now,
+    members: { __deleted__: true as const },
+  };
+}
+
+export function collectHubTokensForSession(
+  session: Pick<BillSession, 'id' | 'paymentHub'>,
+  firestoreHubs: Array<{ shareToken: string; sessionId: string; docId?: string }>
+): string[] {
+  const tokenSet = new Set<string>();
+  const directToken = session.paymentHub?.shareToken;
+  if (directToken && /^[A-Za-z0-9_-]{32,64}$/.test(directToken)) {
+    tokenSet.add(directToken);
+  }
+  const sanitizedTargetSessionId = sanitizeDocId(session.id, '', 100);
+  for (const row of firestoreHubs) {
+    const matchesSession =
+      row &&
+      (row.sessionId === session.id ||
+        (Boolean(sanitizedTargetSessionId) && row.sessionId === sanitizedTargetSessionId));
+    if (matchesSession) {
+      if (row.shareToken && /^[A-Za-z0-9_-]{32,64}$/.test(row.shareToken)) {
+        tokenSet.add(row.shareToken);
+      }
+      if (row.docId && /^[A-Za-z0-9_-]{32,64}$/.test(row.docId)) {
+        tokenSet.add(row.docId);
+      }
+    }
+  }
+  return Array.from(tokenSet);
+}
+
+function isFirestorePermissionOrMissingError(err: any): 'permission-denied' | 'not-found' | null {
+  const code = String(err?.code || '').trim().toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  if (code === 'not-found' || msg.includes('no document to update')) {
+    return 'not-found';
+  }
+  if (
+    code === 'permission-denied' ||
+    code === 'permission_denied' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied')
+  ) {
+    return 'permission-denied';
+  }
+  return null;
+}
+
+export async function commitHubDeactivationWithDeleteFallback(params: {
+  docIds: string[];
+  commitBatchUpdate: (docIds: string[]) => Promise<void>;
+  updateSingleDoc: (docId: string) => Promise<void>;
+  deleteSingleDoc: (docId: string) => Promise<void>;
+}): Promise<{ updatedDocIds: string[]; deletedDocIds: string[] }> {
+  const uniqueDocIds = Array.from(new Set(params.docIds.filter(Boolean)));
+  if (uniqueDocIds.length === 0) {
+    return { updatedDocIds: [], deletedDocIds: [] };
+  }
+
+  try {
+    await params.commitBatchUpdate(uniqueDocIds);
+    return { updatedDocIds: uniqueDocIds, deletedDocIds: [] };
+  } catch (batchErr: any) {
+    const batchKind = isFirestorePermissionOrMissingError(batchErr);
+    if (!batchKind) {
+      throw batchErr;
+    }
+
+    const updatedDocIds: string[] = [];
+    const deletedDocIds: string[] = [];
+
+    for (const docId of uniqueDocIds) {
+      try {
+        await params.updateSingleDoc(docId);
+        updatedDocIds.push(docId);
+      } catch (updateErr: any) {
+        const updateKind = isFirestorePermissionOrMissingError(updateErr);
+        if (updateKind === 'not-found') {
+          deletedDocIds.push(docId);
+          continue;
+        }
+        if (updateKind === 'permission-denied') {
+          // Existing/legacy payment_hubs docs may fail strict isValidPaymentHub checks on update;
+          // permanent session deletion is allowed to delete owned hub docs via allow delete: if isOwner(...)
+          try {
+            await params.deleteSingleDoc(docId);
+            deletedDocIds.push(docId);
+          } catch (deleteErr: any) {
+            if (isFirestorePermissionOrMissingError(deleteErr) === 'not-found') {
+              deletedDocIds.push(docId);
+              continue;
+            }
+            throw deleteErr;
+          }
+          continue;
+        }
+        throw updateErr;
+      }
+    }
+
+    return { updatedDocIds, deletedDocIds };
+  }
+}
+
+export function buildClosedSessionConfig(
+  existingConfig: BillSession['paymentHub'] | undefined,
+  isClosed: boolean,
+  now = Date.now()
+): NonNullable<BillSession['paymentHub']> {
+  const base = existingConfig
+    ? { ...existingConfig }
+    : {
+        shareToken: '',
+        isActive: false,
+        publishedAt: now,
+        updatedAt: now,
+      };
+
+  const next: NonNullable<BillSession['paymentHub']> = {
+    ...base,
+    isClosed,
+    updatedAt: now,
+  };
+  if (isClosed) {
+    next.closedAt = existingConfig?.isClosed && existingConfig.closedAt ? existingConfig.closedAt : now;
+  } else {
+    delete next.closedAt;
+  }
+  return next;
+}
+
+function buildActiveRegistryMembersMap(session: BillSession): Record<string, true> {
+  const membersMap: Record<string, true> = {};
+  (session.members || []).slice(0, 20).forEach((m, idx) => {
+    const safeId = sanitizeDocId(m?.id, `mem_${idx + 1}`, 80);
+    membersMap[safeId] = true;
+  });
+  return membersMap;
+}
+
 async function syncHubRegistryAndReceiptsToRtdb(
   session: BillSession,
   ownerUid: string,
@@ -381,14 +959,16 @@ async function syncHubRegistryAndReceiptsToRtdb(
   const warnings: string[] = [];
   const now = Date.now();
 
-  const membersMap: Record<string, true> = {};
-  (session.members || []).slice(0, 20).forEach((m, idx) => {
-    const safeId = sanitizeDocId(m?.id, `mem_${idx + 1}`, 80);
-    membersMap[safeId] = true;
-  });
-  if (Object.keys(membersMap).length === 0) {
+  const rawMembersMap = buildActiveRegistryMembersMap(session);
+  if (Object.keys(rawMembersMap).length === 0) {
     throw new Error('Tambahkan minimal 1 anggota sebelum mengaktifkan Payment Hub.');
   }
+
+  // When a Bill is CLOSED, replace valid member IDs in RTDB hub_registry with { __closed__: true }
+  // so database.rules.json blocks all new visitor proof writes while keeping summary & receipt reads active.
+  const registryMembers = session.paymentHub?.isClosed
+    ? buildClosedRegistryMembersMap()
+    : rawMembersMap;
 
   const activeRtdb = await resolveActiveRtdb().catch((err) => {
     throw new Error(formatPaymentHubError(err, 'Realtime Database'));
@@ -401,7 +981,7 @@ async function syncHubRegistryAndReceiptsToRtdb(
       isActive,
       sessionId: session.id,
       updatedAt: now,
-      members: membersMap,
+      members: registryMembers,
     }),
     12000,
     'menyimpan registri Payment Hub ke Realtime Database'
@@ -429,15 +1009,25 @@ async function syncHubRegistryAndReceiptsToRtdb(
       );
 
       if (localBlob) {
-        const compressed = await withTimeout(
-          compressImageToJpegLimit(localBlob, MAX_STORAGE_IMAGE_BYTES),
-          10000,
-          `kompresi foto struk ${rec.name || rec.id}`
-        );
+        let primaryDataUrl: string;
+        let primarySizeBytes: number;
+        if (localBlob.type === 'image/jpeg' && localBlob.size > 0 && localBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
+          primaryDataUrl = await blobToDataUrl(localBlob);
+          primarySizeBytes = localBlob.size;
+        } else {
+          const compressed = await withTimeout(
+            compressImageToJpegLimit(localBlob, MAX_STORAGE_IMAGE_BYTES),
+            10000,
+            `kompresi foto struk ${rec.name || rec.id}`
+          );
+          primaryDataUrl = compressed.dataUrl;
+          primarySizeBytes = compressed.sizeBytes;
+        }
+
         if (
-          compressed.sizeBytes > MAX_STORAGE_IMAGE_BYTES ||
-          !compressed.dataUrl.startsWith('data:image/jpeg;base64,') ||
-          compressed.dataUrl.length > 285000
+          primarySizeBytes > MAX_STORAGE_IMAGE_BYTES ||
+          !primaryDataUrl.startsWith('data:image/jpeg;base64,') ||
+          primaryDataUrl.length > 285000
         ) {
           throw new Error('Hasil kompresi JPEG melebihi batas 200 KB.');
         }
@@ -445,9 +1035,9 @@ async function syncHubRegistryAndReceiptsToRtdb(
         await withTimeout(
           rtdbSet(receiptNodeRef, {
             receiptId: rec.id,
-            dataUrl: compressed.dataUrl,
+            dataUrl: primaryDataUrl,
             mimeType: 'image/jpeg',
-            sizeBytes: compressed.sizeBytes,
+            sizeBytes: primarySizeBytes,
             updatedAt: now,
           }),
           12000,
@@ -455,9 +1045,52 @@ async function syncHubRegistryAndReceiptsToRtdb(
         );
         setBoundedCache(
           receiptImageCache,
-          `${ownerUid}:${shareToken}:${rec.id}:${now}`,
-          compressed.dataUrl
+          `${ownerUid}:${shareToken}:${rec.id}:primary:${now}`,
+          primaryDataUrl
         );
+
+        // Also sync immutable original backup under {rec.id}_orig when distinct (still matches RTDB $receiptId rule)
+        const origKey = getOriginalReceiptImageKey(rec.id);
+        if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+          try {
+            const origBlob = await ReceiptImageStore.getOriginalReceiptImageBlob(rec.id);
+            if (origBlob && origBlob.size > 0 && origBlob.size !== primarySizeBytes) {
+              let origDataUrl: string;
+              let origSizeBytes: number;
+              if (origBlob.type === 'image/jpeg' && origBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
+                origDataUrl = await blobToDataUrl(origBlob);
+                origSizeBytes = origBlob.size;
+              } else {
+                const compressedOrig = await compressImageToJpegLimit(origBlob, MAX_STORAGE_IMAGE_BYTES);
+                origDataUrl = compressedOrig.dataUrl;
+                origSizeBytes = compressedOrig.sizeBytes;
+              }
+              if (
+                origSizeBytes <= MAX_STORAGE_IMAGE_BYTES &&
+                origDataUrl.startsWith('data:image/jpeg;base64,') &&
+                origDataUrl.length <= 285000 &&
+                origDataUrl !== primaryDataUrl
+              ) {
+                const origNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${origKey}`);
+                await rtdbSet(origNodeRef, {
+                  receiptId: origKey,
+                  dataUrl: origDataUrl,
+                  mimeType: 'image/jpeg',
+                  sizeBytes: origSizeBytes,
+                  updatedAt: now,
+                });
+                setBoundedCache(
+                  receiptImageCache,
+                  `${ownerUid}:${shareToken}:${rec.id}:original:${now}`,
+                  origDataUrl
+                );
+              }
+            }
+          } catch {
+            // Non-fatal: primary enhanced scan is already uploaded
+          }
+        }
+
         imageMap.set(rec.id, true);
         continue;
       }
@@ -1014,6 +1647,27 @@ async function getOwnerAuthHeaders(extra?: Record<string, string>): Promise<Reco
   return headers;
 }
 
+async function getVisitorAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const visitorUser = await FirebaseService.ensureAnonymousVisitorAuth();
+  const token = await withTimeout(
+    visitorUser.getIdToken(),
+    10000,
+    'verifikasi token pengunjung sementara'
+  );
+  if (!token) {
+    throw new Error('Token sesi pengunjung tidak tersedia.');
+  }
+  const headers: Record<string, string> = {
+    ...(extra || {}),
+    Authorization: `Bearer ${token}`,
+  };
+  const appCheckToken = await getOptionalAppCheckToken();
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+  return headers;
+}
+
 let activeBackgroundHubSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const PaymentHubService = {
@@ -1116,6 +1770,10 @@ export const PaymentHubService = {
         paymentHub: {
           shareToken,
           isActive,
+          ...(existingConfig?.isClosed ? { isClosed: true } : {}),
+          ...(existingConfig?.isClosed && existingConfig.closedAt
+            ? { closedAt: existingConfig.closedAt }
+            : {}),
           publishedAt: existingConfig?.publishedAt || now,
           updatedAt: now,
           lastSyncedAt: now,
@@ -1288,6 +1946,44 @@ export const PaymentHubService = {
     );
   },
 
+  // Public subscription to RTDB closed flag (members.__closed__ === true) while hub is active
+  subscribeHubClosedState(
+    ownerUid: string,
+    shareToken: string,
+    onChange: (isClosed: boolean) => void
+  ): () => void {
+    let active = true;
+    let unsubscribeRtdb: (() => void) | undefined;
+
+    resolveActiveRtdb()
+      .then((activeRtdb) => {
+        if (!active) return;
+        const membersNodeRef = rtdbRef(
+          activeRtdb,
+          `hub_registry/${ownerUid}/${shareToken}/members`
+        );
+        unsubscribeRtdb = rtdbOnValue(
+          membersNodeRef,
+          (snap) => {
+            if (!active) return;
+            onChange(isHubClosedFromRegistryMembers(snap.val()));
+          },
+          () => {
+            if (!active) return;
+            onChange(false);
+          }
+        );
+      })
+      .catch(() => {
+        if (active) onChange(false);
+      });
+
+    return () => {
+      active = false;
+      if (unsubscribeRtdb) unsubscribeRtdb();
+    };
+  },
+
   // Lazy load personal member breakdown & QRIS ONLY when visitor chooses a member
   async fetchMemberPaymentDetail(
     shareToken: string,
@@ -1304,9 +2000,12 @@ export const PaymentHubService = {
     ownerUid: string,
     shareToken: string,
     receiptId: string,
-    cacheVersion?: number
+    cacheVersion?: number,
+    variant: 'primary' | 'original' = 'primary'
   ): Promise<string> {
-    const cacheKey = `${ownerUid}:${shareToken}:${receiptId}:${cacheVersion || 0}`;
+    const rtdbReceiptKey =
+      variant === 'original' ? getOriginalReceiptImageKey(receiptId) : receiptId;
+    const cacheKey = `${ownerUid}:${shareToken}:${receiptId}:${variant}:${cacheVersion || 0}`;
     const cached = receiptImageCache.get(cacheKey);
     if (cached) return cached;
 
@@ -1314,11 +2013,11 @@ export const PaymentHubService = {
       throw new Error(formatPaymentHubError(err, 'Foto struk'));
     });
 
-    const receiptNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${receiptId}`);
+    const receiptNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${rtdbReceiptKey}`);
     const snap = await withTimeout(
       rtdbGet(receiptNodeRef),
       10000,
-      'memuat foto struk asli'
+      variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk'
     ).catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Foto struk'));
     });
@@ -1432,6 +2131,126 @@ export const PaymentHubService = {
     return proofPayload;
   },
 
+  // Visitor: immediate automatic read-only AI proof inspection right after RTDB upload
+  // Never mutates paymentStatus or RTDB from visitor/backend; owner auto-queue finalizes Auto-Lunas.
+  async verifyVisitorUploadedProof(params: {
+    shareToken: string;
+    proof: TransferProofSubmission;
+    hub: PublicPaymentHubSummary;
+    memberDetail: PublicMemberPaymentDetail;
+  }): Promise<ProofVerificationReport> {
+    const { shareToken, proof, hub, memberDetail } = params;
+    const imageBase64 = proof.imageDataUrl || '';
+    if (!imageBase64.startsWith('data:image/jpeg;base64,')) {
+      throw new Error('Gambar bukti transfer tidak tersedia untuk diperiksa AI.');
+    }
+
+    const billDates = Array.from(
+      new Set(
+        [hub.date, ...(hub.receiptsMeta || []).map((r) => r.date)]
+          .map((d) => (typeof d === 'string' ? d.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+
+    const headers = await getVisitorAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetchWithTimeout(
+      '/api/payment-hub/visitor-verify-proof',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          shareToken,
+          imageBase64,
+          mimeType: 'image/jpeg',
+          currency: hub.currency || 'IDR',
+          expectedAmount: Math.max(0, Math.round(memberDetail.finalTotal || 0)),
+          userConsented: true,
+          context: {
+            memberName: memberDetail.memberName || proof.memberName,
+            sessionName: hub.sessionName,
+            billDates,
+            senderNote: proof.senderNote || undefined,
+            payerName: hub.payerName || undefined,
+            qrisMerchantName: hub.qrisMerchantName || undefined,
+            bankAccounts: hub.bankAccounts || [],
+            eWallets: hub.eWallets || [],
+            currentProofId: proof.proofId,
+          },
+        }),
+      },
+      48000,
+      'pemeriksaan AI bukti transfer'
+    );
+
+    const rawBody = await resp.text();
+    let data: any = {};
+    if (rawBody) {
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+        throw new Error(`Respons pemeriksaan AI tidak valid (HTTP ${resp.status}).`);
+      }
+    }
+
+    if (!resp.ok || !data?.success || !data?.verificationReport) {
+      throw new Error(
+        data?.error || `Pemeriksaan AI bukti transfer belum tersedia (HTTP ${resp.status}).`
+      );
+    }
+
+    return data.verificationReport as ProofVerificationReport;
+  },
+
+  // Owner: normalize RTDB proofs tree with cached local reports & images
+  async _hydrateProofsTree(
+    ownerUid: string,
+    shareToken: string,
+    tree: Record<string, Record<string, Record<string, TransferProofSubmission>>> | null
+  ): Promise<TransferProofSubmission[]> {
+    if (!tree || typeof tree !== 'object') return [];
+    const flattened: TransferProofSubmission[] = [];
+
+    for (const [memberId, byVisitor] of Object.entries(tree || {})) {
+      if (!byVisitor || typeof byVisitor !== 'object') continue;
+      for (const [visitorUid, bySlot] of Object.entries(byVisitor)) {
+        if (!bySlot || typeof bySlot !== 'object') continue;
+        for (const [slotId, item] of Object.entries(bySlot)) {
+          if (!item || typeof item !== 'object' || !item.proofId) continue;
+          const savedReport = await ReceiptImageStore.getProofVerificationReport(
+            ownerUid,
+            shareToken,
+            item.proofId
+          ).catch(() => null);
+          const errKey = `${ownerUid}:${shareToken}:${item.proofId}`;
+          const normalized: TransferProofSubmission = {
+            ...item,
+            memberId: item.memberId || memberId,
+            visitorUid: item.visitorUid || visitorUid,
+            slotId: item.slotId || slotId,
+            aiHintStatus: item.aiHintStatus || 'not_requested',
+            verificationReport: savedReport || item.verificationReport || null,
+            aiLastError:
+              item.aiHintStatus === 'unavailable' || item.aiHintStatus === 'rate_limited'
+                ? proofErrorCache.get(errKey) || null
+                : null,
+          };
+          if (normalized.imageDataUrl) {
+            setBoundedCache(
+              proofImageCache,
+              `${ownerUid}:${shareToken}:${normalized.proofId}`,
+              normalized.imageDataUrl
+            );
+          }
+          flattened.push(normalized);
+        }
+      }
+    }
+
+    flattened.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+    return flattened;
+  },
+
   // Owner: one-shot read of all incoming transfer proofs under /hub_proofs/{ownerUid}/{shareToken}
   async fetchOwnerProofs(ownerUid: string, shareToken: string): Promise<TransferProofSubmission[]> {
     const user = FirebaseService.getCurrentUser();
@@ -1453,40 +2272,57 @@ export const PaymentHubService = {
     });
 
     if (!snap.exists()) return [];
+    return this._hydrateProofsTree(ownerUid, shareToken, snap.val());
+  },
 
-    const tree = snap.val() as Record<
-      string,
-      Record<string, Record<string, TransferProofSubmission>>
-    >;
-    const flattened: TransferProofSubmission[] = [];
-
-    for (const [memberId, byVisitor] of Object.entries(tree || {})) {
-      if (!byVisitor || typeof byVisitor !== 'object') continue;
-      for (const [visitorUid, bySlot] of Object.entries(byVisitor)) {
-        if (!bySlot || typeof bySlot !== 'object') continue;
-        for (const [slotId, item] of Object.entries(bySlot)) {
-          if (!item || typeof item !== 'object' || !item.proofId) continue;
-          const normalized: TransferProofSubmission = {
-            ...item,
-            memberId: item.memberId || memberId,
-            visitorUid: item.visitorUid || visitorUid,
-            slotId: item.slotId || slotId,
-            aiHintStatus: item.aiHintStatus || 'not_requested',
-          };
-          if (normalized.imageDataUrl) {
-            setBoundedCache(
-              proofImageCache,
-              `${ownerUid}:${shareToken}:${normalized.proofId}`,
-              normalized.imageDataUrl
-            );
-          }
-          flattened.push(normalized);
-        }
-      }
+  // Owner: realtime RTDB subscription to incoming transfer proofs (fires automatically on visitor upload)
+  subscribeOwnerProofs(
+    ownerUid: string,
+    shareToken: string,
+    onProofs: (proofs: TransferProofSubmission[]) => void,
+    onError?: (message: string) => void
+  ): () => void {
+    const user = FirebaseService.getCurrentUser();
+    if (!user || user.uid !== ownerUid || !shareToken) {
+      return () => {};
     }
 
-    flattened.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-    return flattened;
+    let active = true;
+    let unsubscribeRtdb: (() => void) | undefined;
+    let seq = 0;
+
+    resolveActiveRtdb()
+      .then((activeRtdb) => {
+        if (!active) return;
+        const proofsRootRef = rtdbRef(activeRtdb, `hub_proofs/${ownerUid}/${shareToken}`);
+        unsubscribeRtdb = rtdbOnValue(
+          proofsRootRef,
+          (snap) => {
+            if (!active) return;
+            const currentSeq = ++seq;
+            const rawTree = snap.exists() ? snap.val() : null;
+            this._hydrateProofsTree(ownerUid, shareToken, rawTree)
+              .then((list) => {
+                if (active && currentSeq === seq) {
+                  onProofs(list);
+                }
+              })
+              .catch(() => {});
+          },
+          (err) => {
+            if (!active) return;
+            onError?.(formatPaymentHubError(err, 'Memuat bukti transfer'));
+          }
+        );
+      })
+      .catch((err) => {
+        if (active) onError?.(formatPaymentHubError(err, 'Memuat bukti transfer'));
+      });
+
+    return () => {
+      active = false;
+      if (unsubscribeRtdb) unsubscribeRtdb();
+    };
   },
 
   getCachedProofImageDataUrl(proof: TransferProofSubmission): string | null {
@@ -1498,7 +2334,7 @@ export const PaymentHubService = {
     );
   },
 
-  // Owner: marks proof valid/rejected (Payment Approval Invariant: NEVER alters paymentStatus)
+  // Owner: marks proof valid/rejected
   async reviewProof(
     ownerUid: string,
     shareToken: string,
@@ -1517,11 +2353,7 @@ export const PaymentHubService = {
 
     const cleanNote = reviewNote?.trim() ? reviewNote.trim().slice(0, 300) : null;
     const reviewedAt = Date.now();
-    const slotRef = rtdbRef(
-      activeRtdb,
-      `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
-    );
-
+    const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
     const patch: Record<string, any> = {
       status: decision,
       reviewedByUid: user.uid,
@@ -1529,11 +2361,36 @@ export const PaymentHubService = {
       reviewNote: cleanNote,
     };
 
-    await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan review bukti transfer').catch(
-      (err) => {
-        throw new Error(formatPaymentHubError(err, 'Menyimpan review bukti'));
+    const idToken = await FirebaseService.getIdToken().catch(() => null);
+    let updatedViaRest = false;
+
+    if (idToken && cachedActiveRtdbUrl) {
+      try {
+        await rtdbRestPatchJson({
+          rtdbBaseUrl: cachedActiveRtdbUrl,
+          path: rtdbPath,
+          payload: patch,
+          idToken,
+          timeoutMs: 8000,
+          stageLabel: 'menyimpan review bukti transfer',
+        });
+        updatedViaRest = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError) {
+          throw new Error(formatPaymentHubError(restErr, 'Menyimpan review bukti'));
+        }
+        console.warn('[PaymentHub] RTDB REST reviewProof fallback to SDK:', restErr?.message);
       }
-    );
+    }
+
+    if (!updatedViaRest) {
+      const slotRef = rtdbRef(activeRtdb, rtdbPath);
+      await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan review bukti transfer').catch(
+        (err) => {
+          throw new Error(formatPaymentHubError(err, 'Menyimpan review bukti'));
+        }
+      );
+    }
 
     return {
       ...proof,
@@ -1544,81 +2401,238 @@ export const PaymentHubService = {
     };
   },
 
-  // Owner opt-in & explicit-consent AI proof reader (NEVER changes paymentStatus)
+  // AI proof verification (triggered automatically on incoming proof or via manual retry)
   async requestOptionalAiHintForProof(params: {
     ownerUid: string;
     shareToken: string;
     proof: TransferProofSubmission;
     currency: string;
     expectedAmount: number;
+    trigger?: 'auto' | 'manual_retry' | 'auto_sync';
+    sessionContext?: {
+      sessionName?: string;
+      billDates?: string[];
+      payerName?: string;
+      qrisMerchantName?: string;
+      bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
+      eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
+    };
+    otherProofs?: TransferProofSubmission[];
   }): Promise<TransferProofSubmission> {
-    const { ownerUid, shareToken, proof, currency, expectedAmount } = params;
+    const {
+      ownerUid,
+      shareToken,
+      proof,
+      currency,
+      expectedAmount,
+      trigger = 'auto',
+      sessionContext,
+      otherProofs = [],
+    } = params;
     const user = FirebaseService.getCurrentUser();
     if (!user || user.uid !== ownerUid) {
-      throw new Error('Hanya pemilik yang dapat menjalankan analisa AI opsional.');
+      throw new Error('Hanya pemilik yang dapat menjalankan analisa AI.');
     }
     const imageBase64 = this.getCachedProofImageDataUrl(proof);
     if (!imageBase64) {
       throw new Error('Data gambar bukti tidak tersedia di memori.');
     }
 
-    const headers = await getOwnerAuthHeaders({ 'Content-Type': 'application/json' });
-    const resp = await fetchWithTimeout(
-      '/api/payment-hub/analyze-proof-hint',
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          currency,
-          expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
-          userConsented: true,
-        }),
-      },
-      18000,
-      'analisa AI bukti transfer'
+    const otherProofSummaries = await Promise.all(
+      otherProofs
+        .filter((p) => p.proofId !== proof.proofId)
+        .slice(0, 25)
+        .map(async (p) => {
+          const cachedRep =
+            p.verificationReport ||
+            (await ReceiptImageStore.getProofVerificationReport(ownerUid, shareToken, p.proofId).catch(
+              () => null
+            ));
+          return {
+            proofId: p.proofId,
+            memberId: p.memberId,
+            memberName: p.memberName,
+            payloadSha256: p.payloadSha256,
+            transactionReference:
+              cachedRep?.extracted?.transactionReference ||
+              cachedRep?.extracted?.referenceNumber ||
+              cachedRep?.extracted?.transactionId ||
+              null,
+            submittedAt: p.submittedAt,
+          };
+        })
     );
 
-    const data = await resp.json().catch(() => ({}));
-    if (resp.status === 429) {
-      throw new Error(data?.error || 'Batas permintaan analisa AI sementara tercapai.');
+    const persistAiStatusToRtdb = async (
+      statusToWrite: TransferProofSubmission['aiHintStatus'],
+      hintToWrite: TransferProofAiHint | null
+    ) => {
+      const activeRtdb = await resolveActiveRtdb().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
+      });
+      const slotRef = rtdbRef(
+        activeRtdb,
+        `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
+      );
+      await withTimeout(
+        rtdbUpdate(slotRef, {
+          aiHintStatus: statusToWrite,
+          aiHint: hintToWrite,
+        }),
+        10000,
+        'menyimpan catatan AI ke RTDB'
+      ).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
+      });
+    };
+
+    const errKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
+
+    let resp: Response;
+    let data: any = {};
+    try {
+      const headers = await getOwnerAuthHeaders({ 'Content-Type': 'application/json' });
+      resp = await fetchWithTimeout(
+        '/api/payment-hub/analyze-proof-hint',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            imageBase64,
+            mimeType: 'image/jpeg',
+            currency,
+            expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
+            userConsented: true,
+            context: {
+              memberName: proof.memberName,
+              sessionName: sessionContext?.sessionName,
+              billDates: sessionContext?.billDates || [],
+              senderNote: proof.senderNote || undefined,
+              payerName: sessionContext?.payerName,
+              qrisMerchantName: sessionContext?.qrisMerchantName,
+              bankAccounts: sessionContext?.bankAccounts || [],
+              eWallets: sessionContext?.eWallets || [],
+              currentProofId: proof.proofId,
+              otherProofs: otherProofSummaries,
+            },
+          }),
+        },
+        48000,
+        'verifikasi AI bukti transfer'
+      );
+      const rawBody = await resp.text();
+      if (!rawBody) {
+        data = {};
+      } else {
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim();
+          console.warn(
+            `[AI Proof Verify] Respons non-JSON dari server (HTTP ${resp.status}, content-type=${contentType || 'unknown'}).`
+          );
+          throw new Error(
+            `Respons server AI tidak valid (HTTP ${resp.status}${
+              contentType ? `, ${contentType}` : ''
+            }). Silakan muat ulang halaman atau klik Coba Lagi Analisis.`
+          );
+        }
+      }
+    } catch (networkErr: any) {
+      const message = networkErr?.message || 'Gagal terhubung ke server AI verifikasi bukti.';
+      proofErrorCache.set(errKey, message);
+      await persistAiStatusToRtdb('unavailable', null).catch(() => {});
+      throw new Error(message);
+    }
+
+    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
+      const message = data?.error || 'Batas permintaan analisa AI sementara tercapai.';
+      proofErrorCache.set(errKey, message);
+      await persistAiStatusToRtdb('rate_limited', null).catch(() => {});
+      throw new Error(message);
     }
     if (!resp.ok || !data?.success) {
-      throw new Error(
-        data?.error || `Analisa AI bukti transfer tidak tersedia (HTTP ${resp.status}).`
-      );
+      const message = data?.error || `Analisa AI bukti transfer tidak tersedia (HTTP ${resp.status}).`;
+      proofErrorCache.set(errKey, message);
+      await persistAiStatusToRtdb('unavailable', null).catch(() => {});
+      throw new Error(message);
     }
+
+    proofErrorCache.delete(errKey);
 
     const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
     const nextAiStatus: TransferProofSubmission['aiHintStatus'] = sanitizedHint
       ? 'available'
       : 'unavailable';
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
-    });
+    let verificationReport: ProofVerificationReport | null =
+      data?.verificationReport && typeof data.verificationReport === 'object'
+        ? (data.verificationReport as ProofVerificationReport)
+        : null;
 
-    const slotRef = rtdbRef(
-      activeRtdb,
-      `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
-    );
+    if (verificationReport) {
+      const prevReport = await ReceiptImageStore.getProofVerificationReport(
+        ownerUid,
+        shareToken,
+        proof.proofId
+      ).catch(() => null);
+      const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(prevReport?.analysisHistory)
+        ? prevReport!.analysisHistory!
+        : prevReport
+          ? [
+              {
+                analyzedAt: prevReport.analyzedAt,
+                verdict: prevReport.verdict,
+                riskLevel: prevReport.riskLevel || (prevReport.verdict === 'high_fraud_risk' ? 'high' : prevReport.verdict === 'likely_valid' ? 'low' : 'medium'),
+                riskScore: prevReport.riskScore,
+                confidenceScore: prevReport.confidenceScore,
+                decision: prevReport.decision || 'manual_review',
+                decisionReason: prevReport.decisionReason || prevReport.recommendedAction,
+                trigger: 'auto',
+                autoApprovedLunas: prevReport.autoApprovedApplied,
+              },
+            ]
+          : [];
 
-    await withTimeout(
-      rtdbUpdate(slotRef, {
-        aiHintStatus: nextAiStatus,
-        aiHint: sanitizedHint,
-      }),
-      10000,
-      'menyimpan catatan AI ke RTDB'
-    ).catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
-    });
+      const newEntry: ProofAnalysisHistoryEntry = {
+        analyzedAt: verificationReport.analyzedAt,
+        verdict: verificationReport.verdict,
+        riskLevel:
+          verificationReport.riskLevel ||
+          (verificationReport.verdict === 'high_fraud_risk'
+            ? 'high'
+            : verificationReport.verdict === 'likely_valid'
+              ? 'low'
+              : 'medium'),
+        riskScore: verificationReport.riskScore,
+        confidenceScore: verificationReport.confidenceScore,
+        decision: verificationReport.decision || 'manual_review',
+        decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
+        trigger,
+      };
+
+      verificationReport = {
+        ...verificationReport,
+        analysisHistory: [...prevHistory, newEntry].slice(-10),
+      };
+
+      await ReceiptImageStore.saveProofVerificationReport(
+        ownerUid,
+        shareToken,
+        proof.proofId,
+        verificationReport
+      ).catch(() => {});
+    }
+
+    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint);
 
     return {
       ...proof,
       aiHintStatus: nextAiStatus,
       aiHint: sanitizedHint,
+      verificationReport,
+      aiLastError: null,
+      aiInProgress: false,
     };
   },
 
@@ -1641,48 +2655,372 @@ export const PaymentHubService = {
     }
 
     const now = Date.now();
-    const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
-    const hubSnap = await withTimeout(getDoc(hubRef), 10000, 'membaca Payment Hub').catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Membaca Payment Hub'));
-    });
-    if (!hubSnap.exists()) {
-      throw new Error('Dokumen Payment Hub tidak ditemukan di Firestore.');
+    const idToken = await FirebaseService.getIdToken().catch(() => null);
+    const appCheckToken = idToken ? await getOptionalAppCheckToken().catch(() => null) : null;
+
+    let updatedViaRest = false;
+    if (idToken) {
+      let currentStage = 'get_hub';
+      try {
+        let hubRestDoc = await firestoreRestGetDoc({
+          collectionId: PAYMENT_HUBS_COLLECTION,
+          docId: shareToken,
+          idToken,
+          appCheckToken,
+          timeoutMs: 8000,
+          stageLabel: 'membaca Payment Hub',
+        }).catch(async (getErr: any) => {
+          if (getErr?.code !== 'permission-denied') {
+            throw getErr;
+          }
+          // If Firestore rules denied direct GET (e.g. legacy rule on non-existent doc),
+          // check owner's payment_hubs via owner-scoped query (allow list: if isOwner(resource.data.ownerUid))
+          const ownedHubs = await firestoreRestQueryByStringField({
+            collectionId: PAYMENT_HUBS_COLLECTION,
+            fieldPath: 'ownerUid',
+            value: user.uid,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memeriksa kepemilikan Payment Hub',
+          }).catch(() => null);
+          const matched = ownedHubs?.find((row) => row.docId === shareToken);
+          if (matched) return matched;
+          if (ownedHubs !== null) return null;
+          throw getErr;
+        });
+
+        const buildNormalizedHubFields = (
+          isActiveVal: boolean,
+          hasImageMap: Map<string, boolean>,
+          createdAtVal?: number
+        ) => {
+          const nextStatuses = { ...(session.paymentStatuses || {}), [memberId]: status };
+          const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+            { ...session, paymentStatuses: nextStatuses },
+            user.uid,
+            shareToken,
+            isActiveVal,
+            hasImageMap,
+            createdAtVal
+          );
+          const fields: Record<string, any> = {};
+          for (const [k, v] of Object.entries(hubSummary)) {
+            if (v !== undefined) {
+              fields[k] = toFirestoreRestValue(v);
+            }
+          }
+          return { hubSummary, memberDetails, fields };
+        };
+
+        if (!hubRestDoc) {
+          const canAutoRestore =
+            !session.userId ||
+            session.userId.startsWith('user_') ||
+            session.userId === user.uid;
+          if (!canAutoRestore) {
+            throw new Error('Anda bukan pemilik sah Payment Hub ini.');
+          }
+          currentStage = 'create_missing_hub';
+          const fallbackHasImage = new Map<string, boolean>();
+          for (const rec of session.receipts || []) {
+            fallbackHasImage.set(rec.id, Boolean(rec.hasReceiptImage));
+          }
+          const { memberDetails, fields } = buildNormalizedHubFields(
+            Boolean(session.paymentHub?.isActive ?? true),
+            fallbackHasImage,
+            session.paymentHub?.publishedAt || now
+          );
+          await firestoreRestCreateDoc({
+            collectionId: PAYMENT_HUBS_COLLECTION,
+            docId: shareToken,
+            fields,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memulihkan dokumen Payment Hub',
+          });
+          for (const detail of memberDetails) {
+            const detailFields: Record<string, any> = {};
+            for (const [k, v] of Object.entries(detail)) {
+              if (v !== undefined) {
+                detailFields[k] = toFirestoreRestValue(v);
+              }
+            }
+            await firestoreRestCreateDoc({
+              parentSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+              collectionId: 'member_details',
+              docId: detail.memberId,
+              fields: detailFields,
+              idToken,
+              appCheckToken,
+              timeoutMs: 6000,
+              stageLabel: 'memulihkan rincian anggota',
+            }).catch(() => {});
+          }
+          updatedViaRest = true;
+        } else {
+          const ownerUid = extractRestStringField(hubRestDoc.fields, 'ownerUid');
+          if (ownerUid !== user.uid) {
+            throw new Error('Anda bukan pemilik sah Payment Hub ini.');
+          }
+
+          const rawSummary = fromFirestoreRestValue(hubRestDoc.fields?.membersSummary);
+          const currentSummary: PublicHubMemberSummary[] = Array.isArray(rawSummary) ? rawSummary : [];
+          const nextMembersSummary = currentSummary.map((m) =>
+            m && m.memberId === memberId ? { ...m, paymentStatus: status } : m
+          );
+
+          try {
+            currentStage = 'patch_minimal';
+            await firestoreRestPatchDocFields({
+              docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+              fields: {
+                membersSummary: toFirestoreRestValue(nextMembersSummary),
+                updatedAt: { integerValue: String(Math.trunc(now)) },
+              },
+              updateMaskPaths: ['membersSummary', 'updatedAt'],
+              idToken,
+              appCheckToken,
+              timeoutMs: 8000,
+              requireExists: true,
+              stageLabel: 'memperbarui status pembayaran',
+            });
+          } catch (minimalPatchErr: any) {
+            if (minimalPatchErr?.code !== 'permission-denied') {
+              throw minimalPatchErr;
+            }
+
+            const existingIsActive = fromFirestoreRestValue(hubRestDoc.fields?.isActive);
+            const existingCreatedAt = fromFirestoreRestValue(hubRestDoc.fields?.createdAt);
+            const existingReceiptsMeta = fromFirestoreRestValue(hubRestDoc.fields?.receiptsMeta);
+            const existingHasImageMap = new Map<string, boolean>();
+            if (Array.isArray(existingReceiptsMeta)) {
+              for (const rm of existingReceiptsMeta) {
+                if (rm && typeof rm.receiptId === 'string') {
+                  existingHasImageMap.set(rm.receiptId, Boolean(rm.hasImage));
+                }
+              }
+            } else {
+              for (const rec of session.receipts || []) {
+                existingHasImageMap.set(rec.id, Boolean(rec.hasReceiptImage));
+              }
+            }
+
+            const { hubSummary: repairedHub } = buildNormalizedHubFields(
+              typeof existingIsActive === 'boolean'
+                ? existingIsActive
+                : Boolean(session.paymentHub?.isActive ?? true),
+              existingHasImageMap,
+              typeof existingCreatedAt === 'number' && Number.isFinite(existingCreatedAt)
+                ? existingCreatedAt
+                : undefined
+            );
+
+            const mutableKeys = [
+              'sessionName',
+              'location',
+              'date',
+              'currency',
+              'grandTotal',
+              'isActive',
+              'payerMemberId',
+              'payerName',
+              'membersSummary',
+              'receiptsMeta',
+              'bankAccounts',
+              'eWallets',
+              'hasQris',
+              'qrisMerchantName',
+              'updatedAt',
+            ] as const;
+
+            const repairFields: Record<string, any> = {};
+            for (const key of mutableKeys) {
+              const val = (repairedHub as any)[key];
+              if (val !== undefined) {
+                repairFields[key] = toFirestoreRestValue(val);
+              }
+            }
+
+            try {
+              currentStage = 'patch_repair';
+              await firestoreRestPatchDocFields({
+                docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+                fields: repairFields,
+                updateMaskPaths: [...mutableKeys],
+                idToken,
+                appCheckToken,
+                timeoutMs: 8000,
+                requireExists: true,
+                stageLabel: 'memperbarui status pembayaran',
+              });
+            } catch (repairErr: any) {
+              if (repairErr?.code !== 'permission-denied') {
+                throw repairErr;
+              }
+              // Legacy doc may contain extra deprecated fields or invalid immutable values blocking allow update;
+              // owner can delete & immediately recreate a schema-compliant doc with the same shareToken.
+              currentStage = 'recreate_legacy_hub';
+              await firestoreRestDeleteDoc({
+                collectionId: PAYMENT_HUBS_COLLECTION,
+                docId: shareToken,
+                idToken,
+                appCheckToken,
+                timeoutMs: 8000,
+                stageLabel: 'menghapus dokumen Payment Hub lama',
+              });
+              const { memberDetails: freshDetails, fields: freshHubFields } =
+                buildNormalizedHubFields(
+                  typeof existingIsActive === 'boolean'
+                    ? existingIsActive
+                    : Boolean(session.paymentHub?.isActive ?? true),
+                  existingHasImageMap,
+                  typeof existingCreatedAt === 'number' && Number.isFinite(existingCreatedAt)
+                    ? existingCreatedAt
+                    : now
+                );
+              await firestoreRestCreateDoc({
+                collectionId: PAYMENT_HUBS_COLLECTION,
+                docId: shareToken,
+                fields: freshHubFields,
+                idToken,
+                appCheckToken,
+                timeoutMs: 8000,
+                stageLabel: 'membuat ulang Payment Hub yang kompatibel',
+              });
+              for (const detail of freshDetails) {
+                const detailFields: Record<string, any> = {};
+                for (const [k, v] of Object.entries(detail)) {
+                  if (v !== undefined) {
+                    detailFields[k] = toFirestoreRestValue(v);
+                  }
+                }
+                await firestoreRestPatchDocFields({
+                  docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', detail.memberId],
+                  fields: detailFields,
+                  updateMaskPaths: Object.keys(detailFields),
+                  idToken,
+                  appCheckToken,
+                  timeoutMs: 6000,
+                  requireExists: false,
+                  stageLabel: 'memperbarui detail anggota',
+                }).catch(() => {});
+              }
+            }
+          }
+
+          await firestoreRestPatchDocFields({
+            docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', memberId],
+            fields: {
+              paymentStatus: { stringValue: status },
+              updatedAt: { integerValue: String(Math.trunc(now)) },
+            },
+            updateMaskPaths: ['paymentStatus', 'updatedAt'],
+            idToken,
+            appCheckToken,
+            timeoutMs: 6000,
+            requireExists: true,
+            stageLabel: 'memperbarui detail anggota',
+          }).catch((err: any) => {
+            console.warn('[PaymentHub] member_details REST patch notice:', err?.message);
+          });
+
+          updatedViaRest = true;
+        }
+      } catch (restErr: any) {
+        if (restErr?.code === 'permission-denied') {
+          handleFirestoreError(restErr, OperationType.UPDATE, `${PAYMENT_HUBS_COLLECTION}/${shareToken}`);
+          const taggedErr: any = new Error(`${restErr.message} [tahap: ${currentStage}]`);
+          taggedErr.code = restErr.code;
+          taggedErr.isDefinitiveRuleOrAuthError = restErr.isDefinitiveRuleOrAuthError;
+          throw new Error(formatPaymentHubError(taggedErr, 'Konfirmasi status pembayaran'));
+        }
+        if (
+          restErr?.isDefinitiveRuleOrAuthError ||
+          String(restErr?.message || '').includes('Dokumen Payment Hub tidak ditemukan') ||
+          String(restErr?.message || '').includes('Anda bukan pemilik sah')
+        ) {
+          throw new Error(formatPaymentHubError(restErr, 'Konfirmasi status pembayaran'));
+        }
+        console.warn(
+          '[PaymentHub] Firestore REST confirmMemberPaymentStatus fallback to SDK:',
+          restErr?.message
+        );
+      }
     }
-    const hubData = hubSnap.data() as PublicPaymentHubSummary;
-    if (hubData.ownerUid !== user.uid) {
-      throw new Error('Anda bukan pemilik sah Payment Hub ini.');
-    }
 
-    const nextMembersSummary = (hubData.membersSummary || []).map((m) =>
-      m.memberId === memberId ? { ...m, paymentStatus: status } : m
-    );
+    if (!updatedViaRest) {
+      const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
+      const hubSnap = await withTimeout(getDoc(hubRef), 10000, 'membaca Payment Hub').catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Membaca Payment Hub'));
+      });
+      if (!hubSnap.exists()) {
+        throw new Error('Dokumen Payment Hub tidak ditemukan di Firestore.');
+      }
+      const hubData = hubSnap.data() as PublicPaymentHubSummary;
+      if (hubData.ownerUid !== user.uid) {
+        throw new Error('Anda bukan pemilik sah Payment Hub ini.');
+      }
 
-    const detailRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', memberId);
-    const detailSnap = await getDoc(detailRef).catch(() => null);
+      const nextMembersSummary = (hubData.membersSummary || []).map((m) =>
+        m.memberId === memberId ? { ...m, paymentStatus: status } : m
+      );
 
-    const batch = writeBatch(db);
-    batch.update(hubRef, {
-      membersSummary: nextMembersSummary,
-      updatedAt: now,
-    });
-    if (detailSnap && detailSnap.exists()) {
-      batch.update(detailRef, {
-        paymentStatus: status,
+      const detailRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', memberId);
+      const detailSnap = await withTimeout(
+        getDoc(detailRef),
+        6000,
+        'membaca detail anggota'
+      ).catch(() => null);
+
+      const batch = writeBatch(db);
+      batch.update(hubRef, {
+        membersSummary: nextMembersSummary,
         updatedAt: now,
+      });
+      if (detailSnap && detailSnap.exists()) {
+        batch.update(detailRef, {
+          paymentStatus: status,
+          updatedAt: now,
+        });
+      }
+
+      await withTimeout(batch.commit(), 10000, 'memperbarui status pembayaran').catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Konfirmasi status pembayaran'));
       });
     }
 
-    await withTimeout(batch.commit(), 12000, 'memperbarui status pembayaran').catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Konfirmasi status pembayaran'));
-    });
-
+    const nextPaymentStatuses = { ...(session.paymentStatuses || {}), [memberId]: status };
     const updatedLocally =
       StorageService.updateSessionPaymentStatusesLocally(session.id, memberId, status) || {
         ...session,
-        paymentStatuses: { ...(session.paymentStatuses || {}), [memberId]: status },
+        paymentStatuses: nextPaymentStatuses,
         updatedAt: now,
       };
-    await FirebaseService.saveSession(updatedLocally, true).catch(() => {});
+
+    // Persist paymentStatuses to Firestore sessions doc fast via REST without blocking UI on Web SDK
+    if (idToken) {
+      const patchedSession = await firestoreRestPatchDocFields({
+        docPathSegments: ['sessions', session.id],
+        fields: {
+          paymentStatuses: toFirestoreRestValue(updatedLocally.paymentStatuses || nextPaymentStatuses),
+          updatedAt: { integerValue: String(Math.trunc(now)) },
+        },
+        updateMaskPaths: ['paymentStatuses', 'updatedAt'],
+        idToken,
+        appCheckToken,
+        timeoutMs: 6000,
+        requireExists: true,
+        stageLabel: 'menyimpan status lunas sesi',
+      }).catch(() => false);
+      if (!patchedSession) {
+        FirebaseService.saveSession(updatedLocally, false).catch(() => {});
+      }
+    } else {
+      FirebaseService.saveSession(updatedLocally, false).catch(() => {});
+    }
+
     return updatedLocally;
   },
 
@@ -1737,78 +3075,688 @@ export const PaymentHubService = {
     return updated;
   },
 
-  async regenerateHubLink(oldShareToken: string, session: BillSession): Promise<BillSession> {
+  /**
+   * Marks a Bill as CLOSED or reopens it.
+   * Closed Bills preserve their final summary, payment history, and read-only Payment Hub link,
+   * while disabling new transfer proof uploads at the RTDB security-rule layer.
+   */
+  async setSessionClosedState(session: BillSession, isClosed: boolean): Promise<BillSession> {
+    const now = Date.now();
+    const shareToken = session.paymentHub?.shareToken || '';
+    const hasValidToken = /^[A-Za-z0-9_-]{32,64}$/.test(shareToken);
     const user = FirebaseService.getCurrentUser();
-    if (!user) {
-      throw new Error('Silakan login dengan akun Google terlebih dahulu.');
+
+    if (hasValidToken && !user) {
+      throw new Error(
+        'Login dengan akun Google pemilik diperlukan untuk menutup atau membuka kembali tagihan yang memiliki Payment Hub.'
+      );
     }
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Realtime Database'));
-    });
+    if (hasValidToken && user) {
+      const registryMembers = isClosed
+        ? buildClosedRegistryMembersMap()
+        : buildActiveRegistryMembersMap(session);
 
-    // Read existing RTDB receipts before creating new link so receipt photos survive cross-device regeneration
-    const fallbackReceiptDataUrls = new Map<string, { dataUrl: string; sizeBytes: number }>();
-    try {
-      const oldReceiptsSnap = await withTimeout(
-        rtdbGet(rtdbRef(activeRtdb, `hub_receipts/${user.uid}/${oldShareToken}`)),
-        8000,
-        'menyalin foto struk lama'
+      if (Object.keys(registryMembers).length === 0) {
+        throw new Error('Minimal 1 anggota diperlukan untuk membuka kembali Payment Hub.');
+      }
+
+      const activeRtdb = await resolveActiveRtdb().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Realtime Database'));
+      });
+
+      const registryRef = rtdbRef(activeRtdb, `hub_registry/${user.uid}/${shareToken}`);
+      await withTimeout(
+        rtdbSet(registryRef, {
+          isActive: Boolean(session.paymentHub?.isActive),
+          sessionId: session.id,
+          updatedAt: now,
+          members: registryMembers,
+        }),
+        10000,
+        isClosed ? 'menutup upload bukti di Payment Hub' : 'membuka kembali upload bukti di Payment Hub'
+      ).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Status Tutup Tagihan'));
+      });
+    }
+
+    const updated: BillSession = {
+      ...session,
+      paymentHub: buildClosedSessionConfig(session.paymentHub, isClosed, now),
+      updatedAt: now,
+    };
+
+    if (user) {
+      await FirebaseService.saveSession(updated, true, { throwOnError: true }).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Menyimpan status tagihan ke Firestore'));
+      });
+    }
+
+    StorageService.saveSession(updated);
+    return updated;
+  },
+
+  /**
+   * Atomically deactivates ALL associated Payment Hubs for a Bill before deleting the Bill itself.
+   * Aborts deletion cleanly if Google owner auth is missing for a hub-linked Bill or if deactivation fails.
+   */
+  async deleteSessionWithHubDeactivation(
+    session: BillSession
+  ): Promise<{ deactivatedTokens: string[] }> {
+    FirebaseService.cancelPendingSessionWrites(session.id);
+    await FirebaseService.awaitInFlightSessionWrite(session.id, 1200);
+
+    const user = FirebaseService.getCurrentUser();
+    const hasValidDirectToken = Boolean(
+      session.paymentHub?.shareToken &&
+        /^[A-Za-z0-9_-]{32,64}$/.test(session.paymentHub.shareToken)
+    );
+
+    if (hasValidDirectToken && !user) {
+      throw new Error(
+        'Tagihan ini memiliki Payment Hub. Silakan login dengan akun Google pemilik terlebih dahulu agar link Payment Hub ikut dinonaktifkan sebelum tagihan dihapus.'
       );
-      if (oldReceiptsSnap.exists()) {
-        const map = oldReceiptsSnap.val() || {};
-        for (const [recId, item] of Object.entries<any>(map)) {
-          if (
-            item &&
-            typeof item.dataUrl === 'string' &&
-            item.dataUrl.startsWith('data:image/jpeg;base64,') &&
-            typeof item.sizeBytes === 'number'
-          ) {
-            fallbackReceiptDataUrls.set(recId, {
-              dataUrl: item.dataUrl,
-              sizeBytes: item.sizeBytes,
-            });
+    }
+
+    if (!user) {
+      StorageService.deleteSessionLocalOnly(session.id);
+      clearPendingShareToken(session.id);
+      await Promise.allSettled(
+        (session.receipts || []).map((r) => ReceiptImageStore.deleteReceiptImage(r.id))
+      );
+      return { deactivatedTokens: [] };
+    }
+
+    const idToken = await FirebaseService.getIdToken().catch((err) => {
+      throw new Error(formatPaymentHubError(err, 'Verifikasi akun Google sebelum hapus'));
+    });
+    if (!idToken) {
+      throw new Error('Sesi Google tidak valid. Silakan login ulang sebelum menghapus tagihan.');
+    }
+    const appCheckToken = await getOptionalAppCheckToken();
+    const canUseRest = typeof fetch === 'function';
+
+    // 1. Discover ALL Firestore Payment Hubs linked to this sessionId owned by this user
+    //    (REST API first to bypass WebChannel stream stalls, with Web SDK fallback)
+    let queriedHubRows: Array<{ docId: string; shareToken: string; sessionId: string }> = [];
+    try {
+      let restLoaded = false;
+      if (canUseRest) {
+        try {
+          const restDocs = await firestoreRestQueryByStringField({
+            collectionId: PAYMENT_HUBS_COLLECTION,
+            fieldPath: 'ownerUid',
+            value: user.uid,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memeriksa Payment Hub terkait',
+          });
+          queriedHubRows = restDocs.map((d) => ({
+            docId: d.docId,
+            shareToken: extractRestStringField(d.fields, 'shareToken') || d.docId,
+            sessionId: extractRestStringField(d.fields, 'sessionId'),
+          }));
+          restLoaded = true;
+        } catch (restErr: any) {
+          if (restErr?.isDefinitiveRuleOrAuthError) {
+            throw restErr;
           }
         }
       }
-    } catch {
-      // Non-fatal; receipts in IndexedDB will still upload
+
+      if (!restLoaded) {
+        const hubsSnap = await withTimeout(
+          getDocs(query(collection(db, PAYMENT_HUBS_COLLECTION), where('ownerUid', '==', user.uid))),
+          15000,
+          'memeriksa Payment Hub terkait'
+        );
+        queriedHubRows = hubsSnap.docs.map((d) => {
+          const data = d.data() as Partial<PublicPaymentHubSummary>;
+          return {
+            docId: d.id,
+            shareToken: data.shareToken || d.id,
+            sessionId: data.sessionId || '',
+          };
+        });
+      }
+    } catch (err: any) {
+      throw new Error(
+        formatPaymentHubError(err, 'Gagal memeriksa Payment Hub terkait sebelum menghapus tagihan')
+      );
     }
 
-    clearPendingShareToken(session.id);
-    const newShareToken = generateShareToken();
-    const updatedSession = await this.publishOrSyncHub(
-      {
-        ...session,
-        paymentHub: {
-          shareToken: newShareToken,
-          isActive: true,
-          publishedAt: Date.now(),
-          updatedAt: Date.now(),
-          lastSyncedAt: Date.now(),
+    const tokensToDeactivate = collectHubTokensForSession(session, queriedHubRows);
+    const sanitizedTargetSessionId = sanitizeDocId(session.id, '', 100);
+    const directToken =
+      session.paymentHub?.shareToken &&
+      /^[A-Za-z0-9_-]{32,64}$/.test(session.paymentHub.shareToken)
+        ? session.paymentHub.shareToken
+        : null;
+    const now = Date.now();
+
+    // 2. Immediately deactivate RTDB registry for every linked hub token (aborts on failure)
+    if (tokensToDeactivate.length > 0) {
+      const activeRtdb = await resolveActiveRtdb().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Menonaktifkan Payment Hub di Realtime Database'));
+      });
+      const rtdbBase = cachedActiveRtdbUrl || rtdbDatabaseUrl;
+
+      for (const token of tokensToDeactivate) {
+        const deletedPayload = buildDeletedRegistryPayload(session.id, now);
+        let rtdbWritten = false;
+
+        if (canUseRest && rtdbBase) {
+          try {
+            await rtdbRestSetJson({
+              rtdbBaseUrl: rtdbBase,
+              path: `hub_registry/${user.uid}/${token}`,
+              payload: deletedPayload,
+              idToken,
+              timeoutMs: 8000,
+              stageLabel: 'menonaktifkan registri Payment Hub',
+            });
+            rtdbWritten = true;
+          } catch (restErr: any) {
+            if (restErr?.isDefinitiveRuleOrAuthError || restErr?.code === 'rtdb/not-found') {
+              throw new Error(
+                formatPaymentHubError(restErr, 'Menonaktifkan Payment Hub di Realtime Database')
+              );
+            }
+          }
+        }
+
+        if (!rtdbWritten) {
+          const registryRef = rtdbRef(activeRtdb, `hub_registry/${user.uid}/${token}`);
+          await withTimeout(
+            rtdbSet(registryRef, deletedPayload),
+            12000,
+            'menonaktifkan registri Payment Hub'
+          ).catch((err) => {
+            throw new Error(
+              formatPaymentHubError(err, 'Menonaktifkan Payment Hub di Realtime Database')
+            );
+          });
+        }
+      }
+    }
+
+    // 3. Deactivate Firestore Payment Hub docs (falling back to owner deleteDoc if legacy doc fails update schema)
+    const ownedDocIdsToDeactivate = new Set<string>();
+    const coveredTokens = new Set<string>();
+    for (const row of queriedHubRows) {
+      const matchesSession =
+        row.sessionId === session.id ||
+        (Boolean(sanitizedTargetSessionId) && row.sessionId === sanitizedTargetSessionId) ||
+        (Boolean(directToken) && (row.shareToken === directToken || row.docId === directToken));
+      if (matchesSession) {
+        ownedDocIdsToDeactivate.add(row.docId);
+        coveredTokens.add(row.docId);
+        if (row.shareToken) coveredTokens.add(row.shareToken);
+      }
+    }
+
+    for (const token of tokensToDeactivate) {
+      if (coveredTokens.has(token)) continue;
+      let checkedViaRest = false;
+      if (canUseRest) {
+        try {
+          const docRes = await firestoreRestGetDoc({
+            collectionId: PAYMENT_HUBS_COLLECTION,
+            docId: token,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memverifikasi dokumen Payment Hub',
+          });
+          checkedViaRest = true;
+          if (docRes && extractRestStringField(docRes.fields, 'ownerUid') === user.uid) {
+            ownedDocIdsToDeactivate.add(docRes.docId);
+          }
+        } catch (restErr: any) {
+          if (restErr?.code === 'permission-denied' || restErr?.code === 'not-found') {
+            continue;
+          }
+          if (restErr?.isDefinitiveRuleOrAuthError) {
+            throw new Error(formatPaymentHubError(restErr, 'Memverifikasi Payment Hub sebelum hapus'));
+          }
+        }
+      }
+
+      if (!checkedViaRest) {
+        const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, token);
+        try {
+          const hubSnap = await withTimeout(
+            getDoc(hubRef),
+            10000,
+            'memverifikasi dokumen Payment Hub'
+          );
+          if (hubSnap.exists()) {
+            const data = hubSnap.data() as Partial<PublicPaymentHubSummary>;
+            if (data.ownerUid === user.uid) {
+              ownedDocIdsToDeactivate.add(hubSnap.id);
+            }
+          }
+        } catch (err: any) {
+          if (err?.code === 'permission-denied' || err?.code === 'not-found') {
+            continue;
+          }
+          throw new Error(formatPaymentHubError(err, 'Memverifikasi Payment Hub sebelum hapus'));
+        }
+      }
+    }
+
+    if (ownedDocIdsToDeactivate.size > 0) {
+      const updateSingleHubDoc = async (docId: string): Promise<void> => {
+        if (canUseRest) {
+          try {
+            await firestoreRestDeactivateHubDoc({
+              docId,
+              updatedAt: now,
+              idToken,
+              appCheckToken,
+              timeoutMs: 8000,
+            });
+            return;
+          } catch (restErr: any) {
+            if (restErr?.isDefinitiveRuleOrAuthError) {
+              throw restErr;
+            }
+          }
+        }
+        await withTimeout(
+          updateDoc(doc(db, PAYMENT_HUBS_COLLECTION, docId), {
+            isActive: false,
+            updatedAt: now,
+          }),
+          12000,
+          'menonaktifkan Payment Hub di Firestore'
+        );
+      };
+
+      const deleteSingleHubDoc = async (docId: string): Promise<void> => {
+        if (canUseRest) {
+          try {
+            await firestoreRestDeleteDoc({
+              collectionId: PAYMENT_HUBS_COLLECTION,
+              docId,
+              idToken,
+              appCheckToken,
+              timeoutMs: 8000,
+              stageLabel: 'menghapus Payment Hub lama di Firestore',
+            });
+            return;
+          } catch (restErr: any) {
+            if (restErr?.isDefinitiveRuleOrAuthError) {
+              throw restErr;
+            }
+          }
+        }
+        await withTimeout(
+          deleteDoc(doc(db, PAYMENT_HUBS_COLLECTION, docId)),
+          12000,
+          'menghapus Payment Hub lama di Firestore'
+        );
+      };
+
+      await commitHubDeactivationWithDeleteFallback({
+        docIds: Array.from(ownedDocIdsToDeactivate),
+        commitBatchUpdate: async (docIds) => {
+          if (canUseRest) {
+            await Promise.all(docIds.map((docId) => updateSingleHubDoc(docId)));
+            return;
+          }
+          const hubBatch = writeBatch(db);
+          for (const docId of docIds) {
+            hubBatch.update(doc(db, PAYMENT_HUBS_COLLECTION, docId), {
+              isActive: false,
+              updatedAt: now,
+            });
+          }
+          await withTimeout(hubBatch.commit(), 15000, 'menonaktifkan Payment Hub di Firestore');
         },
-      },
-      { isActive: true, fallbackReceiptDataUrls }
+        updateSingleDoc: updateSingleHubDoc,
+        deleteSingleDoc: deleteSingleHubDoc,
+      }).catch((err) => {
+        throw new Error(
+          formatPaymentHubError(err, 'Gagal menonaktifkan Payment Hub di Firestore')
+        );
+      });
+    }
+
+    // 4. Delete session document directly (REST first, Web SDK fallback; handles non-existent local-only sessions cleanly)
+    const checkSessionStillExistsInCloud = async (): Promise<boolean> => {
+      if (canUseRest) {
+        try {
+          const rows = await firestoreRestQueryByStringField({
+            collectionId: 'sessions',
+            fieldPath: 'userId',
+            value: user.uid,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memastikan status dokumen tagihan di Firestore',
+          });
+          return rows.some((r) => r.docId === session.id);
+        } catch (restErr: any) {
+          if (restErr?.isDefinitiveRuleOrAuthError) {
+            throw restErr;
+          }
+        }
+      }
+      const ownedSnap = await withTimeout(
+        getDocs(query(collection(db, 'sessions'), where('userId', '==', user.uid))),
+        12000,
+        'memastikan status dokumen tagihan di Firestore'
+      );
+      return ownedSnap.docs.some((d) => d.id === session.id);
+    };
+
+    try {
+      let deletedViaRest = false;
+      if (canUseRest) {
+        try {
+          await firestoreRestDeleteDoc({
+            collectionId: 'sessions',
+            docId: session.id,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'menghapus dokumen tagihan di Firestore',
+          });
+          deletedViaRest = true;
+        } catch (restErr: any) {
+          if (restErr?.isDefinitiveRuleOrAuthError) {
+            throw restErr;
+          }
+        }
+      }
+      if (!deletedViaRest) {
+        const sessionRef = doc(db, 'sessions', session.id);
+        await withTimeout(deleteDoc(sessionRef), 15000, 'menghapus dokumen tagihan di Firestore');
+      }
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'not-found') {
+        const stillExistsInCloud = await checkSessionStillExistsInCloud().catch((qErr) => {
+          throw new Error(formatPaymentHubError(qErr, 'Memeriksa tagihan sebelum hapus'));
+        });
+        if (stillExistsInCloud) {
+          throw new Error(formatPaymentHubError(err, 'Menghapus tagihan di Firestore'));
+        }
+      } else {
+        throw new Error(formatPaymentHubError(err, 'Menghapus tagihan di Firestore'));
+      }
+    }
+
+    // 5. Clean local cache & receipt images ONLY after cloud deactivation + deletion succeed
+    clearPendingShareToken(session.id);
+    StorageService.deleteSessionLocalOnly(session.id);
+    await Promise.allSettled(
+      (session.receipts || []).map((r) => ReceiptImageStore.deleteReceiptImage(r.id))
     );
 
-    // Revoke and delete old link data from RTDB + Firestore
-    await Promise.allSettled([
-      rtdbRemove(rtdbRef(activeRtdb, `hub_registry/${user.uid}/${oldShareToken}`)),
-      rtdbRemove(rtdbRef(activeRtdb, `hub_receipts/${user.uid}/${oldShareToken}`)),
-      rtdbRemove(rtdbRef(activeRtdb, `hub_proofs/${user.uid}/${oldShareToken}`)),
-      (async () => {
-        const oldDetailsSnap = await getDocs(
-          collection(db, PAYMENT_HUBS_COLLECTION, oldShareToken, 'member_details')
-        );
-        const delBatch = writeBatch(db);
-        oldDetailsSnap.forEach((d) => delBatch.delete(d.ref));
-        delBatch.delete(doc(db, PAYMENT_HUBS_COLLECTION, oldShareToken));
-        await delBatch.commit();
-      })().catch(async () => {
-        await deleteDoc(doc(db, PAYMENT_HUBS_COLLECTION, oldShareToken)).catch(() => {});
-      }),
-    ]);
-
-    return updatedSession;
+    return { deactivatedTokens: tokensToDeactivate };
   },
 };
+
+export function collectSessionBillDates(session: BillSession): string[] {
+  const dates = new Set<string>();
+  if (session.date && session.date.trim()) {
+    dates.add(session.date.trim());
+  }
+  for (const r of session.receipts || []) {
+    if (r?.date && r.date.trim()) {
+      dates.add(r.date.trim());
+    }
+  }
+  return Array.from(dates);
+}
+
+export interface AutoProofOrchestratorDeps {
+  analyzeProof: (params: {
+    ownerUid: string;
+    shareToken: string;
+    proof: TransferProofSubmission;
+    currency: string;
+    expectedAmount: number;
+    trigger: 'auto' | 'manual_retry' | 'auto_sync';
+    sessionContext: {
+      sessionName?: string;
+      billDates?: string[];
+      payerName?: string;
+      qrisMerchantName?: string;
+      bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
+      eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
+    };
+    otherProofs: TransferProofSubmission[];
+  }) => Promise<TransferProofSubmission>;
+  reviewProof: (
+    ownerUid: string,
+    shareToken: string,
+    proof: TransferProofSubmission,
+    decision: Exclude<ProofReviewStatus, 'pending_review'>,
+    reviewNote?: string
+  ) => Promise<TransferProofSubmission>;
+  confirmMemberPayment: (
+    session: BillSession,
+    memberId: string,
+    status: PaymentStatus
+  ) => Promise<BillSession>;
+  saveReport: (
+    ownerUid: string,
+    shareToken: string,
+    proofId: string,
+    report: ProofVerificationReport
+  ) => Promise<void>;
+  resolveMethods: (session: BillSession) => {
+    qrisName?: string;
+    bankAccounts: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
+    eWallets: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
+  };
+}
+
+const defaultOrchestratorDeps: AutoProofOrchestratorDeps = {
+  analyzeProof: (p) => PaymentHubService.requestOptionalAiHintForProof(p),
+  reviewProof: (ownerUid, shareToken, proof, decision, note) =>
+    PaymentHubService.reviewProof(ownerUid, shareToken, proof, decision, note),
+  confirmMemberPayment: (session, memberId, status) =>
+    PaymentHubService.confirmMemberPaymentStatus(session, memberId, status),
+  saveReport: (ownerUid, shareToken, proofId, report) =>
+    ReceiptImageStore.saveProofVerificationReport(ownerUid, shareToken, proofId, report),
+  resolveMethods: (session) => StorageService.resolveSessionPaymentMethods(session),
+};
+
+/**
+ * Deduplicated, concurrency-safe background verifier & auto-LUNAS policy applier.
+ * - Prevents duplicate Gemini API calls across re-renders or redundant snapshots
+ * - Serializes Firestore/RTDB settlement updates per session & member to prevent race conditions
+ * - Never auto-approves Medium/High risk or already-paid/rejected items
+ */
+export class ProofAutoVerificationQueue {
+  private inFlightAnalysis = new Map<string, Promise<TransferProofSubmission>>();
+  private processedAutoKeys = new Set<string>();
+  private settledAutoProofKeys = new Set<string>();
+  private sessionSerialLock = new Map<string, Promise<void>>();
+  private deps: AutoProofOrchestratorDeps;
+
+  constructor(deps: AutoProofOrchestratorDeps = defaultOrchestratorDeps) {
+    this.deps = deps;
+  }
+
+  isAnalyzing(ownerUid: string, shareToken: string, proofId: string): boolean {
+    return this.inFlightAnalysis.has(`${ownerUid}:${shareToken}:${proofId}`);
+  }
+
+  private enqueueSessionMutation(sessionId: string, task: () => Promise<void>): Promise<void> {
+    const prev = this.sessionSerialLock.get(sessionId) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    const tracked = next.finally(() => {
+      if (this.sessionSerialLock.get(sessionId) === tracked) {
+        this.sessionSerialLock.delete(sessionId);
+      }
+    });
+    this.sessionSerialLock.set(sessionId, tracked);
+    return tracked;
+  }
+
+  async processSingleProof(params: {
+    proof: TransferProofSubmission;
+    expectedAmount: number;
+    allProofs: TransferProofSubmission[];
+    getLatestSession: () => BillSession;
+    trigger: 'auto' | 'manual_retry' | 'auto_sync';
+    onProofUpdated?: (updated: TransferProofSubmission) => void;
+    onSessionUpdated?: (updated: BillSession) => void;
+  }): Promise<TransferProofSubmission | null> {
+    const {
+      proof,
+      expectedAmount,
+      allProofs,
+      getLatestSession,
+      trigger,
+      onProofUpdated,
+      onSessionUpdated,
+    } = params;
+
+    const ownerUid = proof.ownerUid;
+    const shareToken = proof.shareToken;
+    const flightKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
+    const dedupKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
+
+    const existingFlight = this.inFlightAnalysis.get(flightKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    if (trigger === 'auto') {
+      // Only auto-trigger un-analyzed proofs; failed proofs wait for explicit user retry
+      if (proof.aiHintStatus !== 'not_requested') {
+        return null;
+      }
+      if (this.processedAutoKeys.has(dedupKey)) {
+        return null;
+      }
+      this.processedAutoKeys.add(dedupKey);
+    }
+
+    const sessionSnap = getLatestSession();
+    const methods = this.deps.resolveMethods(sessionSnap);
+    const payerMember = (sessionSnap.members || []).find(
+      (m) => m.id === sessionSnap.payerMemberId
+    );
+    const billDates = collectSessionBillDates(sessionSnap);
+
+    const runPromise = (async (): Promise<TransferProofSubmission> => {
+      onProofUpdated?.({ ...proof, aiInProgress: true, aiLastError: null });
+      let analyzedProof: TransferProofSubmission;
+      try {
+        analyzedProof = await this.deps.analyzeProof({
+          ownerUid,
+          shareToken,
+          proof,
+          currency: sessionSnap.currency || 'IDR',
+          expectedAmount,
+          trigger,
+          sessionContext: {
+            sessionName: sessionSnap.name,
+            billDates,
+            payerName: payerMember?.name,
+            qrisMerchantName: methods.qrisName || sessionSnap.merchantQrisName,
+            bankAccounts: methods.bankAccounts,
+            eWallets: methods.eWallets,
+          },
+          otherProofs: allProofs,
+        });
+      } catch (err: any) {
+        const message = err?.message || 'Gagal memproses analisis AI bukti transfer.';
+        const errStatus: TransferProofSubmission['aiHintStatus'] = message
+          .toLowerCase()
+          .includes('batas')
+          ? 'rate_limited'
+          : 'unavailable';
+        const failedProof: TransferProofSubmission = {
+          ...proof,
+          aiHintStatus: errStatus,
+          aiLastError: message,
+          aiInProgress: false,
+        };
+        onProofUpdated?.(failedProof);
+        throw err;
+      }
+
+      const report = analyzedProof.verificationReport;
+      if (report && !this.settledAutoProofKeys.has(dedupKey)) {
+        await this.enqueueSessionMutation(sessionSnap.id, async () => {
+          const latestSession = getLatestSession();
+          const currentMemberStatus =
+            latestSession.paymentStatuses?.[analyzedProof.memberId] || 'unpaid';
+          const isMemberPayer = latestSession.payerMemberId === analyzedProof.memberId;
+
+          const canAuto = shouldApplyAutoApproveLunas({
+            report,
+            currentProofStatus: analyzedProof.status,
+            memberPaymentStatus: currentMemberStatus,
+            isPayer: isMemberPayer,
+          });
+
+          if (!canAuto) return;
+          this.settledAutoProofKeys.add(dedupKey);
+
+          const autoNote = `[AUTO-APPROVE AI • Low Risk] ${report.decisionReason || 'Data konsisten'}`.slice(
+            0,
+            300
+          );
+          if (analyzedProof.status !== 'approved') {
+            analyzedProof = await this.deps.reviewProof(
+              ownerUid,
+              shareToken,
+              analyzedProof,
+              'approved',
+              autoNote
+            );
+          }
+
+          const updatedSession = await this.deps.confirmMemberPayment(
+            latestSession,
+            analyzedProof.memberId,
+            'manually_paid'
+          );
+
+          const nextHistory = Array.isArray(report.analysisHistory)
+            ? report.analysisHistory.map((h, i, arr) =>
+                i === arr.length - 1 ? { ...h, autoApprovedLunas: true } : h
+              )
+            : report.analysisHistory;
+          const patchedReport: ProofVerificationReport = {
+            ...report,
+            autoApprovedApplied: true,
+            ...(nextHistory ? { analysisHistory: nextHistory } : {}),
+          };
+          analyzedProof = {
+            ...analyzedProof,
+            verificationReport: patchedReport,
+          };
+          await this.deps.saveReport(ownerUid, shareToken, analyzedProof.proofId, patchedReport).catch(
+            () => {}
+          );
+          onSessionUpdated?.(updatedSession);
+        });
+      }
+
+      onProofUpdated?.(analyzedProof);
+      return analyzedProof;
+    })();
+
+    this.inFlightAnalysis.set(flightKey, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (this.inFlightAnalysis.get(flightKey) === runPromise) {
+        this.inFlightAnalysis.delete(flightKey);
+      }
+    }
+  }
+}
+
+export const defaultAutoVerificationQueue = new ProofAutoVerificationQueue();
+
