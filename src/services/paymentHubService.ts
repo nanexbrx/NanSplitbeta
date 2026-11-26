@@ -793,6 +793,69 @@ function sanitizeAiHintForRtdb(raw: TransferProofAiHint | null | undefined): Tra
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+export function isRtdbPermissionDeniedError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').trim().toLowerCase();
+  const message = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code === 'permission_denied' ||
+    code === 'permission-denied' ||
+    message.includes('permission_denied') ||
+    message.includes('permission denied')
+  );
+}
+
+export function buildLegacyCompatibleProofAiPatch(
+  fullPatch: Record<string, any>
+): Record<string, any> {
+  const legacyPatch: Record<string, any> = {};
+  if (fullPatch.aiHintStatus !== undefined) {
+    legacyPatch.aiHintStatus = fullPatch.aiHintStatus;
+  }
+  if (fullPatch.aiHint !== undefined) {
+    legacyPatch.aiHint = fullPatch.aiHint;
+  }
+  return legacyPatch;
+}
+
+export async function patchProofAiMetadataWithFallback(params: {
+  fullPatch: Record<string, any>;
+  writePatch: (patch: Record<string, any>) => Promise<void>;
+}): Promise<{
+  persisted: 'full' | 'legacy' | 'none';
+  permissionDeniedOnExtendedSchema: boolean;
+  error?: unknown;
+}> {
+  try {
+    await params.writePatch(params.fullPatch);
+    return { persisted: 'full', permissionDeniedOnExtendedSchema: false };
+  } catch (fullErr) {
+    if (!isRtdbPermissionDeniedError(fullErr)) {
+      return { persisted: 'none', permissionDeniedOnExtendedSchema: false, error: fullErr };
+    }
+    const legacyPatch = buildLegacyCompatibleProofAiPatch(params.fullPatch);
+    const hasExtendedKeys = Object.keys(params.fullPatch).some(
+      (k) => k !== 'aiHintStatus' && k !== 'aiHint'
+    );
+    if (hasExtendedKeys && Object.keys(legacyPatch).length > 0) {
+      try {
+        await params.writePatch(legacyPatch);
+        return { persisted: 'legacy', permissionDeniedOnExtendedSchema: true };
+      } catch (legacyErr) {
+        return {
+          persisted: 'none',
+          permissionDeniedOnExtendedSchema: true,
+          error: legacyErr,
+        };
+      }
+    }
+    return {
+      persisted: 'none',
+      permissionDeniedOnExtendedSchema: true,
+      error: fullErr,
+    };
+  }
+}
+
 export function isHubClosedFromRegistryMembers(membersVal: unknown): boolean {
   return Boolean(
     membersVal &&
@@ -2265,11 +2328,45 @@ export const PaymentHubService = {
     const persistVisitorAiPatchToRtdb = async (patch: Record<string, any>) => {
       try {
         const activeRtdb = await resolveActiveRtdb();
-        const slotRef = rtdbRef(
-          activeRtdb,
-          `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
-        );
-        await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan hasil pemeriksaan AI');
+        const rtdbPath = `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+        const slotRef = rtdbRef(activeRtdb, rtdbPath);
+        const idToken = await FirebaseService.getIdToken().catch(() => null);
+
+        const writePatch = async (payload: Record<string, any>) => {
+          if (idToken && cachedActiveRtdbUrl) {
+            try {
+              await rtdbRestPatchJson({
+                rtdbBaseUrl: cachedActiveRtdbUrl,
+                path: rtdbPath,
+                payload,
+                idToken,
+                timeoutMs: 8000,
+                stageLabel: 'menyimpan hasil pemeriksaan AI',
+              });
+              return;
+            } catch (restErr: any) {
+              if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+                throw restErr;
+              }
+            }
+          }
+          await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan hasil pemeriksaan AI');
+        };
+
+        const outcome = await patchProofAiMetadataWithFallback({
+          fullPatch: patch,
+          writePatch,
+        });
+        if (outcome.persisted === 'legacy') {
+          console.warn(
+            '[PaymentHub] Aturan RTDB belum mendukung verificationReportJson; ringkasan aiHint pengunjung tetap disimpan.'
+          );
+        } else if (outcome.persisted === 'none' && outcome.error) {
+          console.warn(
+            '[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:',
+            (outcome.error as any)?.message || outcome.error
+          );
+        }
       } catch (rtdbErr: any) {
         console.warn('[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:', rtdbErr?.message || rtdbErr);
       }
@@ -2430,17 +2527,26 @@ export const PaymentHubService = {
           }
 
           const errKey = `${ownerUid}:${shareToken}:${item.proofId}`;
+          const resolvedAiHintStatus: TransferProofSubmission['aiHintStatus'] =
+            resolvedReport &&
+            (!item.aiHintStatus ||
+              item.aiHintStatus === 'not_requested' ||
+              item.aiHintStatus === 'unavailable' ||
+              item.aiHintStatus === 'rate_limited')
+              ? 'available'
+              : item.aiHintStatus || 'not_requested';
           const normalized: TransferProofSubmission = {
             ...item,
             memberId: item.memberId || memberId,
             visitorUid: item.visitorUid || visitorUid,
             slotId: item.slotId || slotId,
-            aiHintStatus: item.aiHintStatus || 'not_requested',
+            aiHintStatus: resolvedAiHintStatus,
             verificationReport: resolvedReport,
             verificationReportJson: item.verificationReportJson || null,
             reportSignature: item.reportSignature || null,
             aiLastError:
-              item.aiHintStatus === 'unavailable' || item.aiHintStatus === 'rate_limited'
+              !resolvedReport &&
+              (resolvedAiHintStatus === 'unavailable' || resolvedAiHintStatus === 'rate_limited')
                 ? item.aiLastError || proofErrorCache.get(errKey) || null
                 : null,
           };
@@ -2681,14 +2787,17 @@ export const PaymentHubService = {
       reportJsonToWrite?: string | null,
       signatureToWrite?: string | null,
       aiLastErrorToWrite?: string | null
-    ) => {
+    ): Promise<void> => {
       const activeRtdb = await resolveActiveRtdb().catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
+        console.warn('[PaymentHub] Gagal resolve RTDB untuk catatan AI:', err?.message || err);
+        return null;
       });
-      const slotRef = rtdbRef(
-        activeRtdb,
-        `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`
-      );
+      if (!activeRtdb) return;
+
+      const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+      const slotRef = rtdbRef(activeRtdb, rtdbPath);
+      const idToken = await FirebaseService.getIdToken().catch(() => null);
+
       const patch: Record<string, any> = {
         aiHintStatus: statusToWrite,
         aiHint: hintToWrite,
@@ -2700,9 +2809,43 @@ export const PaymentHubService = {
       if (typeof signatureToWrite === 'string' && /^[a-f0-9]{64}$/.test(signatureToWrite) && patch.verificationReportJson) {
         patch.reportSignature = signatureToWrite;
       }
-      await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan catatan AI ke RTDB').catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Menyimpan catatan AI'));
+
+      const writePatch = async (payload: Record<string, any>) => {
+        if (idToken && cachedActiveRtdbUrl) {
+          try {
+            await rtdbRestPatchJson({
+              rtdbBaseUrl: cachedActiveRtdbUrl,
+              path: rtdbPath,
+              payload,
+              idToken,
+              timeoutMs: 8000,
+              stageLabel: 'menyimpan catatan AI ke RTDB',
+            });
+            return;
+          } catch (restErr: any) {
+            if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+              throw restErr;
+            }
+          }
+        }
+        await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+      };
+
+      const outcome = await patchProofAiMetadataWithFallback({
+        fullPatch: patch,
+        writePatch,
       });
+
+      if (outcome.persisted === 'legacy') {
+        console.warn(
+          '[PaymentHub] Aturan Realtime Database masih menggunakan skema lama (field verificationReportJson/aiLastError belum terpasang di Firebase Console). Ringkasan aiHint tetap disimpan dan laporan lengkap AI tetap aktif di perangkat pemilik.'
+        );
+      } else if (outcome.persisted === 'none' && outcome.error) {
+        console.warn(
+          '[PaymentHub] Sinkronisasi catatan AI ke RTDB dilewati agar hasil analisis & Auto-Lunas tetap berjalan:',
+          formatPaymentHubError(outcome.error, 'Menyimpan catatan AI')
+        );
+      }
     };
 
     const errKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
@@ -2867,7 +3010,11 @@ export const PaymentHubService = {
       ).catch(() => {});
     }
 
-    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null);
+    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null).catch(
+      (err) => {
+        console.warn('[PaymentHub] Gagal sinkronisasi metadata AI ke RTDB:', err?.message || err);
+      }
+    );
 
     return {
       ...proof,

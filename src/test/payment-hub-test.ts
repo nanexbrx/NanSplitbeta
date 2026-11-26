@@ -1929,6 +1929,59 @@ async function runPaymentHubEnhancementTests() {
   assert.equal(apiIndexSrc.includes('/api/payment-hub/verify-proof-report'), true);
   assert.equal(vercelJsonSrc.includes('payment-logos/'), true);
 
+  // 3. RTDB PERMISSION_DENIED legacy-schema fallback for AI proof metadata
+  const {
+    isRtdbPermissionDeniedError,
+    buildLegacyCompatibleProofAiPatch,
+    patchProofAiMetadataWithFallback,
+  } = await import('../services/paymentHubService');
+
+  assert.equal(isRtdbPermissionDeniedError({ code: 'PERMISSION_DENIED', message: 'Permission denied' }), true);
+  assert.equal(isRtdbPermissionDeniedError(new Error('PERMISSION_DENIED: Permission denied')), true);
+  assert.equal(isRtdbPermissionDeniedError(new Error('Network timeout')), false);
+
+  const fullPatch = {
+    aiHintStatus: 'available',
+    aiHint: { detectedAmount: 29300, confidence: 'high' },
+    aiLastError: null,
+    verificationReportJson: '{"verdict":"likely_valid"}',
+    reportSignature: 'a'.repeat(64),
+  };
+  const legacyOnly = buildLegacyCompatibleProofAiPatch(fullPatch);
+  assert.deepEqual(legacyOnly, {
+    aiHintStatus: 'available',
+    aiHint: { detectedAmount: 29300, confidence: 'high' },
+  });
+
+  // Simulate stale RTDB rules rejecting extended fields while allowing legacy fields
+  const attemptedPatches: Array<Record<string, any>> = [];
+  const legacyFallbackResult = await patchProofAiMetadataWithFallback({
+    fullPatch,
+    writePatch: async (payload) => {
+      attemptedPatches.push(payload);
+      if ('verificationReportJson' in payload || 'aiLastError' in payload || 'reportSignature' in payload) {
+        const err: any = new Error('Permission denied');
+        err.code = 'PERMISSION_DENIED';
+        throw err;
+      }
+    },
+  });
+  assert.equal(attemptedPatches.length, 2);
+  assert.equal(legacyFallbackResult.persisted, 'legacy');
+  assert.equal(legacyFallbackResult.permissionDeniedOnExtendedSchema, true);
+
+  // Simulate RTDB rejecting even legacy fields — must return 'none' cleanly without throwing
+  const blockedAllResult = await patchProofAiMetadataWithFallback({
+    fullPatch,
+    writePatch: async () => {
+      const err: any = new Error('PERMISSION_DENIED: Permission denied');
+      err.code = 'PERMISSION_DENIED';
+      throw err;
+    },
+  });
+  assert.equal(blockedAllResult.persisted, 'none');
+  assert.equal(blockedAllResult.permissionDeniedOnExtendedSchema, true);
+
   console.log('ALL PAYMENT HUB ENHANCEMENT & SYNCHRONIZATION TESTS PASSED.');
 }
 

@@ -870,6 +870,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     );
                     const hasAiFailure =
                       !isAnalyzingThis &&
+                      !report &&
                       (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited');
                     const riskLevel =
                       report?.riskLevel ||
