@@ -204,10 +204,18 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
 
   // Update session and persist to storage (+ background Payment Hub sync if active)
   const handleUpdateActiveSession = (updatedSession: BillSession) => {
+    const justSynced = Boolean(
+      updatedSession.syncState === 'synced' &&
+        updatedSession.paymentHub?.lastSyncedAt &&
+        Date.now() - updatedSession.paymentHub.lastSyncedAt < 2500
+    );
     setActiveSession(updatedSession);
-    StorageService.saveSession(updatedSession);
+    StorageService.saveSession(
+      updatedSession,
+      justSynced ? { skipCloudSync: true, syncState: 'synced' } : undefined
+    );
     setSessions(StorageService.getSessions());
-    if (updatedSession.paymentHub?.shareToken) {
+    if (!justSynced && updatedSession.paymentHub?.shareToken) {
       import('./services/paymentHubService')
         .then(({ PaymentHubService }) => PaymentHubService.scheduleBackgroundSyncIfActive(updatedSession))
         .catch(() => {});

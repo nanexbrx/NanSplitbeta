@@ -24,11 +24,21 @@ service cloud.firestore {
         get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid == request.auth.uid;
     }
 
-    function isHubOwnerAfter(shareToken) {
+    function isValidHubParentAfterDoc(hubDoc, shareToken, sessionId) {
+      return hubDoc != null &&
+        hubDoc.data.ownerUid == request.auth.uid &&
+        hubDoc.data.shareToken == shareToken &&
+        hubDoc.data.sessionId == sessionId;
+    }
+
+    function isHubOwnerAfter(shareToken, sessionId) {
       return isNonAnonymousUser() &&
         existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)) &&
-        getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid == request.auth.uid &&
-        getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.shareToken == shareToken;
+        isValidHubParentAfterDoc(
+          getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)),
+          shareToken,
+          sessionId
+        );
     }
 
     function isValidShareToken(token) {
@@ -383,8 +393,7 @@ service cloud.firestore {
           isValidShareToken(shareToken) &&
           request.resource.data.ownerUid == request.auth.uid &&
           isValidMemberDetail(request.resource.data, shareToken, memberId) &&
-          isHubOwnerAfter(shareToken) &&
-          request.resource.data.sessionId == getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.sessionId;
+          isHubOwnerAfter(shareToken, request.resource.data.sessionId);
         allow update: if isValidShareToken(shareToken) &&
           isNonAnonymousUser() &&
           resource.data.ownerUid == request.auth.uid &&

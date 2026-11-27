@@ -70,10 +70,11 @@ import {
 const PAYMENT_HUBS_COLLECTION = 'payment_hubs';
 const PROOF_SLOTS = ['slot_1', 'slot_2', 'slot_3'] as const;
 
-// Bounded in-memory caches to keep RTDB reads one-shot & bandwidth minimal on Spark
+// Bounded in-memory caches to keep RTDB reads & uploads one-shot & bandwidth minimal on Spark
 const receiptImageCache = new Map<string, string>();
 const proofImageCache = new Map<string, string>();
 const proofErrorCache = new Map<string, string>();
+const uploadedReceiptFingerprintCache = new Map<string, string>();
 
 function setBoundedCache(cache: Map<string, string>, key: string, val: string, maxEntries = 60) {
   if (cache.has(key)) {
@@ -625,6 +626,141 @@ async function firestoreRestCreateDoc(params: {
   }
 }
 
+function getFirestoreRestDocName(docPathSegments: string[]): string {
+  const encodedSegments = docPathSegments.map((s) => encodeURIComponent(s)).join('/');
+  return `projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/${encodedSegments}`;
+}
+
+function buildFirestoreRestFields(obj: Record<string, any>): Record<string, any> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreRestValue(v);
+    }
+  }
+  return fields;
+}
+
+export interface FirestoreRestCommitWrite {
+  update?: {
+    name: string;
+    fields: Record<string, any>;
+  };
+  delete?: string;
+  currentDocument?: { exists: boolean };
+}
+
+async function firestoreRestListDocIds(params: {
+  parentSegments: string[];
+  collectionId: string;
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<string[]> {
+  const base = getFirestoreRestDocsBase();
+  const parentPrefix =
+    params.parentSegments.length > 0
+      ? `${params.parentSegments.map((s) => encodeURIComponent(s)).join('/')}/`
+      : '';
+  const url = `${base}/${parentPrefix}${encodeURIComponent(
+    params.collectionId
+  )}?pageSize=100&mask.fieldPaths=__name__&key=${encodeURIComponent(firebaseApiKey)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'GET',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, false),
+    },
+    params.timeoutMs ?? 8000,
+    params.stageLabel
+  );
+  if (resp.status === 404) return [];
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+  const data = await resp.json().catch(() => null);
+  const docs = Array.isArray(data?.documents) ? data.documents : [];
+  return docs
+    .map((d: any) => extractDocIdFromRestName(d?.name))
+    .filter((id: string) => Boolean(id));
+}
+
+async function firestoreRestCommitWrites(params: {
+  writes: FirestoreRestCommitWrite[];
+  idToken: string;
+  appCheckToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  if (params.writes.length === 0) return;
+  const base = getFirestoreRestDocsBase();
+  const url = `${base}:commit?key=${encodeURIComponent(firebaseApiKey)}`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: buildFirestoreRestHeaders(params.idToken, params.appCheckToken, true),
+      body: JSON.stringify({ writes: params.writes }),
+    },
+    params.timeoutMs ?? 12000,
+    params.stageLabel
+  );
+  if (!resp.ok) {
+    throw await createFirestoreRestError(resp, params.stageLabel);
+  }
+}
+
+export function buildFirestoreCommitChunksForHub(params: {
+  hubSummary: PublicPaymentHubSummary;
+  memberDetails: PublicMemberPaymentDetail[];
+  staleMemberDetailIds?: string[];
+  maxDetailOpsPerCommit?: number;
+}): FirestoreRestCommitWrite[][] {
+  const maxDetailOps = Math.max(1, Math.min(8, params.maxDetailOpsPerCommit ?? 8));
+  const shareToken = params.hubSummary.shareToken;
+  const hubWrite: FirestoreRestCommitWrite = {
+    update: {
+      name: getFirestoreRestDocName([PAYMENT_HUBS_COLLECTION, shareToken]),
+      fields: buildFirestoreRestFields(params.hubSummary as any),
+    },
+  };
+
+  const detailOps: FirestoreRestCommitWrite[] = params.memberDetails.map((detail) => ({
+    update: {
+      name: getFirestoreRestDocName([
+        PAYMENT_HUBS_COLLECTION,
+        shareToken,
+        'member_details',
+        detail.memberId,
+      ]),
+      fields: buildFirestoreRestFields(detail as any),
+    },
+  }));
+
+  const validMemberIds = new Set(params.memberDetails.map((d) => d.memberId));
+  for (const staleId of params.staleMemberDetailIds || []) {
+    if (staleId && !validMemberIds.has(staleId)) {
+      detailOps.push({
+        delete: getFirestoreRestDocName([
+          PAYMENT_HUBS_COLLECTION,
+          shareToken,
+          'member_details',
+          staleId,
+        ]),
+      });
+    }
+  }
+
+  const firstBatchDetails = detailOps.slice(0, maxDetailOps);
+  const chunks: FirestoreRestCommitWrite[][] = [[hubWrite, ...firstBatchDetails]];
+
+  for (let i = maxDetailOps; i < detailOps.length; i += maxDetailOps) {
+    chunks.push(detailOps.slice(i, i + maxDetailOps));
+  }
+  return chunks;
+}
+
 async function rtdbRestSetJson(params: {
   rtdbBaseUrl: string;
   path: string;
@@ -1009,11 +1145,92 @@ export function buildClosedSessionConfig(
 
 function buildActiveRegistryMembersMap(session: BillSession): Record<string, true> {
   const membersMap: Record<string, true> = {};
+  const usedIds = new Map<string, number>();
   (session.members || []).slice(0, 20).forEach((m, idx) => {
-    const safeId = sanitizeDocId(m?.id, `mem_${idx + 1}`, 80);
-    membersMap[safeId] = true;
+    const baseId = sanitizeDocId(m?.id, `mem_${idx + 1}`, 74);
+    const seen = usedIds.get(baseId) || 0;
+    usedIds.set(baseId, seen + 1);
+    const uniqueId = seen === 0 ? baseId : boundUtf8(`${baseId}_${seen + 1}`, 80);
+    membersMap[uniqueId] = true;
   });
   return membersMap;
+}
+
+async function runWithBoundedConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runnerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: runnerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
+async function writeRtdbJsonFast(params: {
+  path: string;
+  payload: unknown;
+  idToken?: string | null;
+  timeoutMs?: number;
+  stageLabel: string;
+}): Promise<void> {
+  const canUseRest = typeof fetch === 'function' && Boolean(params.idToken);
+  const restBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+
+  if (canUseRest && restBase && params.idToken) {
+    try {
+      await rtdbRestSetJson({
+        rtdbBaseUrl: restBase,
+        path: params.path,
+        payload: params.payload,
+        idToken: params.idToken,
+        timeoutMs: params.timeoutMs ?? 8000,
+        stageLabel: params.stageLabel,
+      });
+      if (!cachedActiveRtdb) {
+        cachedActiveRtdb = rtdb;
+      }
+      cachedActiveRtdbUrl = restBase;
+      cachedActiveRtdbAt = Date.now();
+      return;
+    } catch (restErr: any) {
+      if (restErr?.isDefinitiveRuleOrAuthError) {
+        throw restErr;
+      }
+      if (restErr?.code === 'rtdb/not-found') {
+        const discoveredDb = await resolveActiveRtdb();
+        const discoveredUrl = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+        if (discoveredUrl && discoveredUrl !== restBase) {
+          await rtdbRestSetJson({
+            rtdbBaseUrl: discoveredUrl,
+            path: params.path,
+            payload: params.payload,
+            idToken: params.idToken,
+            timeoutMs: params.timeoutMs ?? 8000,
+            stageLabel: params.stageLabel,
+          });
+          return;
+        }
+        const targetRef = rtdbRef(discoveredDb, params.path);
+        await withTimeout(rtdbSet(targetRef, params.payload), params.timeoutMs ?? 10000, params.stageLabel);
+        return;
+      }
+    }
+  }
+
+  const activeRtdb = await resolveActiveRtdb();
+  const targetRef = rtdbRef(activeRtdb, params.path);
+  await withTimeout(rtdbSet(targetRef, params.payload), params.timeoutMs ?? 10000, params.stageLabel);
 }
 
 async function syncHubRegistryAndReceiptsToRtdb(
@@ -1021,7 +1238,8 @@ async function syncHubRegistryAndReceiptsToRtdb(
   ownerUid: string,
   shareToken: string,
   isActive: boolean,
-  fallbackReceiptDataUrls?: Map<string, { dataUrl: string; sizeBytes: number }>
+  fallbackReceiptDataUrls?: Map<string, { dataUrl: string; sizeBytes: number }>,
+  idToken?: string | null
 ): Promise<{ imageMap: Map<string, boolean>; warnings: string[] }> {
   const imageMap = new Map<string, boolean>();
   const warnings: string[] = [];
@@ -1038,36 +1256,30 @@ async function syncHubRegistryAndReceiptsToRtdb(
     ? buildClosedRegistryMembersMap()
     : rawMembersMap;
 
-  const activeRtdb = await resolveActiveRtdb().catch((err) => {
-    throw new Error(formatPaymentHubError(err, 'Realtime Database'));
-  });
-
-  // 1. Update hub_registry/{ownerUid}/{shareToken} first so RTDB rules know active status & valid member IDs
-  const registryRef = rtdbRef(activeRtdb, `hub_registry/${ownerUid}/${shareToken}`);
-  await withTimeout(
-    rtdbSet(registryRef, {
+  // 1. Write hub_registry/{ownerUid}/{shareToken} via fast RTDB REST (fallback to SDK)
+  const writeRegistryTask = writeRtdbJsonFast({
+    path: `hub_registry/${ownerUid}/${shareToken}`,
+    payload: {
       isActive,
       sessionId: session.id,
       updatedAt: now,
       members: registryMembers,
-    }),
-    12000,
-    'menyimpan registri Payment Hub ke Realtime Database'
-  ).catch((err) => {
+    },
+    idToken,
+    timeoutMs: 10000,
+    stageLabel: 'menyimpan registri Payment Hub ke Realtime Database',
+  }).catch((err) => {
     throw new Error(formatPaymentHubError(err, 'Realtime Database'));
   });
 
-  // 2. Upload compressed <= 200 KB JPEG receipt images to hub_receipts/{ownerUid}/{shareToken}/{receiptId}
+  // 2. Upload compressed <= 200 KB JPEG receipt images concurrently (bounded to 3 at a time)
   const receipts = (session.receipts || []).slice(0, 15);
-  const activeReceiptIds = new Set<string>();
-
-  for (const rec of receipts) {
+  const uploadReceiptsTask = runWithBoundedConcurrency(receipts, 3, async (rec) => {
     if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(rec.id)) {
       imageMap.set(rec.id, false);
-      continue;
+      return;
     }
-    activeReceiptIds.add(rec.id);
-    const receiptNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${rec.id}`);
+    const primaryPath = `hub_receipts/${ownerUid}/${shareToken}/${rec.id}`;
 
     try {
       const localBlob = await withTimeout(
@@ -1077,6 +1289,13 @@ async function syncHubRegistryAndReceiptsToRtdb(
       );
 
       if (localBlob) {
+        const primaryFingerprintKey = `${ownerUid}:${shareToken}:${rec.id}:primary`;
+        const blobFingerprint = `${localBlob.size}:${localBlob.type || 'unknown'}`;
+        if (uploadedReceiptFingerprintCache.get(primaryFingerprintKey) === blobFingerprint) {
+          imageMap.set(rec.id, true);
+          return;
+        }
+
         let primaryDataUrl: string;
         let primarySizeBytes: number;
         if (localBlob.type === 'image/jpeg' && localBlob.size > 0 && localBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
@@ -1100,87 +1319,109 @@ async function syncHubRegistryAndReceiptsToRtdb(
           throw new Error('Hasil kompresi JPEG melebihi batas 200 KB.');
         }
 
-        await withTimeout(
-          rtdbSet(receiptNodeRef, {
+        const primaryUploadPromise = writeRtdbJsonFast({
+          path: primaryPath,
+          payload: {
             receiptId: rec.id,
             dataUrl: primaryDataUrl,
             mimeType: 'image/jpeg',
             sizeBytes: primarySizeBytes,
             updatedAt: now,
-          }),
-          12000,
-          `mengunggah foto struk ${rec.name || rec.id}`
-        );
-        setBoundedCache(
-          receiptImageCache,
-          `${ownerUid}:${shareToken}:${rec.id}:primary:${now}`,
-          primaryDataUrl
-        );
+          },
+          idToken,
+          timeoutMs: 10000,
+          stageLabel: `mengunggah foto struk ${rec.name || rec.id}`,
+        }).then(() => {
+          setBoundedCache(
+            uploadedReceiptFingerprintCache,
+            primaryFingerprintKey,
+            blobFingerprint,
+            120
+          );
+          setBoundedCache(
+            receiptImageCache,
+            `${ownerUid}:${shareToken}:${rec.id}:primary:${now}`,
+            primaryDataUrl
+          );
+        });
 
-        // Also sync immutable original backup under {rec.id}_orig when distinct (still matches RTDB $receiptId rule)
+        // Also sync immutable original backup under {rec.id}_orig concurrently when distinct
         const origKey = getOriginalReceiptImageKey(rec.id);
-        if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
-          try {
-            const origBlob = await ReceiptImageStore.getOriginalReceiptImageBlob(rec.id);
-            if (origBlob && origBlob.size > 0 && origBlob.size !== primarySizeBytes) {
-              let origDataUrl: string;
-              let origSizeBytes: number;
-              if (origBlob.type === 'image/jpeg' && origBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
-                origDataUrl = await blobToDataUrl(origBlob);
-                origSizeBytes = origBlob.size;
-              } else {
-                const compressedOrig = await compressImageToJpegLimit(origBlob, MAX_STORAGE_IMAGE_BYTES);
-                origDataUrl = compressedOrig.dataUrl;
-                origSizeBytes = compressedOrig.sizeBytes;
-              }
-              if (
-                origSizeBytes <= MAX_STORAGE_IMAGE_BYTES &&
-                origDataUrl.startsWith('data:image/jpeg;base64,') &&
-                origDataUrl.length <= 285000 &&
-                origDataUrl !== primaryDataUrl
-              ) {
-                const origNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${origKey}`);
-                await rtdbSet(origNodeRef, {
-                  receiptId: origKey,
-                  dataUrl: origDataUrl,
-                  mimeType: 'image/jpeg',
-                  sizeBytes: origSizeBytes,
-                  updatedAt: now,
-                });
-                setBoundedCache(
-                  receiptImageCache,
-                  `${ownerUid}:${shareToken}:${rec.id}:original:${now}`,
-                  origDataUrl
-                );
-              }
-            }
-          } catch {
-            // Non-fatal: primary enhanced scan is already uploaded
-          }
-        }
+        const origUploadPromise = (async () => {
+          if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) return;
+          const origBlob = await ReceiptImageStore.getOriginalReceiptImageBlob(rec.id);
+          if (!origBlob || origBlob.size <= 0 || origBlob.size === primarySizeBytes) return;
+          const origFingerprintKey = `${ownerUid}:${shareToken}:${rec.id}:orig`;
+          const origFingerprint = `${origBlob.size}:${origBlob.type || 'unknown'}`;
+          if (uploadedReceiptFingerprintCache.get(origFingerprintKey) === origFingerprint) return;
 
+          let origDataUrl: string;
+          let origSizeBytes: number;
+          if (origBlob.type === 'image/jpeg' && origBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
+            origDataUrl = await blobToDataUrl(origBlob);
+            origSizeBytes = origBlob.size;
+          } else {
+            const compressedOrig = await compressImageToJpegLimit(origBlob, MAX_STORAGE_IMAGE_BYTES);
+            origDataUrl = compressedOrig.dataUrl;
+            origSizeBytes = compressedOrig.sizeBytes;
+          }
+          if (
+            origSizeBytes <= MAX_STORAGE_IMAGE_BYTES &&
+            origDataUrl.startsWith('data:image/jpeg;base64,') &&
+            origDataUrl.length <= 285000 &&
+            origDataUrl !== primaryDataUrl
+          ) {
+            await writeRtdbJsonFast({
+              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+              payload: {
+                receiptId: origKey,
+                dataUrl: origDataUrl,
+                mimeType: 'image/jpeg',
+                sizeBytes: origSizeBytes,
+                updatedAt: now,
+              },
+              idToken,
+              timeoutMs: 10000,
+              stageLabel: `mengunggah foto struk asli ${rec.name || rec.id}`,
+            });
+            setBoundedCache(uploadedReceiptFingerprintCache, origFingerprintKey, origFingerprint, 120);
+            setBoundedCache(
+              receiptImageCache,
+              `${ownerUid}:${shareToken}:${rec.id}:original:${now}`,
+              origDataUrl
+            );
+          }
+        })().catch(() => {
+          // Non-fatal: primary enhanced scan is already uploaded
+        });
+
+        await Promise.all([primaryUploadPromise, origUploadPromise]);
         imageMap.set(rec.id, true);
-        continue;
+        return;
       }
 
       const carriedOver = fallbackReceiptDataUrls?.get(rec.id);
       if (carriedOver && carriedOver.dataUrl.startsWith('data:image/jpeg;base64,')) {
-        await withTimeout(
-          rtdbSet(receiptNodeRef, {
+        await writeRtdbJsonFast({
+          path: primaryPath,
+          payload: {
             receiptId: rec.id,
             dataUrl: carriedOver.dataUrl,
             mimeType: 'image/jpeg',
             sizeBytes: carriedOver.sizeBytes,
             updatedAt: now,
-          }),
-          12000,
-          `menyalin foto struk ${rec.name || rec.id}`
-        );
+          },
+          idToken,
+          timeoutMs: 10000,
+          stageLabel: `menyalin foto struk ${rec.name || rec.id}`,
+        });
         imageMap.set(rec.id, true);
-        continue;
+        return;
       }
 
       if (rec.hasReceiptImage || rec.imageUrl) {
+        const activeRtdb = await resolveActiveRtdb();
+        const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
         const existingSnap = await withTimeout(
           rtdbGet(receiptNodeRef),
           8000,
@@ -1196,8 +1437,9 @@ async function syncHubRegistryAndReceiptsToRtdb(
         formatPaymentHubError(err, `Foto struk "${rec.name || rec.merchantName || rec.id}"`)
       );
     }
-  }
+  });
 
+  await Promise.all([writeRegistryTask, uploadReceiptsTask]);
   return { imageMap, warnings };
 }
 
@@ -1539,8 +1781,17 @@ export function buildHubAndDetailPayloads(
 
   const payerMember = (session.members || []).find((m) => m.id === session.payerMemberId);
 
+  // Deduplicate sanitized member IDs so batch/commit never writes two docs at the same path
+  const usedSafeMemberIds = new Map<string, number>();
+  const resolvedMemberIds = calc.members.slice(0, 20).map((m, idx) => {
+    const baseId = sanitizeDocId(m.memberId, `mem_${idx + 1}`, 74);
+    const seen = usedSafeMemberIds.get(baseId) || 0;
+    usedSafeMemberIds.set(baseId, seen + 1);
+    return seen === 0 ? baseId : boundUtf8(`${baseId}_${seen + 1}`, 80);
+  });
+
   const membersSummary: PublicHubMemberSummary[] = calc.members.slice(0, 20).map((m, idx) => ({
-    memberId: sanitizeDocId(m.memberId, `mem_${idx + 1}`, 80),
+    memberId: resolvedMemberIds[idx],
     name: nonEmptyBounded(m.memberName, 'Anggota', 100),
     color: nonEmptyBounded(m.color, '#4F46E5', 32),
     finalTotal: finiteRoundedNonNeg(m.finalTotal),
@@ -1577,7 +1828,11 @@ export function buildHubAndDetailPayloads(
   const hasQris = Boolean(methods.includeQris && methods.qrisPayload);
   const safeLocation = optionalNonEmptyStr(session.location, 200);
   const safePayerMemberId = session.payerMemberId
-    ? sanitizeDocId(session.payerMemberId, '', 80) || undefined
+    ? (() => {
+        const payerIdx = calc.members.slice(0, 20).findIndex((m) => m.memberId === session.payerMemberId);
+        if (payerIdx >= 0) return resolvedMemberIds[payerIdx];
+        return sanitizeDocId(session.payerMemberId, '', 80) || undefined;
+      })()
     : undefined;
   const safePayerName = optionalNonEmptyStr(payerMember?.name, 100);
   const safeQrisMerchantName = hasQris
@@ -1676,7 +1931,7 @@ export function buildHubAndDetailPayloads(
       shareToken,
       sessionId: hubSummary.sessionId,
       ownerUid: hubSummary.ownerUid,
-      memberId: sanitizeDocId(m.memberId, `mem_${idx + 1}`, 80),
+      memberId: resolvedMemberIds[idx],
       memberName: nonEmptyBounded(m.memberName, 'Anggota', 100),
       color: nonEmptyBounded(m.color, '#4F46E5', 32),
       isPayer: Boolean(m.isPayer),
@@ -1802,7 +2057,7 @@ export const PaymentHubService = {
 
     const runPromise = (async (): Promise<BillSession> => {
       const user = FirebaseService.getCurrentUser();
-      if (!user) {
+      if (!user || user.isAnonymous) {
         throw new Error('Login dengan akun Google diperlukan untuk membuat atau memperbarui Payment Hub.');
       }
       if (!session.members || session.members.length === 0) {
@@ -1810,9 +2065,12 @@ export const PaymentHubService = {
       }
 
       options?.onStage?.('Memverifikasi sesi login Google...');
-      const idToken = await FirebaseService.getIdToken().catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Verifikasi sesi Google'));
-      });
+      let [idToken, appCheckToken] = await Promise.all([
+        FirebaseService.getIdToken().catch((err) => {
+          throw new Error(formatPaymentHubError(err, 'Verifikasi sesi Google'));
+        }),
+        getOptionalAppCheckToken().catch(() => null),
+      ]);
       if (!idToken) {
         throw new Error('Token sesi Google tidak tersedia. Silakan login ulang dengan Google.');
       }
@@ -1825,13 +2083,98 @@ export const PaymentHubService = {
       const rawToken = hasValidExistingToken
         ? (existingConfig!.shareToken as string)
         : getOrCreatePendingShareToken(session.id);
-      const shareToken = /^[A-Za-z0-9_-]{32,64}$/.test(rawToken)
+      let shareToken = /^[A-Za-z0-9_-]{32,64}$/.test(rawToken)
         ? rawToken
         : generateShareToken();
       const isActive = options?.isActive ?? existingConfig?.isActive ?? true;
       const now = Date.now();
+      const expectedSanitizedSessionId = sanitizeDocId(session.id, `sess_${now}`, 100);
+      const canUseRest = typeof fetch === 'function';
 
-      const sessionWithHub: BillSession = {
+      const setPendingTokenForSession = (tok: string) => {
+        pendingShareTokensMemory.set(session.id, tok);
+        try {
+          sessionStorage.setItem(`${PENDING_TOKEN_PREFIX}${session.id}`, tok);
+        } catch {}
+      };
+
+      const inspectExistingHub = async (
+        tokenToCheck: string
+      ): Promise<{
+        exists: boolean;
+        data: Record<string, any> | null;
+        staleMemberIds: string[];
+        ownedByOther: boolean;
+      }> => {
+        if (canUseRest) {
+          try {
+            const restDoc = await firestoreRestGetDoc({
+              collectionId: PAYMENT_HUBS_COLLECTION,
+              docId: tokenToCheck,
+              idToken: idToken!,
+              appCheckToken,
+              timeoutMs: 8000,
+              stageLabel: 'memeriksa Payment Hub di Firestore',
+            });
+            if (!restDoc) {
+              return { exists: false, data: null, staleMemberIds: [], ownedByOther: false };
+            }
+            const dataObj: Record<string, any> = {};
+            for (const [k, v] of Object.entries(restDoc.fields || {})) {
+              dataObj[k] = fromFirestoreRestValue(v);
+            }
+            if (dataObj.ownerUid && dataObj.ownerUid !== user.uid) {
+              return { exists: true, data: dataObj, staleMemberIds: [], ownedByOther: true };
+            }
+            const staleMemberIds = await firestoreRestListDocIds({
+              parentSegments: [PAYMENT_HUBS_COLLECTION, tokenToCheck],
+              collectionId: 'member_details',
+              idToken: idToken!,
+              appCheckToken,
+              timeoutMs: 6000,
+              stageLabel: 'memeriksa rincian anggota lama',
+            }).catch(() => []);
+            return { exists: true, data: dataObj, staleMemberIds, ownedByOther: false };
+          } catch (restErr: any) {
+            if (restErr?.code === 'permission-denied') {
+              return { exists: true, data: null, staleMemberIds: [], ownedByOther: true };
+            }
+            if (restErr?.code === 'unauthenticated') {
+              const refreshed = await FirebaseService.getIdToken(true).catch(() => null);
+              if (refreshed) {
+                idToken = refreshed;
+              }
+            }
+            // Transient error: fall through to SDK below if needed
+          }
+        }
+
+        const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, tokenToCheck);
+        try {
+          const snap = await withTimeout(getDoc(hubRef), 10000, 'memeriksa Payment Hub di Firestore');
+          if (!snap.exists()) {
+            return { exists: false, data: null, staleMemberIds: [], ownedByOther: false };
+          }
+          const dataObj = snap.data() as Record<string, any>;
+          if (dataObj.ownerUid && dataObj.ownerUid !== user.uid) {
+            return { exists: true, data: dataObj, staleMemberIds: [], ownedByOther: true };
+          }
+          const existingDetailsSnap = await withTimeout(
+            getDocs(collection(db, PAYMENT_HUBS_COLLECTION, tokenToCheck, 'member_details')),
+            6000,
+            'memeriksa rincian anggota lama'
+          ).catch(() => null);
+          const staleMemberIds = existingDetailsSnap ? existingDetailsSnap.docs.map((d) => d.id) : [];
+          return { exists: true, data: dataObj, staleMemberIds, ownedByOther: false };
+        } catch (sdkErr: any) {
+          if (sdkErr?.code === 'permission-denied') {
+            return { exists: true, data: null, staleMemberIds: [], ownedByOther: true };
+          }
+          throw sdkErr;
+        }
+      };
+
+      const sessionDraft: BillSession = {
         ...session,
         userId: user.uid,
         userEmail: user.email || session.userEmail,
@@ -1849,43 +2192,93 @@ export const PaymentHubService = {
         updatedAt: now,
       };
 
-      const hasAnyReceiptMedia = (sessionWithHub.receipts || []).some(
+      const hasAnyReceiptMedia = (sessionDraft.receipts || []).some(
         (r) => Boolean(r.hasReceiptImage || r.imageUrl)
       );
       options?.onStage?.(
         hasAnyReceiptMedia
-          ? 'Mengompresi & menyimpan foto struk ke Realtime Database...'
-          : 'Menyiapkan registri Payment Hub...'
+          ? 'Menyiapkan registri & mengunggah foto struk...'
+          : 'Menyiapkan registri & memeriksa Payment Hub...'
       );
 
-      const { imageMap, warnings } = await syncHubRegistryAndReceiptsToRtdb(
-        sessionWithHub,
-        user.uid,
-        shareToken,
-        isActive,
-        options?.fallbackReceiptDataUrls
+      // Run RTDB sync AND Firestore pre-check (even on initial create / retry!) concurrently
+      const [rtdbResInitial, hubInspectInitial] = await Promise.all([
+        syncHubRegistryAndReceiptsToRtdb(
+          sessionDraft,
+          user.uid,
+          shareToken,
+          isActive,
+          options?.fallbackReceiptDataUrls,
+          idToken
+        ),
+        inspectExistingHub(shareToken).catch((err: any) => {
+          throw new Error(formatPaymentHubError(err, 'Memeriksa Payment Hub di Firestore'));
+        }),
+      ]);
+
+      let { imageMap, warnings } = rtdbResInitial;
+      let existingHubData = hubInspectInitial.data;
+      let existingDetailIds = hubInspectInitial.staleMemberIds;
+
+      // Guard against collisions if a pending initial-create token already belongs to another user/session
+      const matchesThisSession = Boolean(
+        existingHubData &&
+          (existingHubData.sessionId === expectedSanitizedSessionId ||
+            existingHubData.sessionId === session.id)
       );
+      if (hubInspectInitial.ownedByOther || (isInitialCreate && existingHubData && !matchesThisSession)) {
+        if (!isInitialCreate) {
+          throw new Error(
+            'Akses Firebase ditolak (permission-denied): Anda bukan pemilik sah Payment Hub ini.'
+          );
+        }
+        // Best-effort deactivate accidental RTDB node on the collided token, rotate to a fresh token
+        await writeRtdbJsonFast({
+          path: `hub_registry/${user.uid}/${shareToken}`,
+          payload: buildDeletedRegistryPayload(session.id, now),
+          idToken,
+          timeoutMs: 5000,
+          stageLabel: 'membersihkan registri sementara',
+        }).catch(() => {});
+
+        shareToken = generateShareToken();
+        setPendingTokenForSession(shareToken);
+        const reSync = await Promise.all([
+          syncHubRegistryAndReceiptsToRtdb(
+            {
+              ...sessionDraft,
+              paymentHub: { ...sessionDraft.paymentHub!, shareToken },
+            },
+            user.uid,
+            shareToken,
+            isActive,
+            options?.fallbackReceiptDataUrls,
+            idToken
+          ),
+          inspectExistingHub(shareToken),
+        ]);
+        imageMap = reSync[0].imageMap;
+        warnings = reSync[0].warnings;
+        existingHubData = reSync[1].data;
+        existingDetailIds = reSync[1].staleMemberIds;
+      }
+
       if (warnings.length > 0) {
         options?.onWarning?.(warnings[0]);
       }
 
-      options?.onStage?.('Memeriksa data Payment Hub di Firestore...');
-      const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
-      let existingHubData: any = null;
-      if (!isInitialCreate) {
-        try {
-          const existingHubSnap = await withTimeout(
-            getDoc(hubRef),
-            10000,
-            'memeriksa Payment Hub di Firestore'
-          );
-          if (existingHubSnap.exists()) {
-            existingHubData = existingHubSnap.data();
-          }
-        } catch (err: any) {
-          throw new Error(formatPaymentHubError(err, 'Memeriksa Payment Hub di Firestore'));
-        }
-      }
+      const sessionWithHub: BillSession = {
+        ...sessionDraft,
+        paymentHub: {
+          ...sessionDraft.paymentHub!,
+          shareToken,
+        },
+      };
+
+      const preservedCreatedAt =
+        typeof existingHubData?.createdAt === 'number' && Number.isFinite(existingHubData.createdAt)
+          ? existingHubData.createdAt
+          : undefined;
 
       const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
         sessionWithHub,
@@ -1893,7 +2286,7 @@ export const PaymentHubService = {
         shareToken,
         isActive,
         imageMap,
-        existingHubData?.createdAt
+        preservedCreatedAt
       );
 
       const localValidationErrors = validateHubPayloadsLocally(hubSummary, memberDetails);
@@ -1903,59 +2296,236 @@ export const PaymentHubService = {
         );
       }
 
-      options?.onStage?.('Menyimpan Payment Hub ke Firestore...');
-      const batch = writeBatch(db);
-      batch.set(hubRef, hubSummary, { merge: false });
+      options?.onStage?.(`Menyimpan Payment Hub (${memberDetails.length} anggota) ke Firestore...`);
 
-      const validMemberIds = new Set(memberDetails.map((d) => d.memberId));
-      for (const detail of memberDetails) {
-        const detailRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', detail.memberId);
-        batch.set(detailRef, detail, { merge: false });
-      }
-
-      if (existingHubData) {
-        try {
-          const existingDetailsSnap = await withTimeout(
-            getDocs(collection(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details')),
-            8000,
-            'memeriksa rincian anggota lama'
-          );
-          existingDetailsSnap.forEach((d) => {
-            if (!validMemberIds.has(d.id)) {
-              batch.delete(d.ref);
-            }
+      const commitViaRest = async (
+        targetHub: PublicPaymentHubSummary,
+        targetDetails: PublicMemberPaymentDetail[],
+        staleIds: string[]
+      ) => {
+        const chunks = buildFirestoreCommitChunksForHub({
+          hubSummary: targetHub,
+          memberDetails: targetDetails,
+          staleMemberDetailIds: staleIds,
+          maxDetailOpsPerCommit: 8,
+        });
+        for (let i = 0; i < chunks.length; i++) {
+          await firestoreRestCommitWrites({
+            writes: chunks[i],
+            idToken: idToken!,
+            appCheckToken,
+            timeoutMs: 12000,
+            stageLabel:
+              chunks.length > 1
+                ? `menyimpan Payment Hub ke Firestore (${i + 1}/${chunks.length})`
+                : 'menyimpan Payment Hub ke Firestore',
           });
-        } catch {
-          // Non-fatal cleanup skip
         }
-      }
+      };
 
+      const commitViaSdk = async (
+        targetHub: PublicPaymentHubSummary,
+        targetDetails: PublicMemberPaymentDetail[],
+        staleIds: string[]
+      ) => {
+        const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
+        const validIds = new Set(targetDetails.map((d) => d.memberId));
+        const filteredStale = staleIds.filter((id) => !validIds.has(id));
+        const detailAndDeleteOps: Array<
+          { kind: 'set'; detail: PublicMemberPaymentDetail } | { kind: 'del'; id: string }
+        > = [
+          ...targetDetails.map((detail) => ({ kind: 'set' as const, detail })),
+          ...filteredStale.map((id) => ({ kind: 'del' as const, id })),
+        ];
+
+        const firstSlice = detailAndDeleteOps.slice(0, 8);
+        const firstBatch = writeBatch(db);
+        firstBatch.set(hubRef, targetHub, { merge: false });
+        for (const op of firstSlice) {
+          const detailRef = doc(
+            db,
+            PAYMENT_HUBS_COLLECTION,
+            shareToken,
+            'member_details',
+            op.kind === 'set' ? op.detail.memberId : op.id
+          );
+          if (op.kind === 'set') {
+            firstBatch.set(detailRef, op.detail, { merge: false });
+          } else {
+            firstBatch.delete(detailRef);
+          }
+        }
+        await withTimeout(firstBatch.commit(), 15000, 'menyimpan Payment Hub ke Firestore');
+
+        for (let i = 8; i < detailAndDeleteOps.length; i += 8) {
+          const slice = detailAndDeleteOps.slice(i, i + 8);
+          const nextBatch = writeBatch(db);
+          for (const op of slice) {
+            const detailRef = doc(
+              db,
+              PAYMENT_HUBS_COLLECTION,
+              shareToken,
+              'member_details',
+              op.kind === 'set' ? op.detail.memberId : op.id
+            );
+            if (op.kind === 'set') {
+              nextBatch.set(detailRef, op.detail, { merge: false });
+            } else {
+              nextBatch.delete(detailRef);
+            }
+          }
+          await withTimeout(nextBatch.commit(), 12000, 'menyimpan rincian anggota ke Firestore');
+        }
+      };
+
+      const rollbackRtdbIfInitial = async () => {
+        if (isInitialCreate && !existingHubData) {
+          await writeRtdbJsonFast({
+            path: `hub_registry/${user.uid}/${shareToken}`,
+            payload: buildDeletedRegistryPayload(session.id, Date.now()),
+            idToken,
+            timeoutMs: 5000,
+            stageLabel: 'rollback registri Payment Hub',
+          }).catch(() => {});
+        }
+      };
+
+      let committed = false;
+      let commitStage = canUseRest ? 'rest_commit' : 'sdk_commit';
       try {
-        await withTimeout(batch.commit(), 15000, 'menyimpan Payment Hub ke Firestore');
+        if (canUseRest) {
+          try {
+            await commitViaRest(hubSummary, memberDetails, existingDetailIds);
+            committed = true;
+          } catch (restErr: any) {
+            if (restErr?.code === 'unauthenticated') {
+              const refreshed = await FirebaseService.getIdToken(true).catch(() => null);
+              if (refreshed) {
+                idToken = refreshed;
+                await commitViaRest(hubSummary, memberDetails, existingDetailIds);
+                committed = true;
+              }
+            }
+
+            if (!committed && restErr?.code === 'permission-denied') {
+              // If an existing hub owned by this user for this session has legacy/corrupted schema
+              // blocking `allow update`, delete child member_details + hub and recreate cleanly.
+              const canSelfHealLegacy = Boolean(
+                existingHubData &&
+                  existingHubData.ownerUid === user.uid &&
+                  (existingHubData.sessionId === hubSummary.sessionId ||
+                    existingHubData.sessionId === session.id)
+              );
+              if (canSelfHealLegacy) {
+                commitStage = 'rest_recreate_legacy';
+                for (const dId of existingDetailIds) {
+                  await firestoreRestDeleteDoc({
+                    collectionId: `${PAYMENT_HUBS_COLLECTION}/${encodeURIComponent(shareToken)}/member_details`,
+                    docId: dId,
+                    idToken: idToken!,
+                    appCheckToken,
+                    timeoutMs: 6000,
+                    stageLabel: 'membersihkan rincian anggota lama',
+                  }).catch(() => {});
+                }
+                await firestoreRestDeleteDoc({
+                  collectionId: PAYMENT_HUBS_COLLECTION,
+                  docId: shareToken,
+                  idToken: idToken!,
+                  appCheckToken,
+                  timeoutMs: 8000,
+                  stageLabel: 'membersihkan Payment Hub lama',
+                });
+                await commitViaRest(hubSummary, memberDetails, []);
+                committed = true;
+              } else {
+                throw restErr;
+              }
+            }
+
+            if (!committed && !restErr?.isDefinitiveRuleOrAuthError) {
+              console.warn(
+                '[PaymentHub] REST commit fallback to Firestore Web SDK:',
+                restErr?.message
+              );
+              commitStage = 'sdk_fallback_commit';
+              await commitViaSdk(hubSummary, memberDetails, existingDetailIds);
+              committed = true;
+            } else if (!committed) {
+              throw restErr;
+            }
+          }
+        } else {
+          await commitViaSdk(hubSummary, memberDetails, existingDetailIds);
+          committed = true;
+        }
       } catch (err: any) {
+        await rollbackRtdbIfInitial();
         handleFirestoreError(
           err,
           existingHubData ? OperationType.UPDATE : OperationType.CREATE,
-          `${PAYMENT_HUBS_COLLECTION}/${shareToken}`
+          `${PAYMENT_HUBS_COLLECTION}/${shareToken} [${commitStage}; members=${memberDetails.length}]`
         );
         throw new Error(formatPaymentHubError(err, 'Menyimpan Payment Hub ke Firestore'));
       }
 
       options?.onStage?.('Menyimpan tautan ke sesi Anda...');
+      const finalizedAt = Date.now();
+      const finalSession: BillSession = {
+        ...sessionWithHub,
+        paymentHub: {
+          ...sessionWithHub.paymentHub!,
+          lastSyncedAt: finalizedAt,
+          updatedAt: finalizedAt,
+        },
+        updatedAt: finalizedAt,
+        syncState: 'synced',
+      };
+
       try {
-        await FirebaseService.saveSession(sessionWithHub, true, { throwOnError: true });
+        let sessionSavedViaRest = false;
+        if (canUseRest && idToken) {
+          sessionSavedViaRest = await firestoreRestPatchDocFields({
+            docPathSegments: ['sessions', session.id],
+            fields: {
+              paymentHub: toFirestoreRestValue(finalSession.paymentHub),
+              userId: toFirestoreRestValue(user.uid),
+              ...(finalSession.userEmail
+                ? { userEmail: toFirestoreRestValue(finalSession.userEmail) }
+                : {}),
+              updatedAt: toFirestoreRestValue(finalizedAt),
+            },
+            updateMaskPaths: [
+              'paymentHub',
+              'userId',
+              ...(finalSession.userEmail ? ['userEmail'] : []),
+              'updatedAt',
+            ],
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            requireExists: true,
+            stageLabel: 'menyimpan tautan Payment Hub ke sesi',
+          }).catch(() => false);
+        }
+        if (!sessionSavedViaRest) {
+          await FirebaseService.saveSession(finalSession, true, { throwOnError: true });
+        }
       } catch (err: any) {
-        StorageService.saveSession(sessionWithHub);
         clearPendingShareToken(session.id);
+        StorageService.saveSession(finalSession, {
+          skipCloudSync: true,
+          syncState: 'pending_sync',
+        });
         options?.onWarning?.(
           formatPaymentHubError(err, 'Link Payment Hub aktif, namun sinkronisasi sesi cloud tertunda')
         );
-        return sessionWithHub;
+        return { ...finalSession, syncState: 'pending_sync' };
       }
 
       clearPendingShareToken(session.id);
-      StorageService.saveSession(sessionWithHub);
-      return sessionWithHub;
+      StorageService.saveSession(finalSession, { skipCloudSync: true, syncState: 'synced' });
+      return finalSession;
     })();
 
     inFlightPublishPromises.set(session.id, runPromise);

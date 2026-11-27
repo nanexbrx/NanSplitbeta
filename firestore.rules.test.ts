@@ -19,6 +19,8 @@ function runStaticRulesAudit(
 
   const receiptMetaFn = firestoreRules.match(/function isValidReceiptMeta[\s\S]*?\n    \}/)?.[0] || '';
   const memberSummaryFn = firestoreRules.match(/function isValidMemberSummary[\s\S]*?\n    \}/)?.[0] || '';
+  const isValidHubParentAfterFn =
+    firestoreRules.match(/function isValidHubParentAfterDoc[\s\S]*?\n    \}/)?.[0] || '';
   const isHubOwnerAfterFn = firestoreRules.match(/function isHubOwnerAfter[\s\S]*?\n    \}/)?.[0] || '';
   const isOwnerFn = firestoreRules.match(/function isOwner[\s\S]*?\n    \}/)?.[0] || '';
   const memberDetailsBlock =
@@ -28,6 +30,11 @@ function runStaticRulesAudit(
 
   const proofSlotRule = databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.$slotId;
   const receiptRule = databaseRules.rules?.hub_receipts?.$ownerUid?.$shareToken?.$receiptId;
+
+  const isHubOwnerAfterCombined = `${isValidHubParentAfterFn}\n${isHubOwnerAfterFn}`;
+  const getAfterCountInMemberCreate =
+    (isHubOwnerAfterCombined.match(/getAfter\(/g) || []).length +
+    ((memberDetailsBlock.match(/allow create:[\s\S]*?allow update:/)?.[0] || '').match(/getAfter\(/g) || []).length;
 
   const assertions: Array<[string, boolean]> = [
     ['firestore.rules exists and under 256KB', firestoreRules.length > 0 && firestoreRules.length < 256 * 1024],
@@ -57,17 +64,21 @@ function runStaticRulesAudit(
     ['payment_hubs restricts list to ownerUid', firestoreRules.includes('allow list: if isOwner(resource.data.ownerUid);')],
     ['member_details restricts list to hub owner', firestoreRules.includes('allow list: if isHubOwner(shareToken);')],
     [
-      'isHubOwnerAfter uses existsAfter and getAfter on named database path',
+      'isHubOwnerAfter uses existsAfter and single getAfter on named database path (2 lookups per member)',
       isHubOwnerAfterFn.includes('existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
-        isHubOwnerAfterFn.includes('getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid == request.auth.uid'),
+        isHubOwnerAfterFn.includes('getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
+        isValidHubParentAfterFn.includes('hubDoc.data.ownerUid == request.auth.uid') &&
+        isValidHubParentAfterFn.includes('hubDoc.data.shareToken == shareToken') &&
+        isValidHubParentAfterFn.includes('hubDoc.data.sessionId == sessionId') &&
+        getAfterCountInMemberCreate === 1,
     ],
     [
       'member_details splits create (isHubOwnerAfter) and update (isHubOwner + immutable keys)',
       memberDetailsBlock.includes('allow create:') &&
-        memberDetailsBlock.includes('isHubOwnerAfter(shareToken)') &&
+        memberDetailsBlock.includes('isHubOwnerAfter(shareToken, request.resource.data.sessionId)') &&
         memberDetailsBlock.includes('allow update:') &&
         memberDetailsBlock.includes('isHubOwner(shareToken)') &&
-        memberDetailsBlock.includes('request.resource.data.ownerUid == request.auth.uid') &&
+        memberDetailsBlock.includes('request.resource.data.ownerUid == resource.data.ownerUid') &&
         memberDetailsBlock.includes('resource.data.ownerUid == request.auth.uid'),
     ],
     [
@@ -92,14 +103,16 @@ function runStaticRulesAudit(
         String(receiptRule?.['.validate'] || '').includes('data:image/jpeg;base64,'),
     ],
     [
-      'database.rules.json isolates hub_proofs reads to owner or uploading visitor and enforces create-only 3-slot schema',
+      'database.rules.json isolates hub_proofs reads to owner or uploading visitor and enforces 3-slot create + immutable visitor AI patch',
       String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes("sign_in_provider != 'anonymous'") &&
         String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.['.read'] || '').includes('auth.uid === $visitorUid') &&
-        String(proofSlotRule?.['.write'] || '').includes('!data.exists() && newData.exists()') &&
+        String(proofSlotRule?.['.write'] || '').includes('newData.exists()') &&
+        String(proofSlotRule?.['.write'] || '').includes('!data.exists()') &&
+        String(proofSlotRule?.['.write'] || '').includes("data.child('aiHintStatus').val() !== 'available'") &&
         String(proofSlotRule?.['.write'] || '').includes("slot_3'") &&
         String(proofSlotRule?.['.validate'] || '').includes("val() === 'pending_review'") &&
         String(proofSlotRule?.['.validate'] || '').includes("val() === 'not_requested'") &&
-        String(proofSlotRule?.['.validate'] || '').includes("!newData.child('aiHint').exists()"),
+        String(proofSlotRule?.['.validate'] || '').includes("newData.child('aiHintStatus').val() === 'not_requested'"),
     ],
   ];
 
@@ -282,35 +295,42 @@ function evaluateBatchCommit(
   preDb: Map<string, Record<string, any>>,
   auth: AuthContext | null,
   ops: BatchOp[]
-): { allowed: boolean; reason?: string } {
+): { allowed: boolean; reason?: string; docAccessLookups: number } {
   const postDb = new Map(preDb);
   for (const op of ops) {
     postDb.set(op.path, op.data);
   }
 
   const isNonAnon = Boolean(auth && auth.provider !== 'anonymous');
+  let docAccessLookups = 0;
 
   for (const op of ops) {
     const sessMatch = op.path.match(/^sessions\/([^/]+)$/);
     if (sessMatch) {
-      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated session write' };
-      if (op.data.userId !== auth.uid) return { allowed: false, reason: 'session userId mismatch' };
+      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated session write', docAccessLookups };
+      if (op.data.userId !== auth.uid) return { allowed: false, reason: 'session userId mismatch', docAccessLookups };
       continue;
     }
 
     const hubMatch = op.path.match(/^payment_hubs\/([^/]+)$/);
     if (hubMatch) {
       const shareToken = hubMatch[1];
-      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated hub write' };
+      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated hub write', docAccessLookups };
       if (op.type === 'create') {
-        if (preDb.has(op.path)) return { allowed: false, reason: 'hub already exists' };
+        if (preDb.has(op.path)) return { allowed: false, reason: 'hub already exists', docAccessLookups };
         if (op.data.ownerUid !== auth.uid || !isValidPaymentHubPayload(op.data, shareToken)) {
-          return { allowed: false, reason: 'invalid hub payload or ownerUid mismatch' };
+          return { allowed: false, reason: 'invalid hub payload or ownerUid mismatch', docAccessLookups };
         }
       } else {
         const existing = preDb.get(op.path);
         if (!existing || existing.ownerUid !== auth.uid || op.data.ownerUid !== existing.ownerUid) {
-          return { allowed: false, reason: 'non-owner hub update' };
+          return { allowed: false, reason: 'non-owner hub update', docAccessLookups };
+        }
+        if (op.data.createdAt !== existing.createdAt || op.data.sessionId !== existing.sessionId || op.data.shareToken !== existing.shareToken) {
+          return { allowed: false, reason: 'permission-denied: immutable createdAt/sessionId/shareToken on hub update', docAccessLookups };
+        }
+        if (!isValidPaymentHubPayload(op.data, shareToken)) {
+          return { allowed: false, reason: 'permission-denied: invalid hub update payload', docAccessLookups };
         }
       }
       continue;
@@ -320,31 +340,35 @@ function evaluateBatchCommit(
     if (detailMatch) {
       const [, shareToken, memberId] = detailMatch;
       if (!auth || !isNonAnon || !SHARE_TOKEN_RE.test(shareToken)) {
-        return { allowed: false, reason: 'unauthenticated, anonymous, or bad token' };
+        return { allowed: false, reason: 'unauthenticated, anonymous, or bad token', docAccessLookups };
       }
 
       if (op.type === 'create') {
+        // Matches firestore.rules: existsAfter(payment_hubs/shareToken) + 1x getAfter(payment_hubs/shareToken)
+        docAccessLookups += 2;
         const hubAfter = postDb.get(`payment_hubs/${shareToken}`);
         if (!hubAfter) {
-          return { allowed: false, reason: 'permission-denied: parent hub does not existAfter' };
+          return { allowed: false, reason: 'permission-denied: parent hub does not existAfter', docAccessLookups };
         }
         if (hubAfter.ownerUid !== auth.uid || hubAfter.shareToken !== shareToken) {
-          return { allowed: false, reason: 'permission-denied: caller is not hub owner (getAfter)' };
+          return { allowed: false, reason: 'permission-denied: caller is not hub owner (getAfter)', docAccessLookups };
         }
         if (op.data.ownerUid !== auth.uid || op.data.sessionId !== hubAfter.sessionId) {
-          return { allowed: false, reason: 'permission-denied: ownerUid or sessionId mismatch' };
+          return { allowed: false, reason: 'permission-denied: ownerUid or sessionId mismatch', docAccessLookups };
         }
         if (!isValidMemberDetailPayload(op.data, shareToken, memberId)) {
-          return { allowed: false, reason: 'permission-denied: invalid member detail schema' };
+          return { allowed: false, reason: 'permission-denied: invalid member detail schema', docAccessLookups };
         }
       } else {
+        // Matches firestore.rules: isHubOwner -> exists(hub) + get(hub)
+        docAccessLookups += 2;
         const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
         const existingDetail = preDb.get(op.path);
         if (!hubBefore || hubBefore.ownerUid !== auth.uid) {
-          return { allowed: false, reason: 'permission-denied: not pre-existing hub owner' };
+          return { allowed: false, reason: 'permission-denied: not pre-existing hub owner', docAccessLookups };
         }
         if (!existingDetail || existingDetail.ownerUid !== auth.uid) {
-          return { allowed: false, reason: 'permission-denied: not existing member_detail owner' };
+          return { allowed: false, reason: 'permission-denied: not existing member_detail owner', docAccessLookups };
         }
         if (
           op.data.ownerUid !== existingDetail.ownerUid ||
@@ -353,16 +377,25 @@ function evaluateBatchCommit(
           op.data.memberId !== existingDetail.memberId ||
           !isValidMemberDetailPayload(op.data, shareToken, memberId)
         ) {
-          return { allowed: false, reason: 'permission-denied: immutable field or invalid schema on update' };
+          return { allowed: false, reason: 'permission-denied: immutable field or invalid schema on update', docAccessLookups };
         }
       }
       continue;
     }
 
-    return { allowed: false, reason: `unhandled path ${op.path}` };
+    return { allowed: false, reason: `unhandled path ${op.path}`, docAccessLookups };
   }
 
-  return { allowed: true };
+  // Firestore security rule limit for multi-document batch/transaction get/exists calls is 20
+  if (docAccessLookups > 20) {
+    return {
+      allowed: false,
+      reason: `permission-denied: exceeded Firestore 20 doc-access rule lookup limit (${docAccessLookups} > 20)`,
+      docAccessLookups,
+    };
+  }
+
+  return { allowed: true, docAccessLookups };
 }
 
 function evaluateRtdbReceiptAccess(params: {
@@ -866,7 +899,88 @@ function runRegressionScenarios() {
     }),
     true
   );
-  console.log('PASS: RTDB hub_proofs rules invariants verified (3-slot create-only, read isolation, no self-approval)');
+  console.log('PASS: RTDB hub_proofs rules invariants verified (create + immutable visitor AI metadata patch, read isolation, no self-approval)');
+
+  // Scenario 8: 4-member hub creation succeeds well within Firestore 20 doc-access lookup limit (4 * 2 = 8 <= 20)
+  const members4 = ['Adnan', 'Budi', 'Citra', 'Dita'];
+  const hub4 = {
+    ...fullLiveHub,
+    grandTotal: 200000,
+    membersSummary: members4.map((name, idx) => ({
+      memberId: `mem_${idx + 1}`,
+      name,
+      color: '#4F46E5',
+      finalTotal: 50000,
+      paymentStatus: idx === 0 ? 'manually_paid' : 'unpaid',
+      isPayer: idx === 0,
+    })),
+  };
+  const ops4: BatchOp[] = [
+    { type: 'create', path: `payment_hubs/${token}`, data: hub4 },
+    ...members4.map((name, idx) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${token}/member_details/mem_${idx + 1}`,
+      data: {
+        ...fullM1,
+        memberId: `mem_${idx + 1}`,
+        memberName: name,
+        isPayer: idx === 0,
+        finalTotal: 50000,
+        paymentStatus: idx === 0 ? 'manually_paid' : 'unpaid',
+      },
+    })),
+  ];
+  const scenario8FourMembers = evaluateBatchCommit(preDbEmpty, ownerAuth, ops4);
+  assert.equal(scenario8FourMembers.allowed, true, `Scenario 8 failed: ${scenario8FourMembers.reason}`);
+  assert.equal(scenario8FourMembers.docAccessLookups, 8, '4-member create must consume exactly 8 lookups (2 per member)');
+  console.log('PASS: Regression 8 - 4-member hub + member_details atomic batch passes (8/20 lookups)');
+
+  // Scenario 9: Unchunked 11-member create exceeds 20 lookup limit (22 > 20), whereas 8-detail chunking succeeds safely
+  const ops11Unchunked: BatchOp[] = [
+    { type: 'create', path: `payment_hubs/${token}`, data: hub4 },
+    ...Array.from({ length: 11 }, (_, idx) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${token}/member_details/mem_${idx + 1}`,
+      data: { ...fullM1, memberId: `mem_${idx + 1}`, memberName: `User ${idx + 1}` },
+    })),
+  ];
+  const scenario9Unchunked = evaluateBatchCommit(preDbEmpty, ownerAuth, ops11Unchunked);
+  assert.equal(scenario9Unchunked.allowed, false);
+  assert.equal(scenario9Unchunked.docAccessLookups, 22);
+
+  const chunk1Result = evaluateBatchCommit(preDbEmpty, ownerAuth, ops11Unchunked.slice(0, 9)); // hub + 8 details
+  assert.equal(chunk1Result.allowed, true, `Chunk 1 failed: ${chunk1Result.reason}`);
+  assert.equal(chunk1Result.docAccessLookups, 16);
+  const preDbAfterChunk1 = new Map<string, Record<string, any>>([[`payment_hubs/${token}`, hub4]]);
+  const chunk2Result = evaluateBatchCommit(preDbAfterChunk1, ownerAuth, ops11Unchunked.slice(9));
+  assert.equal(chunk2Result.allowed, true, `Chunk 2 failed: ${chunk2Result.reason}`);
+  assert.equal(chunk2Result.docAccessLookups, 6);
+  console.log('PASS: Regression 9 - 8-member-detail chunking keeps batch lookups <= 16/20 even for >10 members');
+
+  // Scenario 10: Retry after partial create fails if createdAt mutates, succeeds when existing createdAt is preserved
+  const preDbPartialRetry = new Map<string, Record<string, any>>([[`payment_hubs/${token}`, hub4]]);
+  const retryMutatedCreatedAt = evaluateBatchCommit(preDbPartialRetry, ownerAuth, [
+    { type: 'update', path: `payment_hubs/${token}`, data: { ...hub4, createdAt: now + 5000, updatedAt: now + 5000 } },
+  ]);
+  assert.equal(retryMutatedCreatedAt.allowed, false);
+
+  const retryPreservedCreatedAt = evaluateBatchCommit(preDbPartialRetry, ownerAuth, [
+    { type: 'update', path: `payment_hubs/${token}`, data: { ...hub4, updatedAt: now + 5000 } },
+    ...members4.map((name, idx) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${token}/member_details/mem_${idx + 1}`,
+      data: {
+        ...fullM1,
+        memberId: `mem_${idx + 1}`,
+        memberName: name,
+        isPayer: idx === 0,
+        finalTotal: 50000,
+        paymentStatus: idx === 0 ? 'manually_paid' : 'unpaid',
+      },
+    })),
+  ]);
+  assert.equal(retryPreservedCreatedAt.allowed, true, `Retry failed: ${retryPreservedCreatedAt.reason}`);
+  console.log('PASS: Regression 10 - Retry preserves immutable createdAt & writes 4 member_details cleanly');
 }
 
 async function main() {

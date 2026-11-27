@@ -339,13 +339,17 @@ export const StorageService = {
   },
 
   // Save or update a single session (local + Firebase Cloud Firestore if authenticated)
-  saveSession(session: BillSession): void {
+  saveSession(
+    session: BillSession,
+    options?: { skipCloudSync?: boolean; syncState?: BillSession['syncState'] }
+  ): void {
     const sessions = this.getSessions();
     const index = sessions.findIndex((s) => s.id === session.id);
     const updated: BillSession = {
       ...session,
-      updatedAt: Date.now(),
-      syncState: activeGoogleUid ? 'pending_sync' : 'local_only',
+      updatedAt: options?.skipCloudSync && session.updatedAt ? session.updatedAt : Date.now(),
+      syncState:
+        options?.syncState ?? (activeGoogleUid ? 'pending_sync' : 'local_only'),
     };
 
     if (index !== -1) {
@@ -356,7 +360,7 @@ export const StorageService = {
     this.saveSessions(sessions);
     this.setActiveSession(updated);
 
-    if (activeGoogleUid) {
+    if (activeGoogleUid && !options?.skipCloudSync) {
       getFirebaseService()
         .then((fb) => fb.saveSession(updated))
         .catch((err) => {

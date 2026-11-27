@@ -2579,6 +2579,338 @@ async function runFinalLayoutAndAiSyncTests() {
   console.log('ALL FINAL UI LAYOUT & AI SYNCHRONIZATION TESTS PASSED.');
 }
 
+async function runPaymentHubMultiMemberAndResilienceTests() {
+  const {
+    buildHubAndDetailPayloads,
+    validateHubPayloadsLocally,
+    buildFirestoreCommitChunksForHub,
+    getOrCreatePendingShareToken,
+    clearPendingShareToken,
+    buildDeletedRegistryPayload,
+    buildClosedSessionConfig,
+    buildPublicHubUrl,
+  } = await import('../services/paymentHubService');
+
+  const ownerUid = 'uid_owner_4member_test';
+  const shareToken = 'XyZ9876543210AbCdEfGhIjKlMnOpQrS';
+  const now = 1_764_200_000_000;
+  const qrisStatic = '00020101021126570011ID.DANA.WWW011893600915000012345602150008850001234560303UMI51440014ID.CO.QRIS.WWW0215ID10200123456780303UMI5204581253033605802ID5913NANSPLIT CAFE6007JAKARTA6105121906304ABCD';
+
+  const makeMembers = (count: number) =>
+    Array.from({ length: count }, (_, idx) => ({
+      id: `mem_${idx + 1}`,
+      name: ['Adnan', 'Budi', 'Citra', 'Dita', 'Eko', 'Fani', 'Gita', 'Hadi', 'Indra', 'Joko', 'Kiki', 'Lina'][idx] || `Anggota ${idx + 1}`,
+      color: ['#4F46E5', '#10B981', '#F59E0B', '#EC4899'][idx % 4],
+    }));
+
+  const makeSession = (params: {
+    id: string;
+    memberCount: number;
+    itemsPerReceipt?: number;
+    withCharges?: boolean;
+    withReceiptPhoto?: boolean;
+    duplicateSanitizedMemberIds?: boolean;
+  }): any => {
+    const members = makeMembers(params.memberCount);
+    if (params.duplicateSanitizedMemberIds && members.length >= 4) {
+      members[2].id = 'mem.dup';
+      members[3].id = 'mem/dup';
+    }
+    const itemCount = params.itemsPerReceipt ?? params.memberCount * 2;
+    const items = Array.from({ length: itemCount }, (_, idx) => {
+      const assignedMember = members[idx % members.length];
+      const isShared = idx % 3 === 0;
+      const allocations = isShared
+        ? members.map((m) => ({ memberId: m.id, portions: 1 }))
+        : [{ memberId: assignedMember.id, portions: 1 }];
+      return {
+        id: `itm_${idx + 1}`,
+        name: `Menu Item ${idx + 1}`,
+        quantity: 1,
+        unitPrice: 25000,
+        totalPrice: 25000,
+        allocations,
+      };
+    });
+
+    const itemSub = itemCount * 25000;
+    const charges = params.withCharges
+      ? [
+          { id: 'chg_tax', name: 'PB1 Tax 10%', category: 'tax', type: 'charge', amount: Math.round(itemSub * 0.1), distributionMethod: 'proportional', isInclusive: false },
+          { id: 'chg_svc', name: 'Service 5%', category: 'service_charge', type: 'charge', amount: Math.round(itemSub * 0.05), distributionMethod: 'proportional', isInclusive: false },
+          { id: 'chg_pkg', name: 'Packaging Fee', category: 'additional_fee', type: 'charge', amount: 10000, distributionMethod: 'equal', isInclusive: false },
+          { id: 'chg_disc', name: 'Promo Diskon', category: 'discount', type: 'discount', amount: 15000, distributionMethod: 'proportional', isInclusive: false },
+        ]
+      : [];
+    const grandTotal = params.withCharges
+      ? itemSub + Math.round(itemSub * 0.1) + Math.round(itemSub * 0.05) + 10000 - 15000
+      : itemSub;
+
+    return {
+      id: params.id,
+      name: `Split Bill ${params.memberCount} Orang`,
+      location: 'Jakarta Selatan',
+      date: '2026-11-27',
+      currency: 'IDR',
+      members,
+      payerMemberId: members[0].id,
+      includeQris: true,
+      merchantQrisPayload: qrisStatic,
+      merchantQrisName: 'NANSPLIT CAFE',
+      bankAccounts: [
+        { id: 'bank_bca', bankName: 'BCA', accountNumber: '1234567890', accountHolder: 'Adnan', isDefault: true },
+      ],
+      eWallets: [
+        { id: 'ew_gopay', walletType: 'GoPay', accountNumber: '08123456789', accountHolder: 'Adnan', isDefault: true },
+      ],
+      paymentStatuses: { [members[0].id]: 'manually_paid' },
+      receipts: [
+        {
+          id: 'rec_main_1',
+          name: 'Struk Utama',
+          merchantName: 'NanSplit Cafe',
+          date: '2026-11-27',
+          currency: 'IDR',
+          items,
+          subtotal: itemSub,
+          tax: params.withCharges ? Math.round(itemSub * 0.1) : 0,
+          serviceCharge: params.withCharges ? Math.round(itemSub * 0.05) : 0,
+          discount: params.withCharges ? 15000 : 0,
+          additionalFees: params.withCharges ? 10000 : 0,
+          charges,
+          grandTotal,
+          feeDistribution: 'proportional',
+          discountDistribution: 'proportional',
+          hasReceiptImage: Boolean(params.withReceiptPhoto),
+          ...(params.withReceiptPhoto
+            ? { imageUrl: `data:image/jpeg;base64,${makeFakeJpeg(512).toString('base64')}` }
+            : {}),
+        },
+      ],
+      createdAt: now - 30_000,
+      updatedAt: now - 5_000,
+    };
+  };
+
+  // Scenario 1: 1 member
+  {
+    const sess1 = makeSession({ id: 'sess_1_member', memberCount: 1 });
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sess1,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hubSummary, memberDetails), []);
+    assert.equal(hubSummary.membersSummary.length, 1);
+    assert.equal(memberDetails.length, 1);
+    const chunks = buildFirestoreCommitChunksForHub({ hubSummary, memberDetails });
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].length, 2, '1-member commit must batch 1 hub + 1 detail');
+  }
+
+  // Scenario 2: 2 members
+  {
+    const sess2 = makeSession({ id: 'sess_2_members', memberCount: 2 });
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sess2,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hubSummary, memberDetails), []);
+    assert.equal(hubSummary.membersSummary.length, 2);
+    assert.equal(memberDetails.length, 2);
+    const chunks = buildFirestoreCommitChunksForHub({ hubSummary, memberDetails });
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].length, 3, '2-member commit must batch 1 hub + 2 details');
+  }
+
+  // Scenario 3: 4 members (plus sanitized memberId collision protection)
+  {
+    const sess4 = makeSession({
+      id: 'sess_4_members',
+      memberCount: 4,
+      withCharges: true,
+    });
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sess4,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hubSummary, memberDetails), []);
+    assert.equal(hubSummary.membersSummary.length, 4);
+    assert.equal(memberDetails.length, 4);
+    assert.equal(hubSummary.hasQris, true);
+    assert.equal(hubSummary.bankAccounts.length, 1);
+    assert.equal(hubSummary.eWallets.length, 1);
+    assert.equal(new Set(memberDetails.map((d) => d.memberId)).size, 4);
+
+    const chunks = buildFirestoreCommitChunksForHub({ hubSummary, memberDetails });
+    assert.equal(chunks.length, 1, '4-member commit must complete in a single atomic REST :commit');
+    assert.equal(chunks[0].length, 5, '4-member commit contains 1 hub + 4 member_details');
+
+    // Verify deduplication when two member IDs sanitize to the same string
+    const sess4Dup = makeSession({
+      id: 'sess_4_members_dup',
+      memberCount: 4,
+      duplicateSanitizedMemberIds: true,
+    });
+    const dupRes = buildHubAndDetailPayloads(sess4Dup, ownerUid, shareToken, true, new Map());
+    assert.deepEqual(validateHubPayloadsLocally(dupRes.hubSummary, dupRes.memberDetails), []);
+    assert.equal(
+      new Set(dupRes.memberDetails.map((d) => d.memberId)).size,
+      4,
+      'Sanitized member IDs must remain strictly unique to prevent same-path batch overwrite'
+    );
+  }
+
+  // Scenario 4: 4 members with many items (>20 items + multiple chargeShares)
+  {
+    const sess4Many = makeSession({
+      id: 'sess_4_many_items',
+      memberCount: 4,
+      itemsPerReceipt: 100, // guarantees >= 25 items per member on a single receipt
+      withCharges: true,
+    });
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sess4Many,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hubSummary, memberDetails), []);
+    assert.equal(memberDetails.length, 4);
+    for (const detail of memberDetails) {
+      const rb = detail.receiptBreakdowns[0];
+      assert.equal(rb.items.length, 20, 'Receipt items per member breakdown must cap cleanly at 20');
+      assert.equal(rb.items[19].itemName.endsWith('item lainnya'), true);
+      assert.equal(Array.isArray(rb.chargeShares) && rb.chargeShares.length <= 20, true);
+    }
+    const chunks = buildFirestoreCommitChunksForHub({ hubSummary, memberDetails });
+    assert.equal(chunks.length, 1);
+  }
+
+  // Scenario 5: 4 members with receipt photo(s) — hasImage preserved in metadata, zero Base64 leaked into Firestore payloads
+  {
+    const sess4Photo = makeSession({
+      id: 'sess_4_with_photo',
+      memberCount: 4,
+      withReceiptPhoto: true,
+      withCharges: true,
+    });
+    const imageMap = new Map<string, boolean>([['rec_main_1', true]]);
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sess4Photo,
+      ownerUid,
+      shareToken,
+      true,
+      imageMap
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hubSummary, memberDetails), []);
+    assert.equal(hubSummary.receiptsMeta[0].hasImage, true);
+    const serialized = JSON.stringify({ hubSummary, memberDetails });
+    assert.equal(serialized.includes('data:image/'), false, 'Firestore hub/member payloads must NEVER include Base64 image data');
+    assert.equal(serialized.includes('imageUrl'), false);
+    assert.equal(serialized.includes('storagePath'), false);
+  }
+
+  // Scenario 6: Retry after failure (pending token stability, preserved createdAt, stale cleanup, >8 member chunking, RTDB rollback shape)
+  {
+    const retrySessId = `sess_retry_${now}`;
+    const tokA = getOrCreatePendingShareToken(retrySessId);
+    const tokB = getOrCreatePendingShareToken(retrySessId);
+    assert.equal(tokA, tokB, 'Retrying after a failed initial create must reuse the same pending shareToken');
+    clearPendingShareToken(retrySessId);
+    const tokAfterClear = getOrCreatePendingShareToken(retrySessId);
+    assert.notEqual(tokAfterClear, tokA);
+    clearPendingShareToken(retrySessId);
+
+    const sessRetry = makeSession({ id: retrySessId, memberCount: 4, withCharges: true });
+    const existingServerCreatedAt = now - 120_000;
+    const retryPayloads = buildHubAndDetailPayloads(
+      sessRetry,
+      ownerUid,
+      tokA,
+      true,
+      new Map(),
+      existingServerCreatedAt
+    );
+    assert.equal(
+      retryPayloads.hubSummary.createdAt,
+      existingServerCreatedAt,
+      'Retry must preserve server createdAt so Firestore allow update immutable createdAt rule never denies with permission-denied'
+    );
+    assert.deepEqual(validateHubPayloadsLocally(retryPayloads.hubSummary, retryPayloads.memberDetails), []);
+
+    // Stale member_detail deletion + >8 members chunking safety (12 members -> 2 commits, <= 8 detail ops each)
+    const sess12 = makeSession({ id: 'sess_12_members', memberCount: 12 });
+    const { hubSummary: hub12, memberDetails: details12 } = buildHubAndDetailPayloads(
+      sess12,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    assert.deepEqual(validateHubPayloadsLocally(hub12, details12), []);
+    const chunks12 = buildFirestoreCommitChunksForHub({
+      hubSummary: hub12,
+      memberDetails: details12,
+      staleMemberDetailIds: ['mem_removed_old', 'mem_1'],
+      maxDetailOpsPerCommit: 8,
+    });
+    assert.equal(chunks12.length, 2, '12 active + 1 truly stale member (13 detail ops) must split into 2 commits');
+    assert.equal(chunks12[0].length, 9, 'Chunk 1 has 1 hub write + max 8 detail ops (=16 rule lookups <= 20)');
+    assert.equal(chunks12[1].length, 5, 'Chunk 2 has remaining 5 detail ops (=10 rule lookups <= 20)');
+
+    const rollbackPayload = buildDeletedRegistryPayload(retrySessId, now);
+    assert.equal(rollbackPayload.isActive, false);
+    assert.equal(rollbackPayload.members.__deleted__, true);
+  }
+
+  // Scenario 7: Reopening created link (URL round-trip, closed config toggle, REST field compatibility)
+  {
+    const linkUrl = buildPublicHubUrl(shareToken, 'https://nansplitbeta.vercel.app');
+    assert.equal(linkUrl.includes(shareToken), true);
+    assert.equal(extractShareTokenFromInput(linkUrl), shareToken);
+    assert.equal(extractShareTokenFromInput(shareToken), shareToken);
+    const parsedRoute = detectPublicHubRoute(linkUrl);
+    assert.equal(parsedRoute.isPublicHubRoute, true);
+    assert.equal(parsedRoute.shareToken, shareToken);
+
+    const sessReopen = makeSession({ id: 'sess_reopen_4', memberCount: 4, withCharges: true });
+    const { hubSummary, memberDetails } = buildHubAndDetailPayloads(
+      sessReopen,
+      ownerUid,
+      shareToken,
+      true,
+      new Map()
+    );
+    const chunks = buildFirestoreCommitChunksForHub({ hubSummary, memberDetails });
+    const hubFields = chunks[0][0].update?.fields || {};
+    assert.equal(hubFields.shareToken?.stringValue, shareToken);
+    assert.equal(hubFields.isActive?.booleanValue, true);
+    assert.equal(hubFields.membersSummary?.arrayValue?.values?.length, 4);
+    assert.equal(chunks[0][4].update?.fields?.memberId?.stringValue, 'mem_4');
+
+    const closedCfg = buildClosedSessionConfig(
+      { shareToken, isActive: true, publishedAt: now - 10_000, updatedAt: now - 10_000 },
+      true,
+      now
+    );
+    assert.equal(closedCfg.shareToken, shareToken);
+    assert.equal(closedCfg.isActive, true, 'Closing bill keeps public hub read-only link active');
+    assert.equal(closedCfg.isClosed, true);
+  }
+
+  console.log('ALL 7 PAYMENT HUB MULTI-MEMBER (1/2/4+), ITEMS, PHOTO, RETRY & LINK REOPEN TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -2586,6 +2918,7 @@ Promise.all([
   runIntelligentAiVerificationTests(),
   runPaymentHubEnhancementTests(),
   runFinalLayoutAndAiSyncTests(),
+  runPaymentHubMultiMemberAndResilienceTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);
