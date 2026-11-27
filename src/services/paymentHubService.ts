@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  setDoc,
   updateDoc,
   deleteDoc,
   onSnapshot,
@@ -512,11 +513,9 @@ function toFirestoreRestValue(val: unknown): Record<string, any> {
   }
   if (typeof val === 'string') return { stringValue: val };
   if (Array.isArray(val)) {
-    return {
-      arrayValue: {
-        values: val.map((item) => toFirestoreRestValue(item)),
-      },
-    };
+    return val.length > 0
+      ? { arrayValue: { values: val.map((item) => toFirestoreRestValue(item)) } }
+      : { arrayValue: {} };
   }
   if (typeof val === 'object') {
     const fields: Record<string, any> = {};
@@ -2116,6 +2115,7 @@ export const PaymentHubService = {
         data: Record<string, any> | null;
         staleMemberIds: string[];
         ownedByOther: boolean;
+        getStatus: string;
       }> => {
         if (canUseRest) {
           try {
@@ -2128,14 +2128,26 @@ export const PaymentHubService = {
               stageLabel: 'memeriksa Payment Hub di Firestore',
             });
             if (!restDoc) {
-              return { exists: false, data: null, staleMemberIds: [], ownedByOther: false };
+              return {
+                exists: false,
+                data: null,
+                staleMemberIds: [],
+                ownedByOther: false,
+                getStatus: 'rest_404',
+              };
             }
             const dataObj: Record<string, any> = {};
             for (const [k, v] of Object.entries(restDoc.fields || {})) {
               dataObj[k] = fromFirestoreRestValue(v);
             }
             if (dataObj.ownerUid && dataObj.ownerUid !== user.uid) {
-              return { exists: true, data: dataObj, staleMemberIds: [], ownedByOther: true };
+              return {
+                exists: true,
+                data: dataObj,
+                staleMemberIds: [],
+                ownedByOther: true,
+                getStatus: 'rest_found_other',
+              };
             }
             const staleMemberIds = await firestoreRestListDocIds({
               parentSegments: [PAYMENT_HUBS_COLLECTION, tokenToCheck],
@@ -2145,10 +2157,22 @@ export const PaymentHubService = {
               timeoutMs: 6000,
               stageLabel: 'memeriksa rincian anggota lama',
             }).catch(() => []);
-            return { exists: true, data: dataObj, staleMemberIds, ownedByOther: false };
+            return {
+              exists: true,
+              data: dataObj,
+              staleMemberIds,
+              ownedByOther: false,
+              getStatus: 'rest_found_owner',
+            };
           } catch (restErr: any) {
             if (restErr?.code === 'permission-denied') {
-              return { exists: true, data: null, staleMemberIds: [], ownedByOther: true };
+              return {
+                exists: true,
+                data: null,
+                staleMemberIds: [],
+                ownedByOther: true,
+                getStatus: 'rest_403_denied',
+              };
             }
             if (restErr?.code === 'unauthenticated') {
               const refreshed = await FirebaseService.getIdToken(true).catch(() => null);
@@ -2164,11 +2188,23 @@ export const PaymentHubService = {
         try {
           const snap = await withTimeout(getDoc(hubRef), 10000, 'memeriksa Payment Hub di Firestore');
           if (!snap.exists()) {
-            return { exists: false, data: null, staleMemberIds: [], ownedByOther: false };
+            return {
+              exists: false,
+              data: null,
+              staleMemberIds: [],
+              ownedByOther: false,
+              getStatus: 'sdk_404',
+            };
           }
           const dataObj = snap.data() as Record<string, any>;
           if (dataObj.ownerUid && dataObj.ownerUid !== user.uid) {
-            return { exists: true, data: dataObj, staleMemberIds: [], ownedByOther: true };
+            return {
+              exists: true,
+              data: dataObj,
+              staleMemberIds: [],
+              ownedByOther: true,
+              getStatus: 'sdk_found_other',
+            };
           }
           const existingDetailsSnap = await withTimeout(
             getDocs(collection(db, PAYMENT_HUBS_COLLECTION, tokenToCheck, 'member_details')),
@@ -2176,10 +2212,22 @@ export const PaymentHubService = {
             'memeriksa rincian anggota lama'
           ).catch(() => null);
           const staleMemberIds = existingDetailsSnap ? existingDetailsSnap.docs.map((d) => d.id) : [];
-          return { exists: true, data: dataObj, staleMemberIds, ownedByOther: false };
+          return {
+            exists: true,
+            data: dataObj,
+            staleMemberIds,
+            ownedByOther: false,
+            getStatus: 'sdk_found_owner',
+          };
         } catch (sdkErr: any) {
           if (sdkErr?.code === 'permission-denied') {
-            return { exists: true, data: null, staleMemberIds: [], ownedByOther: true };
+            return {
+              exists: true,
+              data: null,
+              staleMemberIds: [],
+              ownedByOther: true,
+              getStatus: 'sdk_403_denied',
+            };
           }
           throw sdkErr;
         }
@@ -2230,6 +2278,7 @@ export const PaymentHubService = {
       let { imageMap, warnings } = rtdbResInitial;
       let existingHubData = hubInspectInitial.data;
       let existingDetailIds = hubInspectInitial.staleMemberIds;
+      let hubGetStatus = hubInspectInitial.getStatus;
 
       // Guard against collisions if a pending initial-create token already belongs to another user/session
       const matchesThisSession = Boolean(
@@ -2272,6 +2321,7 @@ export const PaymentHubService = {
         warnings = reSync[0].warnings;
         existingHubData = reSync[1].data;
         existingDetailIds = reSync[1].staleMemberIds;
+        hubGetStatus = `${hubGetStatus}->${reSync[1].getStatus}`;
       }
 
       if (warnings.length > 0) {
@@ -2334,6 +2384,22 @@ export const PaymentHubService = {
         }
       };
 
+      const inspectTokenClaimsForDiag = (jwt: string): string => {
+        try {
+          const parts = jwt.split('.');
+          if (parts.length < 2) return 'jwt=invalid';
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+          const payload = JSON.parse(atob(padded));
+          const provider = String(payload?.firebase?.sign_in_provider || 'none');
+          const subMatch = payload?.sub === user.uid;
+          const audMatch = payload?.aud === firebaseProjectId;
+          return `provider=${provider}; subMatch=${subMatch}; audMatch=${audMatch}`;
+        } catch {
+          return 'jwt=unreadable';
+        }
+      };
+
       const commitSequentiallyWithDiagnostics = async (
         targetHub: PublicPaymentHubSummary,
         targetDetails: PublicMemberPaymentDetail[],
@@ -2347,6 +2413,7 @@ export const PaymentHubService = {
           },
         };
 
+        let useSdkForDetails = false;
         try {
           await firestoreRestCommitWrites({
             writes: [hubWriteOp],
@@ -2356,12 +2423,90 @@ export const PaymentHubService = {
             stageLabel: `membuat dokumen Payment Hub (${shareToken.slice(0, 8)}...)`,
           });
         } catch (hubErr: any) {
-          const authEmail = user.email ? ` (${user.email})` : '';
-          const diagDetail = `${hubErr?.message || 'Missing or insufficient permissions.'} [tahap=payment_hubs/${shareToken}; uid=${user.uid}${authEmail}; sessionId=${targetHub.sessionId}; db=${firestoreDatabaseId}]`;
-          const taggedHubErr: any = new Error(diagDetail);
-          taggedHubErr.code = hubErr?.code || 'permission-denied';
-          taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
-          throw taggedHubErr;
+          // Try Firestore Web SDK setDoc in case REST :commit differs on this database/session
+          const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
+          try {
+            await withTimeout(
+              setDoc(hubRef, targetHub, { merge: false }),
+              12000,
+              `membuat dokumen Payment Hub via SDK (${shareToken.slice(0, 8)}...)`
+            );
+            useSdkForDetails = true;
+          } catch (sdkHubErr: any) {
+            const authEmail = user.email ? ` (${user.email})` : '';
+            const claimsDiag = inspectTokenClaimsForDiag(activeToken);
+            const sdkCode = sdkHubErr?.code || sdkHubErr?.message || 'unknown';
+            const diagDetail =
+              `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
+              `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; ${claimsDiag}; sdk=${sdkCode}; ` +
+              `sessionId=${targetHub.sessionId}; members=${targetHub.membersSummary.length}; ` +
+              `receipts=${targetHub.receiptsMeta.length}; banks=${targetHub.bankAccounts.length}; ` +
+              `wallets=${targetHub.eWallets.length}; uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
+            const taggedHubErr: any = new Error(diagDetail);
+            taggedHubErr.code = hubErr?.code || sdkHubErr?.code || 'permission-denied';
+            taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
+            throw taggedHubErr;
+          }
+        }
+
+        const validIds = new Set(targetDetails.map((d) => d.memberId));
+        const filteredStale = staleIds.filter((id) => id && !validIds.has(id));
+
+        if (useSdkForDetails) {
+          const sdkOps: Array<{ memberId: string; kind: 'set'; detail: PublicMemberPaymentDetail } | { memberId: string; kind: 'del'; id: string }> = [
+            ...targetDetails.map((detail) => ({ memberId: detail.memberId, kind: 'set' as const, detail })),
+            ...filteredStale.map((id) => ({ memberId: `delete:${id}`, kind: 'del' as const, id })),
+          ];
+          for (let i = 0; i < sdkOps.length; i += 4) {
+            const slice = sdkOps.slice(i, i + 4);
+            const batch = writeBatch(db);
+            for (const op of slice) {
+              const detailRef = doc(
+                db,
+                PAYMENT_HUBS_COLLECTION,
+                shareToken,
+                'member_details',
+                op.kind === 'set' ? op.detail.memberId : op.id
+              );
+              if (op.kind === 'set') {
+                batch.set(detailRef, op.detail, { merge: false });
+              } else {
+                batch.delete(detailRef);
+              }
+            }
+            try {
+              await withTimeout(
+                batch.commit(),
+                12000,
+                `menyimpan rincian anggota via SDK (${i + 1}-${i + slice.length}/${sdkOps.length})`
+              );
+            } catch {
+              for (const op of slice) {
+                const detailRef = doc(
+                  db,
+                  PAYMENT_HUBS_COLLECTION,
+                  shareToken,
+                  'member_details',
+                  op.kind === 'set' ? op.detail.memberId : op.id
+                );
+                try {
+                  if (op.kind === 'set') {
+                    await withTimeout(setDoc(detailRef, op.detail, { merge: false }), 10000, `simpan anggota ${op.memberId}`);
+                  } else {
+                    await withTimeout(deleteDoc(detailRef), 10000, `hapus anggota ${op.memberId}`);
+                  }
+                } catch (singleErr: any) {
+                  const detailObj = targetDetails.find((d) => d.memberId === op.memberId);
+                  const diagDetail = `${singleErr?.message || 'Missing or insufficient permissions.'} [tahap=member_details_sdk/${op.memberId}; breakdowns=${detailObj?.receiptBreakdowns?.length ?? 0}; total=${detailObj?.finalTotal ?? 0}; db=${firestoreDatabaseId}]`;
+                  const taggedDetailErr: any = new Error(diagDetail);
+                  taggedDetailErr.code = singleErr?.code || 'permission-denied';
+                  taggedDetailErr.isDefinitiveRuleOrAuthError = true;
+                  throw taggedDetailErr;
+                }
+              }
+            }
+          }
+          return;
         }
 
         const detailOps: Array<{ memberId: string; op: FirestoreRestCommitWrite }> = targetDetails.map(
@@ -2381,21 +2526,18 @@ export const PaymentHubService = {
           })
         );
 
-        const validIds = new Set(targetDetails.map((d) => d.memberId));
-        for (const staleId of staleIds) {
-          if (staleId && !validIds.has(staleId)) {
-            detailOps.push({
-              memberId: `delete:${staleId}`,
-              op: {
-                delete: getFirestoreRestDocName([
-                  PAYMENT_HUBS_COLLECTION,
-                  shareToken,
-                  'member_details',
-                  staleId,
-                ]),
-              },
-            });
-          }
+        for (const staleId of filteredStale) {
+          detailOps.push({
+            memberId: `delete:${staleId}`,
+            op: {
+              delete: getFirestoreRestDocName([
+                PAYMENT_HUBS_COLLECTION,
+                shareToken,
+                'member_details',
+                staleId,
+              ]),
+            },
+          });
         }
 
         for (let i = 0; i < detailOps.length; i += 4) {
