@@ -2848,7 +2848,7 @@ async function runPaymentHubMultiMemberAndResilienceTests() {
     );
     assert.deepEqual(validateHubPayloadsLocally(retryPayloads.hubSummary, retryPayloads.memberDetails), []);
 
-    // Stale member_detail deletion + >8 members chunking safety (12 members -> 2 commits, <= 8 detail ops each)
+    // Stale member_detail deletion + >6 members chunking safety (12 members -> 3 commits, <= 6 detail ops each)
     const sess12 = makeSession({ id: 'sess_12_members', memberCount: 12 });
     const { hubSummary: hub12, memberDetails: details12 } = buildHubAndDetailPayloads(
       sess12,
@@ -2862,11 +2862,20 @@ async function runPaymentHubMultiMemberAndResilienceTests() {
       hubSummary: hub12,
       memberDetails: details12,
       staleMemberDetailIds: ['mem_removed_old', 'mem_1'],
-      maxDetailOpsPerCommit: 8,
+      maxDetailOpsPerCommit: 6,
     });
-    assert.equal(chunks12.length, 2, '12 active + 1 truly stale member (13 detail ops) must split into 2 commits');
-    assert.equal(chunks12[0].length, 9, 'Chunk 1 has 1 hub write + max 8 detail ops (=16 rule lookups <= 20)');
-    assert.equal(chunks12[1].length, 5, 'Chunk 2 has remaining 5 detail ops (=10 rule lookups <= 20)');
+    assert.equal(chunks12.length, 3, '12 active + 1 truly stale member (13 detail ops) must split into 3 commits');
+    assert.equal(chunks12[0].length, 7, 'Chunk 1 has 1 hub write + max 6 detail ops (<= 18 rule lookups <= 20)');
+    assert.equal(chunks12[1].length, 6, 'Chunk 2 has 6 detail ops');
+    assert.equal(chunks12[2].length, 1, 'Chunk 3 has remaining 1 stale delete op');
+
+    // Emoji / multibyte UTF-8 byte-length bound check (matches Firestore rules string.size())
+    const sessEmoji = makeSession({ id: 'sess_emoji', memberCount: 4 });
+    sessEmoji.name = '🍽️🔥'.repeat(80);
+    sessEmoji.members[0].name = '😀'.repeat(40);
+    const emojiRes = buildHubAndDetailPayloads(sessEmoji, ownerUid, shareToken, true, new Map());
+    assert.equal(Buffer.byteLength(emojiRes.hubSummary.sessionName, 'utf8') <= 200, true);
+    assert.equal(Buffer.byteLength(emojiRes.memberDetails[0].memberName, 'utf8') <= 100, true);
 
     const rollbackPayload = buildDeletedRegistryPayload(retrySessId, now);
     assert.equal(rollbackPayload.isActive, false);

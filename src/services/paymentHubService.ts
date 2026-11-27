@@ -717,7 +717,7 @@ export function buildFirestoreCommitChunksForHub(params: {
   staleMemberDetailIds?: string[];
   maxDetailOpsPerCommit?: number;
 }): FirestoreRestCommitWrite[][] {
-  const maxDetailOps = Math.max(1, Math.min(8, params.maxDetailOpsPerCommit ?? 8));
+  const maxDetailOps = Math.max(1, Math.min(6, params.maxDetailOpsPerCommit ?? 6));
   const shareToken = params.hubSummary.shareToken;
   const hubWrite: FirestoreRestCommitWrite = {
     update: {
@@ -1443,15 +1443,26 @@ async function syncHubRegistryAndReceiptsToRtdb(
   return { imageMap, warnings };
 }
 
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function utf8ByteLength(ch: string): number {
+  if (utf8Encoder) return utf8Encoder.encode(ch).length;
+  const code = ch.codePointAt(0) || 0;
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
 function boundUtf8(input: string, maxLen: number): string {
   if (!input || maxLen <= 0) return '';
   let result = '';
-  let units = 0;
+  let bytes = 0;
   for (const ch of input) {
-    const nextUnits = units + ch.length;
-    if (nextUnits > maxLen) break;
+    const nextBytes = bytes + utf8ByteLength(ch);
+    if (nextBytes > maxLen) break;
     result += ch;
-    units = nextUnits;
+    bytes = nextBytes;
   }
   return result;
 }
@@ -2307,7 +2318,7 @@ export const PaymentHubService = {
           hubSummary: targetHub,
           memberDetails: targetDetails,
           staleMemberDetailIds: staleIds,
-          maxDetailOpsPerCommit: 8,
+          maxDetailOpsPerCommit: 6,
         });
         for (let i = 0; i < chunks.length; i++) {
           await firestoreRestCommitWrites({
@@ -2320,6 +2331,106 @@ export const PaymentHubService = {
                 ? `menyimpan Payment Hub ke Firestore (${i + 1}/${chunks.length})`
                 : 'menyimpan Payment Hub ke Firestore',
           });
+        }
+      };
+
+      const commitSequentiallyWithDiagnostics = async (
+        targetHub: PublicPaymentHubSummary,
+        targetDetails: PublicMemberPaymentDetail[],
+        staleIds: string[],
+        activeToken: string
+      ) => {
+        const hubWriteOp: FirestoreRestCommitWrite = {
+          update: {
+            name: getFirestoreRestDocName([PAYMENT_HUBS_COLLECTION, shareToken]),
+            fields: buildFirestoreRestFields(targetHub as any),
+          },
+        };
+
+        try {
+          await firestoreRestCommitWrites({
+            writes: [hubWriteOp],
+            idToken: activeToken,
+            appCheckToken,
+            timeoutMs: 10000,
+            stageLabel: `membuat dokumen Payment Hub (${shareToken.slice(0, 8)}...)`,
+          });
+        } catch (hubErr: any) {
+          const authEmail = user.email ? ` (${user.email})` : '';
+          const diagDetail = `${hubErr?.message || 'Missing or insufficient permissions.'} [tahap=payment_hubs/${shareToken}; uid=${user.uid}${authEmail}; sessionId=${targetHub.sessionId}; db=${firestoreDatabaseId}]`;
+          const taggedHubErr: any = new Error(diagDetail);
+          taggedHubErr.code = hubErr?.code || 'permission-denied';
+          taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
+          throw taggedHubErr;
+        }
+
+        const detailOps: Array<{ memberId: string; op: FirestoreRestCommitWrite }> = targetDetails.map(
+          (detail) => ({
+            memberId: detail.memberId,
+            op: {
+              update: {
+                name: getFirestoreRestDocName([
+                  PAYMENT_HUBS_COLLECTION,
+                  shareToken,
+                  'member_details',
+                  detail.memberId,
+                ]),
+                fields: buildFirestoreRestFields(detail as any),
+              },
+            },
+          })
+        );
+
+        const validIds = new Set(targetDetails.map((d) => d.memberId));
+        for (const staleId of staleIds) {
+          if (staleId && !validIds.has(staleId)) {
+            detailOps.push({
+              memberId: `delete:${staleId}`,
+              op: {
+                delete: getFirestoreRestDocName([
+                  PAYMENT_HUBS_COLLECTION,
+                  shareToken,
+                  'member_details',
+                  staleId,
+                ]),
+              },
+            });
+          }
+        }
+
+        for (let i = 0; i < detailOps.length; i += 4) {
+          const slice = detailOps.slice(i, i + 4);
+          try {
+            await firestoreRestCommitWrites({
+              writes: slice.map((x) => x.op),
+              idToken: activeToken,
+              appCheckToken,
+              timeoutMs: 10000,
+              stageLabel: `menyimpan rincian anggota (${i + 1}-${i + slice.length}/${detailOps.length})`,
+            });
+          } catch {
+            // Isolate down to single member document so partial batch failure pinpoints exact doc
+            for (const entry of slice) {
+              try {
+                await firestoreRestCommitWrites({
+                  writes: [entry.op],
+                  idToken: activeToken,
+                  appCheckToken,
+                  timeoutMs: 8000,
+                  stageLabel: `menyimpan rincian anggota (${entry.memberId})`,
+                });
+              } catch (singleErr: any) {
+                const detailObj = targetDetails.find((d) => d.memberId === entry.memberId);
+                const rbCount = detailObj?.receiptBreakdowns?.length ?? 0;
+                const diagDetail = `${singleErr?.message || 'Missing or insufficient permissions.'} [tahap=member_details/${entry.memberId}; breakdowns=${rbCount}; total=${detailObj?.finalTotal ?? 0}; db=${firestoreDatabaseId}]`;
+                const taggedDetailErr: any = new Error(diagDetail);
+                taggedDetailErr.code = singleErr?.code || 'permission-denied';
+                taggedDetailErr.isDefinitiveRuleOrAuthError =
+                  singleErr?.isDefinitiveRuleOrAuthError ?? true;
+                throw taggedDetailErr;
+              }
+            }
+          }
         }
       };
 
@@ -2338,7 +2449,7 @@ export const PaymentHubService = {
           ...filteredStale.map((id) => ({ kind: 'del' as const, id })),
         ];
 
-        const firstSlice = detailAndDeleteOps.slice(0, 8);
+        const firstSlice = detailAndDeleteOps.slice(0, 6);
         const firstBatch = writeBatch(db);
         firstBatch.set(hubRef, targetHub, { merge: false });
         for (const op of firstSlice) {
@@ -2357,8 +2468,8 @@ export const PaymentHubService = {
         }
         await withTimeout(firstBatch.commit(), 15000, 'menyimpan Payment Hub ke Firestore');
 
-        for (let i = 8; i < detailAndDeleteOps.length; i += 8) {
-          const slice = detailAndDeleteOps.slice(i, i + 8);
+        for (let i = 6; i < detailAndDeleteOps.length; i += 6) {
+          const slice = detailAndDeleteOps.slice(i, i + 6);
           const nextBatch = writeBatch(db);
           for (const op of slice) {
             const detailRef = doc(
@@ -2408,8 +2519,13 @@ export const PaymentHubService = {
             }
 
             if (!committed && restErr?.code === 'permission-denied') {
-              // If an existing hub owned by this user for this session has legacy/corrupted schema
-              // blocking `allow update`, delete child member_details + hub and recreate cleanly.
+              // Refresh Google ID token once and inspect whether sequential write (hub first, then member_details)
+              // succeeds or pinpoints a legacy doc / specific member rule failure.
+              const refreshedOnPerm = await FirebaseService.getIdToken(true).catch(() => null);
+              if (refreshedOnPerm) {
+                idToken = refreshedOnPerm;
+              }
+
               const canSelfHealLegacy = Boolean(
                 existingHubData &&
                   existingHubData.ownerUid === user.uid &&
@@ -2436,10 +2552,17 @@ export const PaymentHubService = {
                   timeoutMs: 8000,
                   stageLabel: 'membersihkan Payment Hub lama',
                 });
-                await commitViaRest(hubSummary, memberDetails, []);
+                await commitSequentiallyWithDiagnostics(hubSummary, memberDetails, [], idToken!);
                 committed = true;
               } else {
-                throw restErr;
+                commitStage = 'rest_sequential_recovery';
+                await commitSequentiallyWithDiagnostics(
+                  hubSummary,
+                  memberDetails,
+                  existingDetailIds,
+                  idToken!
+                );
+                committed = true;
               }
             }
 

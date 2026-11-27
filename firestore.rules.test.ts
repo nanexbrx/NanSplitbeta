@@ -19,8 +19,10 @@ function runStaticRulesAudit(
 
   const receiptMetaFn = firestoreRules.match(/function isValidReceiptMeta[\s\S]*?\n    \}/)?.[0] || '';
   const memberSummaryFn = firestoreRules.match(/function isValidMemberSummary[\s\S]*?\n    \}/)?.[0] || '';
-  const isValidHubParentAfterFn =
-    firestoreRules.match(/function isValidHubParentAfterDoc[\s\S]*?\n    \}/)?.[0] || '';
+  const isValidHubParentDataFn =
+    firestoreRules.match(/function isValidHubParentData[\s\S]*?\n    \}/)?.[0] || '';
+  const isHubOwnerForSessionFn =
+    firestoreRules.match(/function isHubOwnerForSession[\s\S]*?\n    \}/)?.[0] || '';
   const isHubOwnerAfterFn = firestoreRules.match(/function isHubOwnerAfter[\s\S]*?\n    \}/)?.[0] || '';
   const isOwnerFn = firestoreRules.match(/function isOwner[\s\S]*?\n    \}/)?.[0] || '';
   const memberDetailsBlock =
@@ -31,7 +33,7 @@ function runStaticRulesAudit(
   const proofSlotRule = databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.$slotId;
   const receiptRule = databaseRules.rules?.hub_receipts?.$ownerUid?.$shareToken?.$receiptId;
 
-  const isHubOwnerAfterCombined = `${isValidHubParentAfterFn}\n${isHubOwnerAfterFn}`;
+  const isHubOwnerAfterCombined = `${isValidHubParentDataFn}\n${isHubOwnerAfterFn}`;
   const getAfterCountInMemberCreate =
     (isHubOwnerAfterCombined.match(/getAfter\(/g) || []).length +
     ((memberDetailsBlock.match(/allow create:[\s\S]*?allow update:/)?.[0] || '').match(/getAfter\(/g) || []).length;
@@ -64,17 +66,21 @@ function runStaticRulesAudit(
     ['payment_hubs restricts list to ownerUid', firestoreRules.includes('allow list: if isOwner(resource.data.ownerUid);')],
     ['member_details restricts list to hub owner', firestoreRules.includes('allow list: if isHubOwner(shareToken);')],
     [
-      'isHubOwnerAfter uses existsAfter and single getAfter on named database path (2 lookups per member)',
-      isHubOwnerAfterFn.includes('existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
-        isHubOwnerAfterFn.includes('getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
-        isValidHubParentAfterFn.includes('hubDoc.data.ownerUid == request.auth.uid') &&
-        isValidHubParentAfterFn.includes('hubDoc.data.shareToken == shareToken') &&
-        isValidHubParentAfterFn.includes('hubDoc.data.sessionId == sessionId') &&
+      'isHubOwnerForSession & isHubOwnerAfter use bounded exists/get/existsAfter/getAfter on named database path',
+      isHubOwnerForSessionFn.includes('exists(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
+        isHubOwnerForSessionFn.includes('get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data') &&
+        isHubOwnerAfterFn.includes('existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken))') &&
+        isHubOwnerAfterFn.includes('getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data') &&
+        isValidHubParentDataFn.includes('hubData is map') &&
+        isValidHubParentDataFn.includes('hubData.ownerUid == request.auth.uid') &&
+        isValidHubParentDataFn.includes('hubData.shareToken == shareToken') &&
+        isValidHubParentDataFn.includes('hubData.sessionId == sessionId') &&
         getAfterCountInMemberCreate === 1,
     ],
     [
-      'member_details splits create (isHubOwnerAfter) and update (isHubOwner + immutable keys)',
+      'member_details splits create (isHubOwnerForSession || isHubOwnerAfter) and update (isHubOwner + immutable keys)',
       memberDetailsBlock.includes('allow create:') &&
+        memberDetailsBlock.includes('isHubOwnerForSession(shareToken, request.resource.data.sessionId)') &&
         memberDetailsBlock.includes('isHubOwnerAfter(shareToken, request.resource.data.sessionId)') &&
         memberDetailsBlock.includes('allow update:') &&
         memberDetailsBlock.includes('isHubOwner(shareToken)') &&
@@ -344,17 +350,29 @@ function evaluateBatchCommit(
       }
 
       if (op.type === 'create') {
-        // Matches firestore.rules: existsAfter(payment_hubs/shareToken) + 1x getAfter(payment_hubs/shareToken)
-        docAccessLookups += 2;
-        const hubAfter = postDb.get(`payment_hubs/${shareToken}`);
-        if (!hubAfter) {
-          return { allowed: false, reason: 'permission-denied: parent hub does not existAfter', docAccessLookups };
+        const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+        if (hubBefore) {
+          // Matches firestore.rules: isHubOwnerForSession short-circuits -> exists + get = 2 lookups
+          docAccessLookups += 2;
+          if (hubBefore.ownerUid !== auth.uid || hubBefore.shareToken !== shareToken || op.data.sessionId !== hubBefore.sessionId) {
+            return { allowed: false, reason: 'permission-denied: caller is not pre-existing hub owner for session', docAccessLookups };
+          }
+        } else {
+          // Matches firestore.rules: exists(hub)=false (1) + existsAfter(hub)=true (1) + getAfter(hub) (1) = 3 lookups
+          docAccessLookups += 3;
+          const hubAfter = postDb.get(`payment_hubs/${shareToken}`);
+          if (!hubAfter) {
+            return { allowed: false, reason: 'permission-denied: parent hub does not existAfter', docAccessLookups };
+          }
+          if (hubAfter.ownerUid !== auth.uid || hubAfter.shareToken !== shareToken) {
+            return { allowed: false, reason: 'permission-denied: caller is not hub owner (getAfter)', docAccessLookups };
+          }
+          if (op.data.sessionId !== hubAfter.sessionId) {
+            return { allowed: false, reason: 'permission-denied: sessionId mismatch (getAfter)', docAccessLookups };
+          }
         }
-        if (hubAfter.ownerUid !== auth.uid || hubAfter.shareToken !== shareToken) {
-          return { allowed: false, reason: 'permission-denied: caller is not hub owner (getAfter)', docAccessLookups };
-        }
-        if (op.data.ownerUid !== auth.uid || op.data.sessionId !== hubAfter.sessionId) {
-          return { allowed: false, reason: 'permission-denied: ownerUid or sessionId mismatch', docAccessLookups };
+        if (op.data.ownerUid !== auth.uid) {
+          return { allowed: false, reason: 'permission-denied: ownerUid mismatch', docAccessLookups };
         }
         if (!isValidMemberDetailPayload(op.data, shareToken, memberId)) {
           return { allowed: false, reason: 'permission-denied: invalid member detail schema', docAccessLookups };
@@ -932,10 +950,10 @@ function runRegressionScenarios() {
   ];
   const scenario8FourMembers = evaluateBatchCommit(preDbEmpty, ownerAuth, ops4);
   assert.equal(scenario8FourMembers.allowed, true, `Scenario 8 failed: ${scenario8FourMembers.reason}`);
-  assert.equal(scenario8FourMembers.docAccessLookups, 8, '4-member create must consume exactly 8 lookups (2 per member)');
-  console.log('PASS: Regression 8 - 4-member hub + member_details atomic batch passes (8/20 lookups)');
+  assert.equal(scenario8FourMembers.docAccessLookups, 12, '4-member create consumes 12 lookups (3 per member)');
+  console.log('PASS: Regression 8 - 4-member hub + member_details atomic batch passes (12/20 lookups)');
 
-  // Scenario 9: Unchunked 11-member create exceeds 20 lookup limit (22 > 20), whereas 8-detail chunking succeeds safely
+  // Scenario 9: Unchunked 11-member create exceeds 20 lookup limit (33 > 20), whereas 6-detail chunking succeeds safely
   const ops11Unchunked: BatchOp[] = [
     { type: 'create', path: `payment_hubs/${token}`, data: hub4 },
     ...Array.from({ length: 11 }, (_, idx) => ({
@@ -946,16 +964,16 @@ function runRegressionScenarios() {
   ];
   const scenario9Unchunked = evaluateBatchCommit(preDbEmpty, ownerAuth, ops11Unchunked);
   assert.equal(scenario9Unchunked.allowed, false);
-  assert.equal(scenario9Unchunked.docAccessLookups, 22);
+  assert.equal(scenario9Unchunked.docAccessLookups, 33);
 
-  const chunk1Result = evaluateBatchCommit(preDbEmpty, ownerAuth, ops11Unchunked.slice(0, 9)); // hub + 8 details
+  const chunk1Result = evaluateBatchCommit(preDbEmpty, ownerAuth, ops11Unchunked.slice(0, 7)); // hub + 6 details
   assert.equal(chunk1Result.allowed, true, `Chunk 1 failed: ${chunk1Result.reason}`);
-  assert.equal(chunk1Result.docAccessLookups, 16);
+  assert.equal(chunk1Result.docAccessLookups, 18);
   const preDbAfterChunk1 = new Map<string, Record<string, any>>([[`payment_hubs/${token}`, hub4]]);
-  const chunk2Result = evaluateBatchCommit(preDbAfterChunk1, ownerAuth, ops11Unchunked.slice(9));
+  const chunk2Result = evaluateBatchCommit(preDbAfterChunk1, ownerAuth, ops11Unchunked.slice(7));
   assert.equal(chunk2Result.allowed, true, `Chunk 2 failed: ${chunk2Result.reason}`);
-  assert.equal(chunk2Result.docAccessLookups, 6);
-  console.log('PASS: Regression 9 - 8-member-detail chunking keeps batch lookups <= 16/20 even for >10 members');
+  assert.equal(chunk2Result.docAccessLookups, 10);
+  console.log('PASS: Regression 9 - 6-member-detail chunking keeps batch lookups <= 18/20 even for >10 members');
 
   // Scenario 10: Retry after partial create fails if createdAt mutates, succeeds when existing createdAt is preserved
   const preDbPartialRetry = new Map<string, Record<string, any>>([[`payment_hubs/${token}`, hub4]]);

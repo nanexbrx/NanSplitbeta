@@ -24,18 +24,28 @@ service cloud.firestore {
         get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid == request.auth.uid;
     }
 
-    function isValidHubParentAfterDoc(hubDoc, shareToken, sessionId) {
-      return hubDoc != null &&
-        hubDoc.data.ownerUid == request.auth.uid &&
-        hubDoc.data.shareToken == shareToken &&
-        hubDoc.data.sessionId == sessionId;
+    function isValidHubParentData(hubData, shareToken, sessionId) {
+      return hubData is map &&
+        hubData.ownerUid == request.auth.uid &&
+        hubData.shareToken == shareToken &&
+        hubData.sessionId == sessionId;
+    }
+
+    function isHubOwnerForSession(shareToken, sessionId) {
+      return isNonAnonymousUser() &&
+        exists(/databases/$(database)/documents/payment_hubs/$(shareToken)) &&
+        isValidHubParentData(
+          get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data,
+          shareToken,
+          sessionId
+        );
     }
 
     function isHubOwnerAfter(shareToken, sessionId) {
       return isNonAnonymousUser() &&
         existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)) &&
-        isValidHubParentAfterDoc(
-          getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)),
+        isValidHubParentData(
+          getAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)).data,
           shareToken,
           sessionId
         );
@@ -393,7 +403,10 @@ service cloud.firestore {
           isValidShareToken(shareToken) &&
           request.resource.data.ownerUid == request.auth.uid &&
           isValidMemberDetail(request.resource.data, shareToken, memberId) &&
-          isHubOwnerAfter(shareToken, request.resource.data.sessionId);
+          (
+            isHubOwnerForSession(shareToken, request.resource.data.sessionId) ||
+            isHubOwnerAfter(shareToken, request.resource.data.sessionId)
+          );
         allow update: if isValidShareToken(shareToken) &&
           isNonAnonymousUser() &&
           resource.data.ownerUid == request.auth.uid &&
