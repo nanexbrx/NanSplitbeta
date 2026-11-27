@@ -33,6 +33,7 @@ import {
 import {
   PaymentHubService,
   buildPublicHubUrl,
+  resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
 import { parseTLV, findTag } from '../services/qrisEngine';
@@ -148,13 +149,24 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     PaymentHubService.fetchVisitorLatestProofForMember(hub.ownerUid, shareToken, selectedMemberId)
       .then((existing) => {
         if (cancelled || !existing) return;
-        setSubmittedProof((prev) => prev || existing);
+        setSubmittedProof((prev) => {
+          if (!prev) return existing;
+          if (
+            existing.proofId !== prev.proofId ||
+            existing.status !== prev.status ||
+            existing.aiHintStatus !== prev.aiHintStatus ||
+            (existing.verificationReport && !prev.verificationReport)
+          ) {
+            return existing;
+          }
+          return prev;
+        });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [hub?.ownerUid, shareToken, selectedMemberId]);
+  }, [hub?.ownerUid, shareToken, selectedMemberId, hub?.updatedAt]);
 
   // Lazy load personal breakdown & QRIS only when a member is selected (re-fetches silently on hub.updatedAt)
   useEffect(() => {
@@ -502,11 +514,18 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     );
   }
 
+  const submittedProofLifecycle = resolveProofVerificationLifecycle({
+    proof: submittedProof,
+    memberPaymentStatus: memberDetail?.paymentStatus || 'unpaid',
+    isPayer: Boolean(memberDetail?.isPayer),
+    isQueueAnalyzing: verifyingProofAi,
+  });
   const isProofAutoLunas = Boolean(
     submittedProof &&
-      submittedProof.status !== 'rejected' &&
-      submittedProof.verificationReport?.decision === 'auto_approved_lunas' &&
-      (!hub.updatedAt || (submittedProof.verificationReport?.analyzedAt || 0) >= hub.updatedAt - 5000)
+      submittedProofLifecycle.status === 'AUTO_PAID' &&
+      (!hub.updatedAt ||
+        !submittedProof.verificationReport?.analyzedAt ||
+        submittedProof.verificationReport.analyzedAt >= hub.updatedAt - 5000)
   );
   const paidMembersCount = hub.membersSummary.filter(
     (m) =>
@@ -1111,7 +1130,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   <span className="text-sm font-extrabold text-emerald-950">
                                     Bukti Transfer Terkirim!
                                   </span>
-                                  {verifyingProofAi ? (
+                                  {verifyingProofAi || (submittedProofLifecycle.isAnalyzing && !submittedProofLifecycle.isFinal) ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
                                       <Loader2 className="w-3 h-3 animate-spin" />
                                       <span>Sedang Memeriksa Bukti Pembayaran.</span>
@@ -1124,7 +1143,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   )}
                                 </div>
                                 <p className="text-xs text-emerald-900/85 leading-relaxed">
-                                  {verifyingProofAi
+                                  {verifyingProofAi || (submittedProofLifecycle.isAnalyzing && !submittedProofLifecycle.isFinal)
                                     ? 'Sedang Memeriksa Bukti Pembayaran. Mohon tunggu sebentar...'
                                     : 'Bukti transfer Anda telah diterima dan berstatus Menunggu Verifikasi Pemilik.'}
                                 </p>

@@ -2604,4 +2604,205 @@ export function buildRtdbCompatAiHintFromReport(report: ProofVerificationReport)
   };
 }
 
+export const VISITOR_AI_GRACE_WINDOW_MS = 10_000;
+
+export type ProofVerificationLifecycleStatus =
+  | 'PENDING'
+  | 'ANALYZING'
+  | 'AUTO_PAID'
+  | 'PENDING_OWNER_REVIEW'
+  | 'FAILED';
+
+export interface ProofVerificationLifecycleState {
+  status: ProofVerificationLifecycleStatus;
+  isFinal: boolean;
+  isAnalyzing: boolean;
+  isAutoPaid: boolean;
+  isFailed: boolean;
+  needsManualReview: boolean;
+  shouldWaitForVisitorPipeline: boolean;
+}
+
+export interface ProofLifecycleInput {
+  status?: ProofReviewStatus;
+  submittedAt?: number;
+  aiHintStatus?: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
+  aiInProgress?: boolean;
+  verificationReport?: {
+    verdict?: string;
+    riskLevel?: ProofRiskLevel;
+    decision?: ProofAutoDecision;
+    autoApprovedApplied?: boolean;
+    analyzedAt?: number;
+  } | null;
+  verificationReportJson?: string | null;
+}
+
+export function resolveProofVerificationLifecycle(params: {
+  proof: ProofLifecycleInput | null | undefined;
+  memberPaymentStatus?: PaymentStatus | null;
+  isPayer?: boolean;
+  isQueueAnalyzing?: boolean;
+  now?: number;
+  graceWindowMs?: number;
+}): ProofVerificationLifecycleState {
+  const {
+    proof,
+    memberPaymentStatus = 'unpaid',
+    isPayer = false,
+    isQueueAnalyzing = false,
+    now = Date.now(),
+    graceWindowMs = VISITOR_AI_GRACE_WINDOW_MS,
+  } = params;
+
+  if (!proof) {
+    return {
+      status: 'PENDING',
+      isFinal: false,
+      isAnalyzing: false,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 1. Explicit rejection always terminates cleanly as finalized manual decision
+  if (proof.status === 'rejected') {
+    return {
+      status: 'PENDING_OWNER_REVIEW',
+      isFinal: true,
+      isAnalyzing: false,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  let report = proof.verificationReport || null;
+  if (!report && typeof proof.verificationReportJson === 'string' && proof.verificationReportJson.trim()) {
+    try {
+      report = JSON.parse(proof.verificationReportJson);
+    } catch {
+      report = null;
+    }
+  }
+
+  // 2. Final AI verificationReport ALWAYS clears any in-flight/analyzing state (Single Source of Truth)
+  if (report) {
+    const decision = report.decision;
+    const isAutoDecision =
+      decision === 'auto_approved_lunas' ||
+      (!decision && report.riskLevel !== 'high' && report.verdict === 'likely_valid');
+    const ownerRevertedToUnpaid =
+      memberPaymentStatus === 'unpaid' &&
+      (proof.status === 'approved' || Boolean(report.autoApprovedApplied));
+
+    if (isPayer || memberPaymentStatus === 'manually_paid') {
+      return {
+        status: 'AUTO_PAID',
+        isFinal: true,
+        isAnalyzing: false,
+        isAutoPaid: true,
+        isFailed: false,
+        needsManualReview: false,
+        shouldWaitForVisitorPipeline: false,
+      };
+    }
+
+    if (isAutoDecision && !ownerRevertedToUnpaid) {
+      return {
+        status: 'AUTO_PAID',
+        isFinal: true,
+        isAnalyzing: false,
+        isAutoPaid: true,
+        isFailed: false,
+        needsManualReview: false,
+        shouldWaitForVisitorPipeline: false,
+      };
+    }
+
+    return {
+      status: 'PENDING_OWNER_REVIEW',
+      isFinal: true,
+      isAnalyzing: false,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: true,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 3. Member already confirmed paid (manual override or payer)
+  if (isPayer || memberPaymentStatus === 'manually_paid') {
+    return {
+      status: 'AUTO_PAID',
+      isFinal: true,
+      isAnalyzing: false,
+      isAutoPaid: true,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 4. Active local/server AI execution in progress (no final report yet)
+  if (isQueueAnalyzing || proof.aiInProgress) {
+    return {
+      status: 'ANALYZING',
+      isFinal: false,
+      isAnalyzing: true,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 5. Explicit AI failure / rate limit (retryable)
+  if (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited') {
+    return {
+      status: 'FAILED',
+      isFinal: false,
+      isAnalyzing: false,
+      isAutoPaid: false,
+      isFailed: true,
+      needsManualReview: true,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 6. Freshly uploaded proof within visitor AI pipeline grace window: wait instead of running a duplicate AI call
+  const submittedAt = Number(proof.submittedAt) || 0;
+  if (
+    proof.aiHintStatus === 'not_requested' &&
+    submittedAt > 0 &&
+    now - submittedAt >= 0 &&
+    now - submittedAt < graceWindowMs
+  ) {
+    return {
+      status: 'ANALYZING',
+      isFinal: false,
+      isAnalyzing: true,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: true,
+    };
+  }
+
+  // 7. Pending owner queue / fallback analysis
+  return {
+    status: 'PENDING',
+    isFinal: false,
+    isAnalyzing: false,
+    isAutoPaid: false,
+    isFailed: false,
+    needsManualReview: true,
+    shouldWaitForVisitorPipeline: false,
+  };
+}
+
+
 

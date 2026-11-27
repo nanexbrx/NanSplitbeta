@@ -41,8 +41,10 @@ import {
   PaymentHubService,
   ProofAutoVerificationQueue,
   PublicOriginStatus,
+  VISITOR_AI_GRACE_WINDOW_MS,
   buildPublicHubUrl,
   defaultAutoVerificationQueue,
+  resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
 import { createEnhancedProofInspectionDataUrl } from '../services/receiptScannerEnhancer';
@@ -113,7 +115,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [proofActionFeedback, setProofActionFeedback] = useState<
     Record<string, { type: 'success' | 'error'; message: string }>
   >({});
+  const [, setQueueVersion] = useState(0);
   const actionLockRef = React.useRef<boolean>(false);
+  const graceTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const latestSessionRef = React.useRef<BillSession>(session);
   const latestMemberBillsRef = React.useRef<MemberConsolidatedBill[]>(memberBills);
@@ -127,16 +131,57 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     return () => unsub();
   }, []);
 
+  useEffect(() => {
+    return defaultAutoVerificationQueue.subscribe(() => {
+      setQueueVersion((v) => v + 1);
+    });
+  }, []);
+
   const shareToken = session.paymentHub?.shareToken || '';
   const isActive = session.paymentHub?.isActive ?? false;
   const isClosed = Boolean(session.paymentHub?.isClosed);
 
   const triggerAutoVerificationForList = React.useCallback(
     (list: TransferProofSubmission[], ownerUid: string, token: string) => {
+      const handleProofUpdated = (updatedProof: TransferProofSubmission) => {
+        setProofs((prev) =>
+          prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
+        );
+        setPreviewProofMeta((prev) =>
+          prev?.proofId === updatedProof.proofId ? updatedProof : prev
+        );
+      };
+      const handleSessionUpdated = (updatedSession: BillSession) => {
+        latestSessionRef.current = updatedSession;
+        latestOnUpdateSessionRef.current(updatedSession);
+      };
+
+      for (const proof of list) {
+        if (
+          proof.verificationReport &&
+          proof.status === 'pending_review' &&
+          !proof.verificationReport.autoApprovedApplied &&
+          defaultAutoVerificationQueue.isAnalyzing(ownerUid, token, proof.proofId)
+        ) {
+          void defaultAutoVerificationQueue
+            .settleFromExternalReport({
+              proof,
+              allProofs: list,
+              getLatestSession: () => latestSessionRef.current,
+              onProofUpdated: handleProofUpdated,
+              onSessionUpdated: handleSessionUpdated,
+            })
+            .catch(() => {});
+        }
+      }
+
+      const now = Date.now();
       const pending = list.filter((p) =>
-        ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current)
+        ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current, {
+          respectGraceWindow: true,
+          now,
+        })
       );
-      if (pending.length === 0) return;
 
       for (const proof of pending) {
         const expectedAmount =
@@ -148,28 +193,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             allProofs: list,
             getLatestSession: () => latestSessionRef.current,
             trigger: 'auto',
-            onProofUpdated: (updatedProof) => {
-              setProofs((prev) =>
-                prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
-              );
-              setPreviewProofMeta((prev) =>
-                prev?.proofId === updatedProof.proofId ? updatedProof : prev
-              );
-            },
-            onSessionUpdated: (updatedSession) => {
-              latestSessionRef.current = updatedSession;
-              latestOnUpdateSessionRef.current(updatedSession);
-            },
+            onProofUpdated: handleProofUpdated,
+            onSessionUpdated: handleSessionUpdated,
           })
           .then((resolved) => {
             if (resolved) {
-              setProofs((prev) =>
-                prev.map((p) => (p.proofId === resolved.proofId ? resolved : p))
-              );
+              handleProofUpdated(resolved);
             }
           })
           .catch(() => {
-            // Failed status is preserved on proof via onProofUpdated or queue state
             if (!defaultAutoVerificationQueue.isAnalyzing(ownerUid, token, proof.proofId)) {
               setProofs((prev) =>
                 prev.map((p) =>
@@ -180,6 +212,32 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               );
             }
           });
+      }
+
+      if (graceTimerRef.current) {
+        clearTimeout(graceTimerRef.current);
+        graceTimerRef.current = null;
+      }
+
+      let earliestRemainingMs = Infinity;
+      for (const p of list) {
+        if (p.aiHintStatus !== 'not_requested' || p.verificationReport || p.status === 'rejected') {
+          continue;
+        }
+        const submittedAt = Number(p.submittedAt) || 0;
+        if (submittedAt > 0) {
+          const remaining = submittedAt + VISITOR_AI_GRACE_WINDOW_MS - now;
+          if (remaining > 0 && remaining < earliestRemainingMs) {
+            earliestRemainingMs = remaining;
+          }
+        }
+      }
+
+      if (Number.isFinite(earliestRemainingMs)) {
+        graceTimerRef.current = setTimeout(() => {
+          setQueueVersion((v) => v + 1);
+          triggerAutoVerificationForList(list, ownerUid, token);
+        }, Math.max(250, Math.min(earliestRemainingMs + 150, VISITOR_AI_GRACE_WINDOW_MS + 500)));
       }
     },
     []
@@ -226,7 +284,13 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         setLoadingProofs(false);
       }
     );
-    return () => unsub();
+    return () => {
+      if (graceTimerRef.current) {
+        clearTimeout(graceTimerRef.current);
+        graceTimerRef.current = null;
+      }
+      unsub();
+    };
   }, [isOpen, shareToken, currentUser, triggerAutoVerificationForList]);
 
   if (!isOpen) return null;
@@ -760,25 +824,35 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               </div>
 
               {proofs.length > 0 && (() => {
-                const analyzingCount = proofs.filter(
-                  (p) =>
-                    p.aiInProgress ||
-                    (currentUser
-                      ? defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, p.proofId)
-                      : false)
-                ).length;
-                const autoApprovedCount = proofs.filter(
-                  (p) => p.verificationReport?.autoApprovedApplied || p.verificationReport?.decision === 'auto_approved_lunas'
-                ).length;
-                const manualReviewCount = proofs.filter(
-                  (p) => p.verificationReport?.decision === 'manual_review'
-                ).length;
-                const failedAiCount = proofs.filter(
-                  (p) =>
-                    !p.aiInProgress &&
-                    (p.aiHintStatus === 'unavailable' || p.aiHintStatus === 'rate_limited') &&
-                    !p.verificationReport
-                ).length;
+                let analyzingCount = 0;
+                let autoApprovedCount = 0;
+                let manualReviewCount = 0;
+                let failedAiCount = 0;
+
+                for (const p of proofs) {
+                  const memberRowForCount = memberBills.find((m) => m.memberId === p.memberId);
+                  const isManualRetrying = busyAction === `ai_${p.proofId}`;
+                  const isQueueAnalyzing = Boolean(
+                    isManualRetrying ||
+                      (currentUser &&
+                        defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, p.proofId))
+                  );
+                  const lifecycle = resolveProofVerificationLifecycle({
+                    proof: p,
+                    memberPaymentStatus: memberRowForCount?.paymentStatus || 'unpaid',
+                    isPayer: Boolean(memberRowForCount?.isPayer),
+                    isQueueAnalyzing,
+                  });
+                  if (lifecycle.status === 'ANALYZING' || isManualRetrying) {
+                    analyzingCount += 1;
+                  } else if (lifecycle.status === 'AUTO_PAID' && p.verificationReport) {
+                    autoApprovedCount += 1;
+                  } else if (lifecycle.status === 'PENDING_OWNER_REVIEW' && p.status !== 'rejected') {
+                    manualReviewCount += 1;
+                  } else if (lifecycle.status === 'FAILED') {
+                    failedAiCount += 1;
+                  }
+                }
 
                 return (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
@@ -844,16 +918,21 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         p.payloadSha256 === proof.payloadSha256
                     );
                     const report: ProofVerificationReport | null = proof.verificationReport || null;
-                    const isAnalyzingThis = Boolean(
-                      proof.aiInProgress ||
-                        busyAction === `ai_${proof.proofId}` ||
-                        (currentUser &&
-                          defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, proof.proofId))
+                    const isManualRetrying = busyAction === `ai_${proof.proofId}`;
+                    const isQueueAnalyzing = Boolean(
+                      currentUser &&
+                        defaultAutoVerificationQueue.isAnalyzing(currentUser.uid, shareToken, proof.proofId)
                     );
-                    const hasAiFailure =
-                      !isAnalyzingThis &&
-                      !report &&
-                      (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited');
+                    const lifecycle = resolveProofVerificationLifecycle({
+                      proof,
+                      memberPaymentStatus: memberRow?.paymentStatus || 'unpaid',
+                      isPayer: Boolean(memberRow?.isPayer),
+                      isQueueAnalyzing,
+                    });
+                    const isAnalyzingThis = Boolean(
+                      isManualRetrying || (lifecycle.isAnalyzing && !lifecycle.isFinal)
+                    );
+                    const hasAiFailure = lifecycle.isFailed && !isManualRetrying;
                     const riskLevel =
                       report?.riskLevel ||
                       (report?.verdict === 'high_fraud_risk'
@@ -862,7 +941,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           ? 'low'
                           : 'medium');
                     const isAutoLunas = Boolean(
-                      report?.autoApprovedApplied || report?.decision === 'auto_approved_lunas'
+                      report &&
+                        (report.autoApprovedApplied ||
+                          lifecycle.status === 'AUTO_PAID' ||
+                          report.decision === 'auto_approved_lunas')
                     );
                     const fieldEvaluations =
                       report?.fieldEvaluations && report.fieldEvaluations.length > 0
@@ -918,12 +1000,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               >
                                 Tagihan: {memberPaid ? 'Lunas' : 'Belum Lunas'}
                               </span>
-                              {report?.autoApprovedApplied && (
-                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-600 text-white inline-flex items-center gap-1">
-                                  <Sparkles className="w-2.5 h-2.5" />
-                                  Auto-Lunas AI
-                                </span>
-                              )}
+                              {report &&
+                                (report.autoApprovedApplied ||
+                                  (proof.status === 'approved' && report.decision === 'auto_approved_lunas')) && (
+                                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-600 text-white inline-flex items-center gap-1">
+                                    <Sparkles className="w-2.5 h-2.5" />
+                                    Auto-Lunas AI
+                                  </span>
+                                )}
                             </div>
                             <div className="text-[11px] text-slate-400">
                               {new Date(proof.submittedAt).toLocaleString('id-ID')} •{' '}

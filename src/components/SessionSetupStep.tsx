@@ -172,12 +172,15 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
         </div>
 
         {/* Date & Currency Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 items-end">
-          <div className="min-w-0 space-y-1.5">
-            <label htmlFor="session-date-input" className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+        <div className="date-currency-row">
+          <div>
+            <label
+              htmlFor="session-date-input"
+              className="block text-xs font-bold uppercase tracking-wider text-slate-600 leading-4 mb-2"
+            >
               Date
             </label>
-            <div className="relative min-w-0">
+            <div className="date-currency-field-wrap">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                 <Calendar className="w-4 h-4 shrink-0" />
               </div>
@@ -186,16 +189,19 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full max-w-full min-w-0 h-10 pl-9 pr-3 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all box-border"
+                className="date-currency-control h-11 pl-9 pr-3 py-0 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
               />
             </div>
           </div>
 
-          <div className="min-w-0 space-y-1.5">
-            <label htmlFor="session-currency-select" className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+          <div>
+            <label
+              htmlFor="session-currency-select"
+              className="block text-xs font-bold uppercase tracking-wider text-slate-600 leading-4 mb-2"
+            >
               Currency
             </label>
-            <div className="relative min-w-0">
+            <div className="date-currency-field-wrap">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                 <DollarSign className="w-4 h-4 shrink-0" />
               </div>
@@ -203,7 +209,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                 id="session-currency-select"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="w-full max-w-full min-w-0 h-10 pl-9 pr-9 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-medium appearance-none truncate box-border"
+                className="date-currency-control h-11 pl-9 pr-9 py-0 bg-white border border-slate-200 rounded-lg text-sm text-slate-900 font-medium truncate focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
               >
                 {CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>

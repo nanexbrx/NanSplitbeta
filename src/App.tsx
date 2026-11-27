@@ -171,6 +171,14 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
                   (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
                 );
                 setSessions(cleaned);
+                setActiveSession((prev) => {
+                  if (!prev) return prev;
+                  const cloudMatch = cleaned.find((c) => c.id === prev.id);
+                  if (cloudMatch && (cloudMatch.updatedAt || 0) > (prev.updatedAt || 0)) {
+                    return cloudMatch;
+                  }
+                  return prev;
+                });
                 StorageService.saveSessions(cleaned);
                 setCloudSyncStatus('synced');
               }, fbUser.uid);

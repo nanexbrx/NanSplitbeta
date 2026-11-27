@@ -16,6 +16,8 @@ import {
   signProofVerificationReport,
   verifyProofVerificationReportSignature,
   reapplyDuplicateCheckToReport,
+  resolveProofVerificationLifecycle,
+  VISITOR_AI_GRACE_WINDOW_MS,
   getJakartaDateTimeInfo,
   PROOF_ADVISORY_DISCLAIMER,
   type ProofReservationRecord,
@@ -2256,14 +2258,325 @@ async function runPaymentHubEnhancementTests() {
 
     assert.equal(hubPageSrc.includes('isProofAutoLunas'), true, 'PaymentHubPage must recognize auto_approved_lunas immediately');
 
-    assert.equal(setupStepSrc.includes('grid-cols-1 sm:grid-cols-2'), true, 'Date & Currency row must use responsive grid');
+    const indexCssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
+    assert.equal(setupStepSrc.includes('date-currency-row'), true, 'Date & Currency row must use dedicated CSS Grid container');
+    assert.equal(setupStepSrc.includes('date-currency-field-wrap'), true, 'Date & Currency controls must have bounded relative wrappers');
+    assert.equal(setupStepSrc.includes('date-currency-control'), true, 'Date & Currency inputs must enforce strict box-sizing width containment');
     assert.equal(setupStepSrc.includes('session-date-input'), true);
     assert.equal(setupStepSrc.includes('session-currency-select'), true);
-    assert.equal(setupStepSrc.includes('min-w-0'), true, 'Date & Currency grid children must enforce min-w-0 to prevent collision');
-    assert.equal(setupStepSrc.includes('h-10'), true, 'Date & Currency inputs must share consistent h-10 height');
+    assert.equal(setupStepSrc.includes('text-sm'), true, 'Date & Currency inputs must keep original text-sm font size');
+    assert.equal(setupStepSrc.includes('h-11'), true, 'Date & Currency inputs must share identical h-11 height');
+    assert.equal(indexCssSrc.includes('grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);'), true, 'CSS Grid must use minmax(0, ...) tracks with proportional space');
+    assert.equal(indexCssSrc.includes('min-inline-size: 0;'), true, 'Date & select controls must reset inline-size minimum to prevent column overlap');
   }
 
   console.log('ALL PAYMENT HUB ENHANCEMENT & SYNCHRONIZATION TESTS PASSED.');
+}
+
+async function runFinalLayoutAndAiSyncTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { ProofAutoVerificationQueue } = await import('../services/paymentHubService');
+
+  const now = 1_764_000_000_000;
+
+  // Test 1: Final verificationReport ALWAYS clears ANALYZING state (even if queue/aiInProgress flags lingered)
+  const autoPaidLifecycle = resolveProofVerificationLifecycle({
+    proof: {
+      status: 'pending_review',
+      submittedAt: now - 2000,
+      aiHintStatus: 'available',
+      aiInProgress: true,
+      verificationReport: {
+        verdict: 'likely_valid',
+        riskLevel: 'low',
+        decision: 'auto_approved_lunas',
+        analyzedAt: now - 500,
+      },
+    },
+    memberPaymentStatus: 'unpaid',
+    isPayer: false,
+    isQueueAnalyzing: true,
+    now,
+  });
+  assert.equal(autoPaidLifecycle.status, 'AUTO_PAID');
+  assert.equal(autoPaidLifecycle.isFinal, true);
+  assert.equal(autoPaidLifecycle.isAnalyzing, false);
+  assert.equal(autoPaidLifecycle.isAutoPaid, true);
+
+  // Test 2: Medium Risk Auto-LUNAS & High Risk Manual Review both clear ANALYZING deterministically
+  const medAutoPaidLifecycle = resolveProofVerificationLifecycle({
+    proof: {
+      status: 'approved',
+      submittedAt: now - 3000,
+      aiHintStatus: 'available',
+      verificationReport: {
+        verdict: 'likely_valid',
+        riskLevel: 'medium',
+        decision: 'auto_approved_lunas',
+        autoApprovedApplied: true,
+        analyzedAt: now - 1000,
+      },
+    },
+    memberPaymentStatus: 'manually_paid',
+    isPayer: false,
+    isQueueAnalyzing: false,
+    now,
+  });
+  assert.equal(medAutoPaidLifecycle.status, 'AUTO_PAID');
+  assert.equal(medAutoPaidLifecycle.isAnalyzing, false);
+
+  const highRiskReviewLifecycle = resolveProofVerificationLifecycle({
+    proof: {
+      status: 'pending_review',
+      submittedAt: now - 5000,
+      aiHintStatus: 'available',
+      aiInProgress: true,
+      verificationReport: {
+        verdict: 'high_fraud_risk',
+        riskLevel: 'high',
+        decision: 'manual_review',
+        analyzedAt: now - 1000,
+      },
+    },
+    memberPaymentStatus: 'unpaid',
+    isPayer: false,
+    isQueueAnalyzing: true,
+    now,
+  });
+  assert.equal(highRiskReviewLifecycle.status, 'PENDING_OWNER_REVIEW');
+  assert.equal(highRiskReviewLifecycle.isFinal, true);
+  assert.equal(highRiskReviewLifecycle.isAnalyzing, false);
+  assert.equal(highRiskReviewLifecycle.isAutoPaid, false);
+  assert.equal(highRiskReviewLifecycle.needsManualReview, true);
+
+  // Manual owner override back to unpaid must be respected cleanly
+  const ownerOverrideUnpaid = resolveProofVerificationLifecycle({
+    proof: {
+      status: 'approved',
+      submittedAt: now - 15000,
+      aiHintStatus: 'available',
+      verificationReport: {
+        verdict: 'likely_valid',
+        riskLevel: 'low',
+        decision: 'auto_approved_lunas',
+        autoApprovedApplied: true,
+        analyzedAt: now - 12000,
+      },
+    },
+    memberPaymentStatus: 'unpaid',
+    isPayer: false,
+    isQueueAnalyzing: false,
+    now,
+  });
+  assert.equal(ownerOverrideUnpaid.status, 'PENDING_OWNER_REVIEW');
+  assert.equal(ownerOverrideUnpaid.isAutoPaid, false);
+
+  // Test 3: Visitor AI grace window prevents duplicate owner Gemini call; fallback triggers after window expires
+  const freshProof: any = {
+    proofId: 'prf_sync_grace_1',
+    shareToken: 'tok_sync_grace_1234567890123456789012',
+    sessionId: 'sess_sync_1',
+    ownerUid: 'owner_sync_1',
+    memberId: 'mem_sync_1',
+    memberName: 'Dita',
+    visitorUid: 'vis_sync_1',
+    slotId: 'slot_1',
+    mimeType: 'image/jpeg',
+    sizeBytes: 12000,
+    payloadSha256: 'e'.repeat(64),
+    status: 'pending_review',
+    aiHintStatus: 'not_requested',
+    submittedAt: now - 2500,
+  };
+  const syncSess: any = {
+    id: 'sess_sync_1',
+    name: 'Dinner Sync',
+    date: '2026-11-26',
+    currency: 'IDR',
+    payerMemberId: 'mem_owner',
+    members: [
+      { id: 'mem_owner', name: 'Owner' },
+      { id: 'mem_sync_1', name: 'Dita' },
+    ],
+    receipts: [],
+    paymentStatuses: { mem_sync_1: 'unpaid' },
+    createdAt: now - 60_000,
+    updatedAt: now - 10_000,
+  };
+  const duringGraceLifecycle = resolveProofVerificationLifecycle({
+    proof: freshProof,
+    memberPaymentStatus: 'unpaid',
+    isPayer: false,
+    isQueueAnalyzing: false,
+    now,
+  });
+  assert.equal(duringGraceLifecycle.status, 'ANALYZING');
+  assert.equal(duringGraceLifecycle.shouldWaitForVisitorPipeline, true);
+  assert.equal(
+    ProofAutoVerificationQueue.shouldProcessProof(freshProof, syncSess, {
+      respectGraceWindow: true,
+      now,
+    }),
+    false,
+    'Owner queue must wait during visitor AI grace window instead of calling Gemini twice'
+  );
+  assert.equal(
+    ProofAutoVerificationQueue.shouldProcessProof(freshProof, syncSess, {
+      respectGraceWindow: true,
+      now: freshProof.submittedAt + VISITOR_AI_GRACE_WINDOW_MS + 100,
+    }),
+    true,
+    'Owner queue must pick up fallback analysis if visitor did not complete before grace window expires'
+  );
+
+  // Test 4: settleFromExternalReport settles visitor-completed report with ZERO AI calls & notifies subscribers
+  let aiCallCount = 0;
+  let listenerCalls = 0;
+  let settledSess = { ...syncSess };
+  const qExternal = new ProofAutoVerificationQueue({
+    analyzeProof: async () => {
+      aiCallCount += 1;
+      throw new Error('Must NOT invoke Gemini again when visitor verificationReport exists');
+    },
+    verifyReportSignature: async () => true,
+    reviewProof: async (_o, _t, proof, decision, note) => ({
+      ...proof,
+      status: decision,
+      reviewNote: note || null,
+    }),
+    confirmMemberPayment: async (s, memberId, status) => ({
+      ...s,
+      paymentStatuses: { ...(s.paymentStatuses || {}), [memberId]: status },
+    }),
+    saveReport: async () => {},
+    resolveMethods: () => ({ qrisName: 'Nanebrx Store', bankAccounts: [], eWallets: [] }),
+  });
+  const unsubListener = qExternal.subscribe(() => {
+    listenerCalls += 1;
+  });
+  const visitorCompletedProof: any = {
+    ...freshProof,
+    aiHintStatus: 'available',
+    verificationReportJson: JSON.stringify({
+      verdict: 'likely_valid',
+      riskLevel: 'low',
+      decision: 'auto_approved_lunas',
+      decisionReason: 'Cocok via Payment Hub visitor pipeline',
+      confidenceScore: 95,
+      riskScore: 8,
+      extracted: { detectedAmount: 50000, currency: 'IDR', rawExtractedText: 'Rp50.000 Berhasil' },
+      matchedFields: [],
+      mismatchedFields: [],
+      suspiciousIndicators: [],
+      missingOrUnverifiable: [],
+      duplicateCheck: { isDuplicateImage: false, isDuplicateReference: false, matchedProofIds: [], detail: 'OK' },
+      recommendedAction: 'OK',
+      advisoryDisclaimer: PROOF_ADVISORY_DISCLAIMER,
+      analyzedAt: now - 200,
+    }),
+    verificationReport: {
+      verdict: 'likely_valid',
+      riskLevel: 'low',
+      decision: 'auto_approved_lunas',
+      decisionReason: 'Cocok via Payment Hub visitor pipeline',
+      confidenceScore: 95,
+      riskScore: 8,
+      extracted: { detectedAmount: 50000, currency: 'IDR', rawExtractedText: 'Rp50.000 Berhasil' },
+      matchedFields: [],
+      mismatchedFields: [],
+      suspiciousIndicators: [],
+      missingOrUnverifiable: [],
+      duplicateCheck: { isDuplicateImage: false, isDuplicateReference: false, matchedProofIds: [], detail: 'OK' },
+      recommendedAction: 'OK',
+      advisoryDisclaimer: PROOF_ADVISORY_DISCLAIMER,
+      analyzedAt: now - 200,
+    },
+    reportSignature: 'f'.repeat(64),
+  };
+
+  const settledProof = await qExternal.settleFromExternalReport({
+    proof: visitorCompletedProof,
+    allProofs: [visitorCompletedProof],
+    getLatestSession: () => settledSess,
+    onSessionUpdated: (s) => {
+      settledSess = s;
+    },
+  });
+  unsubListener();
+  assert.equal(aiCallCount, 0);
+  assert.equal(listenerCalls >= 1, true);
+  assert.equal(settledProof?.status, 'approved');
+  assert.equal(settledProof?.verificationReport?.autoApprovedApplied, true);
+  assert.equal(settledProof?.aiInProgress, false);
+  assert.equal(settledSess.paymentStatuses.mem_sync_1, 'manually_paid');
+
+  // Test 5: Refresh / Reopen / Device 2 idempotency -> zero re-analysis on already settled proofs
+  assert.equal(
+    ProofAutoVerificationQueue.shouldProcessProof(settledProof!, settledSess),
+    false,
+    'Settled proof must never re-run AI on refresh or modal reopen'
+  );
+  // Device 2 scenario: RTDB has status==='approved' + decision==='auto_approved_lunas' (without local IndexedDB autoApprovedApplied)
+  const device2Proof: any = {
+    ...visitorCompletedProof,
+    status: 'approved',
+    verificationReport: {
+      ...visitorCompletedProof.verificationReport,
+      autoApprovedApplied: false,
+    },
+  };
+  assert.equal(
+    ProofAutoVerificationQueue.shouldProcessProof(device2Proof, settledSess),
+    false,
+    'Device 2 must not re-run AI for approved proof'
+  );
+  assert.equal(
+    resolveProofVerificationLifecycle({
+      proof: device2Proof,
+      memberPaymentStatus: 'manually_paid',
+      isPayer: false,
+      isQueueAnalyzing: false,
+      now,
+    }).status,
+    'AUTO_PAID'
+  );
+
+  // Test 6: Cross-origin HMAC forwarding & App activeSession sync contracts
+  const rootDir = path.resolve(process.cwd());
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf8');
+  const billingSrc = fs.readFileSync(path.join(rootDir, 'src/components/ConsolidatedBillingStep.tsx'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubManageModal.tsx'), 'utf8');
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+
+  assert.equal(
+    appSrc.includes('cloudMatch.updatedAt'),
+    true,
+    'App.tsx must sync activeSession when newer Firestore session arrives'
+  );
+  assert.equal(
+    serverSrc.includes('x-nansplit-verify-forwarded'),
+    true,
+    'server.ts must forward HMAC verification to public hub origin when signing secrets differ across hosts'
+  );
+  assert.equal(
+    billingSrc.includes('resolveProofVerificationLifecycle'),
+    true,
+    'ConsolidatedBillingStep must use unified resolveProofVerificationLifecycle'
+  );
+  assert.equal(
+    modalSrc.includes('resolveProofVerificationLifecycle'),
+    true,
+    'PaymentHubManageModal must use unified resolveProofVerificationLifecycle'
+  );
+  assert.equal(
+    hubPageSrc.includes('resolveProofVerificationLifecycle'),
+    true,
+    'PaymentHubPage must use unified resolveProofVerificationLifecycle'
+  );
+
+  console.log('ALL FINAL UI LAYOUT & AI SYNCHRONIZATION TESTS PASSED.');
 }
 
 runPaymentHubSecurityTests();
@@ -2272,6 +2585,7 @@ Promise.all([
   runPaymentHubLifecycleTests(),
   runIntelligentAiVerificationTests(),
   runPaymentHubEnhancementTests(),
+  runFinalLayoutAndAiSyncTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

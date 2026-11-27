@@ -47,9 +47,12 @@ import { DEFAULT_PUBLIC_HUB_ORIGIN, isAiStudioPreviewHost } from '../utils/hubRo
 import {
   shouldApplyAutoApproveLunas,
   reapplyDuplicateCheckToReport,
+  resolveProofVerificationLifecycle,
+  VISITOR_AI_GRACE_WINDOW_MS,
   PROOF_ADVISORY_DISCLAIMER,
   type ExistingProofSummaryForCheck,
 } from '../../server/paymentHubHelpers';
+export { resolveProofVerificationLifecycle, VISITOR_AI_GRACE_WINDOW_MS };
 import {
   BillSession,
   PaymentStatus,
@@ -2526,6 +2529,18 @@ export const PaymentHubService = {
             resolvedReport = savedReport || rtdbParsedReport || resolvedReport;
           }
 
+          if (
+            resolvedReport &&
+            item.status === 'approved' &&
+            resolvedReport.decision === 'auto_approved_lunas' &&
+            !resolvedReport.autoApprovedApplied
+          ) {
+            resolvedReport = {
+              ...resolvedReport,
+              autoApprovedApplied: true,
+            };
+          }
+
           const errKey = `${ownerUid}:${shareToken}:${item.proofId}`;
           const resolvedAiHintStatus: TransferProofSubmission['aiHintStatus'] =
             resolvedReport &&
@@ -2541,6 +2556,7 @@ export const PaymentHubService = {
             visitorUid: item.visitorUid || visitorUid,
             slotId: item.slotId || slotId,
             aiHintStatus: resolvedAiHintStatus,
+            aiInProgress: resolvedReport ? false : Boolean(item.aiInProgress),
             verificationReport: resolvedReport,
             verificationReportJson: item.verificationReportJson || null,
             reportSignature: item.reportSignature || null,
@@ -3934,31 +3950,73 @@ export class ProofAutoVerificationQueue {
   private processedAutoKeys = new Set<string>();
   private settledAutoProofKeys = new Set<string>();
   private sessionSerialLock = new Map<string, Promise<void>>();
+  private listeners = new Set<() => void>();
   private deps: AutoProofOrchestratorDeps;
 
   constructor(deps: AutoProofOrchestratorDeps = defaultOrchestratorDeps) {
     this.deps = deps;
   }
 
-  static shouldProcessProof(proof: TransferProofSubmission, session?: BillSession): boolean {
-    if (proof.aiHintStatus === 'not_requested') {
-      return true;
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notifyListeners(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors
+      }
     }
+  }
+
+  static shouldProcessProof(
+    proof: TransferProofSubmission,
+    session?: BillSession,
+    options?: { respectGraceWindow?: boolean; now?: number; graceWindowMs?: number }
+  ): boolean {
+    if (proof.status === 'rejected') {
+      return false;
+    }
+
+    const isPayer = session ? session.payerMemberId === proof.memberId : false;
+    const memberStatus = session ? session.paymentStatuses?.[proof.memberId] || 'unpaid' : 'unpaid';
+    const isAlreadyPaid = Boolean(isPayer || memberStatus === 'manually_paid');
+
+    if (proof.aiHintStatus === 'available' && proof.verificationReport) {
+      if (proof.status === 'pending_review' && !proof.verificationReport.autoApprovedApplied && !isAlreadyPaid) {
+        return true;
+      }
+      return false;
+    }
+
+    // Legacy / multi-device recovery when aiHint exists in RTDB without verificationReportJson
     if (
       proof.aiHintStatus === 'available' &&
-      proof.verificationReport &&
+      !proof.verificationReport &&
       proof.status === 'pending_review' &&
-      !proof.verificationReport.autoApprovedApplied
+      !isAlreadyPaid
     ) {
-      if (session) {
-        const isPayer = session.payerMemberId === proof.memberId;
-        const memberStatus = session.paymentStatuses?.[proof.memberId] || 'unpaid';
-        if (isPayer || memberStatus === 'manually_paid') {
+      return true;
+    }
+
+    if (proof.aiHintStatus === 'not_requested') {
+      if (isAlreadyPaid) return false;
+      if (options?.respectGraceWindow) {
+        const now = options.now ?? Date.now();
+        const graceMs = options.graceWindowMs ?? VISITOR_AI_GRACE_WINDOW_MS;
+        const submittedAt = Number(proof.submittedAt) || 0;
+        if (submittedAt > 0 && now - submittedAt >= 0 && now - submittedAt < graceMs) {
           return false;
         }
       }
       return true;
     }
+
     return false;
   }
 
@@ -3976,6 +4034,181 @@ export class ProofAutoVerificationQueue {
     });
     this.sessionSerialLock.set(sessionId, tracked);
     return tracked;
+  }
+
+  private async settleStoredReport(params: {
+    proof: TransferProofSubmission;
+    allProofs: TransferProofSubmission[];
+    getLatestSession: () => BillSession;
+    verifySignature: boolean;
+    onProofUpdated?: (updated: TransferProofSubmission) => void;
+    onSessionUpdated?: (updated: BillSession) => void;
+  }): Promise<TransferProofSubmission> {
+    const { proof, allProofs, getLatestSession, verifySignature, onProofUpdated, onSessionUpdated } = params;
+    const ownerUid = proof.ownerUid;
+    const shareToken = proof.shareToken;
+    const flightKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
+    const settleKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
+
+    const baseReport = proof.verificationReport;
+    if (!baseReport) {
+      return { ...proof, aiInProgress: false };
+    }
+
+    const existingProofSummaries: ExistingProofSummaryForCheck[] = allProofs
+      .filter((p) => p.proofId !== proof.proofId)
+      .slice(0, 30)
+      .map((p) => ({
+        proofId: p.proofId,
+        memberId: p.memberId,
+        memberName: p.memberName,
+        payloadSha256: p.payloadSha256,
+        transactionReference:
+          p.verificationReport?.extracted?.transactionReference ||
+          p.verificationReport?.extracted?.referenceNumber ||
+          p.verificationReport?.extracted?.transactionId ||
+          null,
+        submittedAt: p.submittedAt,
+      }));
+
+    const recheckedReport = reapplyDuplicateCheckToReport({
+      report: baseReport as any,
+      currentProofId: proof.proofId,
+      currentSha256: proof.payloadSha256,
+      existingProofs: existingProofSummaries,
+    }) as unknown as ProofVerificationReport;
+
+    let workingProof: TransferProofSubmission = {
+      ...proof,
+      verificationReport: recheckedReport,
+      aiHintStatus: 'available',
+      aiLastError: null,
+      aiInProgress: false,
+    };
+
+    const sessionSnap = getLatestSession();
+    await this.deps
+      .saveReport(ownerUid, shareToken, workingProof.proofId, recheckedReport)
+      .catch(() => {});
+
+    if (!this.settledAutoProofKeys.has(settleKey)) {
+      await this.enqueueSessionMutation(sessionSnap.id, async () => {
+        const latestSession = getLatestSession();
+        const currentMemberStatus = latestSession.paymentStatuses?.[workingProof.memberId] || 'unpaid';
+        const isMemberPayer = latestSession.payerMemberId === workingProof.memberId;
+
+        const canAuto = shouldApplyAutoApproveLunas({
+          report: recheckedReport,
+          currentProofStatus: workingProof.status,
+          memberPaymentStatus: currentMemberStatus,
+          isPayer: isMemberPayer,
+        });
+
+        if (!canAuto) return;
+
+        if (verifySignature && this.deps.verifyReportSignature) {
+          const sigValid = await this.deps.verifyReportSignature(workingProof).catch(() => false);
+          if (!sigValid) {
+            const heldReport: ProofVerificationReport = {
+              ...recheckedReport,
+              verdict: 'high_fraud_risk',
+              riskLevel: 'high',
+              decision: 'manual_review',
+              decisionReason:
+                'Laporan analisis dari browser pengunjung tidak memiliki tanda tangan server yang valid. Ditahan untuk verifikasi manual pemilik.',
+              recommendedAction:
+                'Periksa bukti transfer secara manual atau klik Analisa Ulang dari akun pemilik.',
+            };
+            workingProof = {
+              ...workingProof,
+              verificationReport: heldReport,
+              aiInProgress: false,
+            };
+            await this.deps
+              .saveReport(ownerUid, shareToken, workingProof.proofId, heldReport)
+              .catch(() => {});
+            return;
+          }
+        }
+
+        this.settledAutoProofKeys.add(settleKey);
+
+        const tierLabel = recheckedReport.riskLevel === 'medium' ? 'Risiko Sedang' : 'Low Risk';
+        const autoNote = `[AUTO-APPROVE AI • ${tierLabel}] ${recheckedReport.decisionReason || 'Data konsisten'}`.slice(
+          0,
+          300
+        );
+        if (workingProof.status !== 'approved') {
+          workingProof = await this.deps.reviewProof(
+            ownerUid,
+            shareToken,
+            workingProof,
+            'approved',
+            autoNote
+          );
+        }
+
+        const updatedSession = await this.deps.confirmMemberPayment(
+          latestSession,
+          workingProof.memberId,
+          'manually_paid'
+        );
+
+        const nextHistory = Array.isArray(recheckedReport.analysisHistory)
+          ? recheckedReport.analysisHistory.map((h, i, arr) =>
+              i === arr.length - 1 ? { ...h, autoApprovedLunas: true } : h
+            )
+          : recheckedReport.analysisHistory;
+        const patchedReport: ProofVerificationReport = {
+          ...recheckedReport,
+          autoApprovedApplied: true,
+          ...(nextHistory ? { analysisHistory: nextHistory } : {}),
+        };
+        workingProof = {
+          ...workingProof,
+          verificationReport: patchedReport,
+          aiInProgress: false,
+        };
+        await this.deps
+          .saveReport(ownerUid, shareToken, workingProof.proofId, patchedReport)
+          .catch(() => {});
+        onSessionUpdated?.(updatedSession);
+      });
+    }
+
+    onProofUpdated?.(workingProof);
+    this.notifyListeners();
+    return workingProof;
+  }
+
+  /**
+   * Immediately consumes and settles a finalized report pushed from RTDB (e.g. visitor AI finished
+   * while an owner-side fallback job was still in flight or on a second owner device).
+   */
+  async settleFromExternalReport(params: {
+    proof: TransferProofSubmission;
+    allProofs: TransferProofSubmission[];
+    getLatestSession: () => BillSession;
+    onProofUpdated?: (updated: TransferProofSubmission) => void;
+    onSessionUpdated?: (updated: BillSession) => void;
+  }): Promise<TransferProofSubmission | null> {
+    const { proof, allProofs, getLatestSession, onProofUpdated, onSessionUpdated } = params;
+    if (!proof.verificationReport) return null;
+
+    const flightKey = `${proof.ownerUid}:${proof.shareToken}:${proof.proofId}`;
+    const settleKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
+    if (this.settledAutoProofKeys.has(settleKey)) {
+      return null;
+    }
+
+    return this.settleStoredReport({
+      proof,
+      allProofs,
+      getLatestSession,
+      verifySignature: true,
+      onProofUpdated,
+      onSessionUpdated,
+    });
   }
 
   async processSingleProof(params: {
@@ -4033,178 +4266,74 @@ export class ProofAutoVerificationQueue {
       Boolean(proof.verificationReport);
 
     const runPromise = (async (): Promise<TransferProofSubmission> => {
-      let analyzedProof: TransferProofSubmission;
-
       if (canConsumeStoredReportWithoutAi && proof.verificationReport) {
-        // Unified Single-Pipeline Consumption: zero Gemini call!
-        const existingProofSummaries: ExistingProofSummaryForCheck[] = allProofs
-          .filter((p) => p.proofId !== proof.proofId)
-          .slice(0, 30)
-          .map((p) => ({
-            proofId: p.proofId,
-            memberId: p.memberId,
-            memberName: p.memberName,
-            payloadSha256: p.payloadSha256,
-            transactionReference:
-              p.verificationReport?.extracted?.transactionReference ||
-              p.verificationReport?.extracted?.referenceNumber ||
-              p.verificationReport?.extracted?.transactionId ||
-              null,
-            submittedAt: p.submittedAt,
-          }));
-
-        const recheckedReport = reapplyDuplicateCheckToReport({
-          report: proof.verificationReport as any,
-          currentProofId: proof.proofId,
-          currentSha256: proof.payloadSha256,
-          existingProofs: existingProofSummaries,
-        }) as unknown as ProofVerificationReport;
-
-        analyzedProof = {
-          ...proof,
-          verificationReport: recheckedReport,
-          aiInProgress: false,
-        };
-        await this.deps.saveReport(ownerUid, shareToken, analyzedProof.proofId, recheckedReport).catch(
-          () => {}
-        );
-      } else {
-        onProofUpdated?.({ ...proof, aiInProgress: true, aiLastError: null });
-        try {
-          analyzedProof = await this.deps.analyzeProof({
-            ownerUid,
-            shareToken,
-            proof,
-            currency: sessionSnap.currency || 'IDR',
-            expectedAmount,
-            trigger,
-            sessionContext: {
-              sessionName: sessionSnap.name,
-              billDates,
-              billCreatedAt: sessionSnap.createdAt,
-              receiptDates,
-              payerName: payerMember?.name,
-              qrisMerchantName: methods.qrisName || sessionSnap.merchantQrisName,
-              bankAccounts: methods.bankAccounts,
-              eWallets: methods.eWallets,
-            },
-            otherProofs: allProofs,
-          });
-        } catch (err: any) {
-          const message = err?.message || 'Gagal memproses analisis AI bukti transfer.';
-          const errStatus: TransferProofSubmission['aiHintStatus'] = message
-            .toLowerCase()
-            .includes('batas')
-            ? 'rate_limited'
-            : 'unavailable';
-          const failedProof: TransferProofSubmission = {
-            ...proof,
-            aiHintStatus: errStatus,
-            aiLastError: message,
-            aiInProgress: false,
-          };
-          onProofUpdated?.(failedProof);
-          throw err;
-        }
-      }
-
-      const report = analyzedProof.verificationReport;
-      const settleKey = `${flightKey}:${proof.payloadSha256 || 'nohash'}`;
-      if (report && !this.settledAutoProofKeys.has(settleKey)) {
-        await this.enqueueSessionMutation(sessionSnap.id, async () => {
-          const latestSession = getLatestSession();
-          const currentMemberStatus =
-            latestSession.paymentStatuses?.[analyzedProof.memberId] || 'unpaid';
-          const isMemberPayer = latestSession.payerMemberId === analyzedProof.memberId;
-
-          const canAuto = shouldApplyAutoApproveLunas({
-            report,
-            currentProofStatus: analyzedProof.status,
-            memberPaymentStatus: currentMemberStatus,
-            isPayer: isMemberPayer,
-          });
-
-          if (!canAuto) return;
-
-          // If report came from visitor RTDB without a fresh owner-side AI call, verify its server HMAC signature first
-          if (canConsumeStoredReportWithoutAi && this.deps.verifyReportSignature) {
-            const sigValid = await this.deps.verifyReportSignature(analyzedProof).catch(() => false);
-            if (!sigValid) {
-              const heldReport: ProofVerificationReport = {
-                ...report,
-                verdict: 'high_fraud_risk',
-                riskLevel: 'high',
-                decision: 'manual_review',
-                decisionReason:
-                  'Laporan analisis dari browser pengunjung tidak memiliki tanda tangan server yang valid. Ditahan untuk verifikasi manual pemilik.',
-                recommendedAction:
-                  'Periksa bukti transfer secara manual atau klik Analisa Ulang dari akun pemilik.',
-              };
-              analyzedProof = {
-                ...analyzedProof,
-                verificationReport: heldReport,
-              };
-              await this.deps
-                .saveReport(ownerUid, shareToken, analyzedProof.proofId, heldReport)
-                .catch(() => {});
-              return;
-            }
-          }
-
-          this.settledAutoProofKeys.add(settleKey);
-
-          const tierLabel = report.riskLevel === 'medium' ? 'Risiko Sedang' : 'Low Risk';
-          const autoNote = `[AUTO-APPROVE AI • ${tierLabel}] ${report.decisionReason || 'Data konsisten'}`.slice(
-            0,
-            300
-          );
-          if (analyzedProof.status !== 'approved') {
-            analyzedProof = await this.deps.reviewProof(
-              ownerUid,
-              shareToken,
-              analyzedProof,
-              'approved',
-              autoNote
-            );
-          }
-
-          const updatedSession = await this.deps.confirmMemberPayment(
-            latestSession,
-            analyzedProof.memberId,
-            'manually_paid'
-          );
-
-          const nextHistory = Array.isArray(report.analysisHistory)
-            ? report.analysisHistory.map((h, i, arr) =>
-                i === arr.length - 1 ? { ...h, autoApprovedLunas: true } : h
-              )
-            : report.analysisHistory;
-          const patchedReport: ProofVerificationReport = {
-            ...report,
-            autoApprovedApplied: true,
-            ...(nextHistory ? { analysisHistory: nextHistory } : {}),
-          };
-          analyzedProof = {
-            ...analyzedProof,
-            verificationReport: patchedReport,
-          };
-          await this.deps.saveReport(ownerUid, shareToken, analyzedProof.proofId, patchedReport).catch(
-            () => {}
-          );
-          onSessionUpdated?.(updatedSession);
+        return this.settleStoredReport({
+          proof,
+          allProofs,
+          getLatestSession,
+          verifySignature: true,
+          onProofUpdated,
+          onSessionUpdated,
         });
       }
 
-      onProofUpdated?.(analyzedProof);
-      return analyzedProof;
+      onProofUpdated?.({ ...proof, aiInProgress: true, aiLastError: null });
+      let analyzedProof: TransferProofSubmission;
+      try {
+        analyzedProof = await this.deps.analyzeProof({
+          ownerUid,
+          shareToken,
+          proof,
+          currency: sessionSnap.currency || 'IDR',
+          expectedAmount,
+          trigger,
+          sessionContext: {
+            sessionName: sessionSnap.name,
+            billDates,
+            billCreatedAt: sessionSnap.createdAt,
+            receiptDates,
+            payerName: payerMember?.name,
+            qrisMerchantName: methods.qrisName || sessionSnap.merchantQrisName,
+            bankAccounts: methods.bankAccounts,
+            eWallets: methods.eWallets,
+          },
+          otherProofs: allProofs,
+        });
+      } catch (err: any) {
+        const message = err?.message || 'Gagal memproses analisis AI bukti transfer.';
+        const errStatus: TransferProofSubmission['aiHintStatus'] = message
+          .toLowerCase()
+          .includes('batas')
+          ? 'rate_limited'
+          : 'unavailable';
+        const failedProof: TransferProofSubmission = {
+          ...proof,
+          aiHintStatus: errStatus,
+          aiLastError: message,
+          aiInProgress: false,
+        };
+        onProofUpdated?.(failedProof);
+        throw err;
+      }
+
+      return this.settleStoredReport({
+        proof: analyzedProof,
+        allProofs,
+        getLatestSession,
+        verifySignature: false,
+        onProofUpdated,
+        onSessionUpdated,
+      });
     })();
 
     this.inFlightAnalysis.set(flightKey, runPromise);
+    this.notifyListeners();
     try {
       return await runPromise;
     } finally {
       if (this.inFlightAnalysis.get(flightKey) === runPromise) {
         this.inFlightAnalysis.delete(flightKey);
+        this.notifyListeners();
       }
     }
   }

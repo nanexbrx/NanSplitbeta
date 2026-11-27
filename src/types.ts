@@ -299,6 +299,23 @@ export interface ProofVerificationReport {
 
 export type ProofReviewStatus = 'pending_review' | 'approved' | 'rejected';
 
+export type ProofVerificationLifecycleStatus =
+  | 'PENDING'
+  | 'ANALYZING'
+  | 'AUTO_PAID'
+  | 'PENDING_OWNER_REVIEW'
+  | 'FAILED';
+
+export interface ProofVerificationLifecycleState {
+  status: ProofVerificationLifecycleStatus;
+  isFinal: boolean;
+  isAnalyzing: boolean;
+  isAutoPaid: boolean;
+  isFailed: boolean;
+  needsManualReview: boolean;
+  shouldWaitForVisitorPipeline: boolean;
+}
+
 export interface TransferProofSubmission {
   proofId: string;
   reservationId?: string;

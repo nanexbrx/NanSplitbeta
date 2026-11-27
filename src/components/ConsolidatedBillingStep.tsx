@@ -37,7 +37,9 @@ import { StorageService } from '../services/storage';
 import {
   PaymentHubService,
   ProofAutoVerificationQueue,
+  VISITOR_AI_GRACE_WINDOW_MS,
   defaultAutoVerificationQueue,
+  resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
 import { QrisModal } from './QrisModal';
@@ -87,7 +89,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     return u && !u.isAnonymous ? u.uid : null;
   });
   const [hubProofs, setHubProofs] = useState<TransferProofSubmission[]>([]);
-  const [autoAnalyzingCount, setAutoAnalyzingCount] = useState(0);
+  const [, setQueueVersion] = useState(0);
   const latestSessionRef = React.useRef<BillSession>(session);
   const latestOnUpdateSessionRef = React.useRef(onUpdateSession);
   latestSessionRef.current = session;
@@ -104,60 +106,127 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
   }, []);
 
   React.useEffect(() => {
+    return defaultAutoVerificationQueue.subscribe(() => {
+      setQueueVersion((v) => v + 1);
+    });
+  }, []);
+
+  React.useEffect(() => {
     if (!activeShareToken || !ownerAuthUid) {
       setHubProofs([]);
-      setAutoAnalyzingCount(0);
       return;
     }
+
+    let active = true;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let latestProofsSnapshot: TransferProofSubmission[] = [];
+
+    const runQueueForProofs = (proofList: TransferProofSubmission[]) => {
+      if (!active) return;
+      const billsSnap = calculateSessionBill(latestSessionRef.current).members;
+
+      const handleProofUpdated = (updatedProof: TransferProofSubmission) => {
+        if (!active) return;
+        setHubProofs((prev) =>
+          prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
+        );
+      };
+      const handleSessionUpdated = (updatedSession: BillSession) => {
+        if (!active) return;
+        latestSessionRef.current = updatedSession;
+        latestOnUpdateSessionRef.current(updatedSession);
+      };
+
+      for (const proof of proofList) {
+        if (
+          proof.verificationReport &&
+          proof.status === 'pending_review' &&
+          !proof.verificationReport.autoApprovedApplied &&
+          defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, proof.proofId)
+        ) {
+          void defaultAutoVerificationQueue
+            .settleFromExternalReport({
+              proof,
+              allProofs: proofList,
+              getLatestSession: () => latestSessionRef.current,
+              onProofUpdated: handleProofUpdated,
+              onSessionUpdated: handleSessionUpdated,
+            })
+            .catch(() => {});
+        }
+      }
+
+      const now = Date.now();
+      const pendingAi = proofList.filter((p) =>
+        ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current, {
+          respectGraceWindow: true,
+          now,
+        })
+      );
+
+      for (const proof of pendingAi) {
+        if (defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, proof.proofId)) {
+          continue;
+        }
+        const memberBill = billsSnap.find((m) => m.memberId === proof.memberId);
+        defaultAutoVerificationQueue
+          .processSingleProof({
+            proof,
+            expectedAmount: memberBill?.finalTotal || 0,
+            allProofs: proofList,
+            getLatestSession: () => latestSessionRef.current,
+            trigger: 'auto',
+            onProofUpdated: handleProofUpdated,
+            onSessionUpdated: handleSessionUpdated,
+          })
+          .catch(() => {});
+      }
+
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+
+      let earliestRemainingMs = Infinity;
+      for (const p of proofList) {
+        if (p.aiHintStatus !== 'not_requested' || p.verificationReport || p.status === 'rejected') {
+          continue;
+        }
+        const submittedAt = Number(p.submittedAt) || 0;
+        if (submittedAt > 0) {
+          const remaining = submittedAt + VISITOR_AI_GRACE_WINDOW_MS - now;
+          if (remaining > 0 && remaining < earliestRemainingMs) {
+            earliestRemainingMs = remaining;
+          }
+        }
+      }
+
+      if (Number.isFinite(earliestRemainingMs)) {
+        graceTimer = setTimeout(() => {
+          if (active) {
+            setQueueVersion((v) => v + 1);
+            runQueueForProofs(latestProofsSnapshot);
+          }
+        }, Math.max(250, Math.min(earliestRemainingMs + 150, VISITOR_AI_GRACE_WINDOW_MS + 500)));
+      }
+    };
 
     const unsub = PaymentHubService.subscribeOwnerProofs(
       ownerAuthUid,
       activeShareToken,
       (proofList) => {
+        if (!active) return;
+        latestProofsSnapshot = proofList;
         setHubProofs(proofList);
-        const billsSnap = calculateSessionBill(latestSessionRef.current).members;
-        const pendingAi = proofList.filter((p) =>
-          ProofAutoVerificationQueue.shouldProcessProof(p, latestSessionRef.current)
-        );
-        if (pendingAi.length === 0) return;
-
-        for (const proof of pendingAi) {
-          if (defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, proof.proofId)) {
-            continue;
-          }
-          const memberBill = billsSnap.find((m) => m.memberId === proof.memberId);
-          const needsFreshGeminiCall = proof.aiHintStatus === 'not_requested';
-          if (needsFreshGeminiCall) {
-            setAutoAnalyzingCount((c) => c + 1);
-          }
-          defaultAutoVerificationQueue
-            .processSingleProof({
-              proof,
-              expectedAmount: memberBill?.finalTotal || 0,
-              allProofs: proofList,
-              getLatestSession: () => latestSessionRef.current,
-              trigger: 'auto',
-              onProofUpdated: (updatedProof) => {
-                setHubProofs((prev) =>
-                  prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
-                );
-              },
-              onSessionUpdated: (updatedSession) => {
-                latestSessionRef.current = updatedSession;
-                latestOnUpdateSessionRef.current(updatedSession);
-              },
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (needsFreshGeminiCall) {
-                setAutoAnalyzingCount((c) => Math.max(0, c - 1));
-              }
-            });
-        }
+        runQueueForProofs(proofList);
       }
     );
 
-    return () => unsub();
+    return () => {
+      active = false;
+      if (graceTimer) clearTimeout(graceTimer);
+      unsub();
+    };
   }, [activeShareToken, ownerAuthUid]);
 
   const handleToggleClosed = async () => {
@@ -681,21 +750,40 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
         </div>
 
         {/* Live AI Proof Verification Activity Banner */}
-        {activeShareToken && (hubProofs.length > 0 || autoAnalyzingCount > 0) && (() => {
-          const pendingReviewCount = hubProofs.filter((p) => p.status === 'pending_review').length;
-          const autoApprovedCount = hubProofs.filter(
-            (p) => p.verificationReport?.autoApprovedApplied || (p.status === 'approved' && p.reviewNote?.includes('[AUTO-APPROVE AI'))
-          ).length;
-          const failedAiCount = hubProofs.filter(
-            (p) => p.aiHintStatus === 'unavailable' || p.aiHintStatus === 'rate_limited'
-          ).length;
+        {activeShareToken && hubProofs.length > 0 && (() => {
+          let analyzingCount = 0;
+          let autoApprovedCount = 0;
+          let pendingReviewCount = 0;
+          let failedAiCount = 0;
+
+          for (const p of hubProofs) {
+            const isQueueAnalyzing = ownerAuthUid
+              ? defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, p.proofId)
+              : false;
+            const lifecycle = resolveProofVerificationLifecycle({
+              proof: p,
+              memberPaymentStatus: session.paymentStatuses?.[p.memberId] || 'unpaid',
+              isPayer: session.payerMemberId === p.memberId,
+              isQueueAnalyzing,
+            });
+            if (lifecycle.status === 'ANALYZING') {
+              analyzingCount += 1;
+            } else if (lifecycle.status === 'AUTO_PAID' && p.verificationReport) {
+              autoApprovedCount += 1;
+            } else if (lifecycle.status === 'PENDING_OWNER_REVIEW' && p.status !== 'rejected') {
+              pendingReviewCount += 1;
+            } else if (lifecycle.status === 'FAILED') {
+              failedAiCount += 1;
+            }
+          }
+
           return (
             <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
               <div className="flex items-center gap-2 flex-wrap text-slate-300">
-                {autoAnalyzingCount > 0 ? (
+                {analyzingCount > 0 ? (
                   <span className="inline-flex items-center gap-1.5 text-sky-300 font-bold">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>AI memverifikasi {autoAnalyzingCount} bukti baru secara otomatis...</span>
+                    <span>AI memverifikasi {analyzingCount} bukti baru secara otomatis...</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">

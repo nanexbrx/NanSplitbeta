@@ -925,7 +925,7 @@ app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrV
 
 // Zero-AI HMAC verification endpoint used by NanSplit owner client before auto-applying LUNAS
 // from a visitor-persisted verificationReportJson in RTDB.
-app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, (req, res) => {
+app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, async (req, res) => {
   const callerUid = (req as any).verifiedUid as string;
   const {
     proofId,
@@ -967,7 +967,7 @@ app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, (re
   }
 
   const secret = getProofSigningSecret();
-  const valid = verifyProofVerificationReportSignature(
+  let valid = verifyProofVerificationReportSignature(
     {
       proofId,
       shareToken,
@@ -980,6 +980,68 @@ app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, (re
     reportSignature,
     secret
   );
+
+  if (!valid && req.header('x-nansplit-verify-forwarded') !== '1') {
+    const rawFallbackOrigin = (
+      process.env.VITE_PUBLIC_HUB_ORIGIN ||
+      process.env.PUBLIC_HUB_ORIGIN ||
+      'https://nansplitbeta.vercel.app'
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    try {
+      const targetOrigin = new URL(rawFallbackOrigin);
+      const currentHost = String(req.header('x-forwarded-host') || req.header('host') || '')
+        .toLowerCase()
+        .split(':')[0];
+      const authHeader = req.header('authorization');
+      if (
+        authHeader &&
+        targetOrigin.hostname &&
+        currentHost !== targetOrigin.hostname.toLowerCase()
+      ) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const upstreamResp = await fetch(
+            `${targetOrigin.origin}/api/payment-hub/verify-proof-report`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: authHeader,
+                'X-NanSplit-Verify-Forwarded': '1',
+              },
+              body: JSON.stringify({
+                proofId,
+                shareToken,
+                sessionId,
+                ownerUid,
+                memberId,
+                payloadSha256,
+                verificationReportJson,
+                reportSignature,
+              }),
+              signal: controller.signal,
+            }
+          );
+          if (upstreamResp.ok) {
+            const upstreamData = (await upstreamResp.json().catch(() => null)) as {
+              success?: boolean;
+              valid?: boolean;
+            } | null;
+            if (upstreamData?.success && upstreamData?.valid === true) {
+              valid = true;
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } catch {
+      // Ignore upstream fallback errors and fall back to local result
+    }
+  }
 
   return res.json({ success: true, valid });
 });
