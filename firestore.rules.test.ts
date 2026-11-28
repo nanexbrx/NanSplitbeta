@@ -228,7 +228,35 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
     }
   }
   if (!Array.isArray(data.bankAccounts) || data.bankAccounts.length > 10) return false;
+  if (data.bankAccounts.length > 0) {
+    const b0 = data.bankAccounts[0];
+    if (
+      !b0 || typeof b0 !== 'object' ||
+      !hasExactKeys(b0, ['id', 'bankName', 'accountNumber', 'accountHolder'], ['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) ||
+      typeof b0.id !== 'string' || b0.id.length < 1 || b0.id.length > 80 ||
+      typeof b0.bankName !== 'string' || b0.bankName.length < 1 || b0.bankName.length > 80 ||
+      typeof b0.accountNumber !== 'string' || b0.accountNumber.length < 1 || b0.accountNumber.length > 80 ||
+      typeof b0.accountHolder !== 'string' || b0.accountHolder.length < 1 || b0.accountHolder.length > 120 ||
+      ('isDefault' in b0 && b0.isDefault != null && typeof b0.isDefault !== 'boolean')
+    ) {
+      return false;
+    }
+  }
   if (!Array.isArray(data.eWallets) || data.eWallets.length > 10) return false;
+  if (data.eWallets.length > 0) {
+    const w0 = data.eWallets[0];
+    if (
+      !w0 || typeof w0 !== 'object' ||
+      !hasExactKeys(w0, ['id', 'walletType', 'accountNumber', 'accountHolder'], ['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) ||
+      typeof w0.id !== 'string' || w0.id.length < 1 || w0.id.length > 80 ||
+      typeof w0.walletType !== 'string' || w0.walletType.length < 1 || w0.walletType.length > 80 ||
+      typeof w0.accountNumber !== 'string' || w0.accountNumber.length < 1 || w0.accountNumber.length > 80 ||
+      typeof w0.accountHolder !== 'string' || w0.accountHolder.length < 1 || w0.accountHolder.length > 120 ||
+      ('isDefault' in w0 && w0.isDefault != null && typeof w0.isDefault !== 'boolean')
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -292,6 +320,25 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
     }
     if ('chargeShares' in rb && rb.chargeShares != null && (!Array.isArray(rb.chargeShares) || rb.chargeShares.length > 20)) {
       return false;
+    }
+    if (rb.items.length > 0) {
+      const it0 = rb.items[0];
+      const biKeys = ['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared'];
+      if (
+        !it0 || typeof it0 !== 'object' ||
+        !hasExactKeys(it0, biKeys, [...biKeys, 'memberQuantity']) ||
+        typeof it0.itemId !== 'string' || it0.itemId.length < 1 || it0.itemId.length > 80 ||
+        typeof it0.itemName !== 'string' || it0.itemName.length < 1 || it0.itemName.length > 200 ||
+        typeof it0.quantity !== 'number' ||
+        typeof it0.unitPrice !== 'number' ||
+        typeof it0.portions !== 'number' ||
+        typeof it0.totalPortions !== 'number' ||
+        typeof it0.amount !== 'number' || it0.amount < 0 ||
+        typeof it0.isShared !== 'boolean' ||
+        ('memberQuantity' in it0 && it0.memberQuantity != null && typeof it0.memberQuantity !== 'number')
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -1001,12 +1048,234 @@ function runRegressionScenarios() {
   console.log('PASS: Regression 10 - Retry preserves immutable createdAt & writes 4 member_details cleanly');
 }
 
+async function runPayloadReproductionTests() {
+  if (typeof (globalThis as any).localStorage === 'undefined') {
+    const store = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+  }
+
+  const {
+    buildHubAndDetailPayloads,
+    validateHubPayloadsLocally,
+    buildFirestoreCommitChunksForHub,
+  } = await import('./src/services/paymentHubService');
+
+  const realUid = '8t6zfPtf7XcDIHBXDNs6jXQZbQy1';
+  const realToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+  const realSessionId = 'sess_1795775857669';
+  const ownerAuth: AuthContext = { uid: realUid, provider: 'google.com' };
+  const anonAuth: AuthContext = { uid: 'anon_visitor_uid', provider: 'anonymous' };
+  const otherAuth: AuthContext = { uid: 'other_google_uid', provider: 'google.com' };
+  const preDbEmpty = new Map<string, Record<string, any>>();
+
+  // Scenario 11: 1-member CREATE via buildHubAndDetailPayloads
+  const session1Member: any = {
+    id: 'sess_1_member',
+    name: 'Kopi Sendiri',
+    date: '2026-11-26',
+    currency: 'IDR',
+    userId: realUid,
+    members: [{ id: 'mem_1', name: 'Owner', color: '#4F46E5' }],
+    receipts: [
+      {
+        id: 'rec_1',
+        name: 'Struk Kopi',
+        merchantName: 'Kopi Kenangan',
+        date: '2026-11-26',
+        grandTotal: 35000,
+        items: [
+          {
+            id: 'itm_1',
+            name: 'Americano',
+            quantity: 1,
+            unitPrice: 35000,
+            totalPrice: 35000,
+            allocations: [{ memberId: 'mem_1', portions: 1 }],
+          },
+        ],
+      },
+    ],
+    paymentStatuses: {},
+    createdAt: 1795775850000,
+    updatedAt: 1795775850000,
+  };
+  const built1 = buildHubAndDetailPayloads(
+    session1Member,
+    realUid,
+    realToken,
+    true,
+    new Map([['rec_1', false]])
+  );
+  assert.deepEqual(validateHubPayloadsLocally(built1.hubSummary, built1.memberDetails), []);
+  const res1 = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: built1.hubSummary },
+    ...built1.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(res1.allowed, true, `Scenario 11 (1-member) failed: ${res1.reason}`);
+  console.log('PASS: Regression 11 - 1-member CREATE payload passes local & Rules validators');
+
+  // Scenario 12: Minimal 4-member payload WITHOUT optional fields (no location, payerMemberId, payerName, qrisMerchantName, isDefault, receipts/banks/wallets empty)
+  const sessionMinimal4: any = {
+    id: 'sess_minimal_4',
+    name: 'Patungan Minimal',
+    date: '2026-11-26',
+    currency: 'IDR',
+    userId: realUid,
+    members: [
+      { id: 'm1', name: 'Anggota 1', color: '#4F46E5' },
+      { id: 'm2', name: 'Anggota 2', color: '#10B981' },
+      { id: 'm3', name: 'Anggota 3', color: '#F59E0B' },
+      { id: 'm4', name: 'Anggota 4', color: '#EC4899' },
+    ],
+    receipts: [],
+    bankAccounts: [],
+    eWallets: [],
+    includeQris: false,
+    paymentStatuses: {},
+    createdAt: 1795775851000,
+    updatedAt: 1795775851000,
+  };
+  const builtMin4 = buildHubAndDetailPayloads(sessionMinimal4, realUid, realToken, true, new Map());
+  assert.equal('location' in builtMin4.hubSummary, false);
+  assert.equal('payerMemberId' in builtMin4.hubSummary, false);
+  assert.equal('payerName' in builtMin4.hubSummary, false);
+  assert.equal('qrisMerchantName' in builtMin4.hubSummary, false);
+  assert.deepEqual(validateHubPayloadsLocally(builtMin4.hubSummary, builtMin4.memberDetails), []);
+  const resMin4 = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: builtMin4.hubSummary },
+    ...builtMin4.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(resMin4.allowed, true, `Scenario 12 (minimal 4-member) failed: ${resMin4.reason}`);
+  console.log('PASS: Regression 12 - 4-member minimal CREATE payload (no optional fields, empty arrays) passes');
+
+  // Scenario 13: Exact failing session shape (4 members, 4 receipts, 3 banks, 2 wallets)
+  const sessionFull4: any = {
+    id: realSessionId,
+    name: 'Patungan Makan 4 Orang',
+    location: 'Jakarta',
+    date: '2026-11-26',
+    currency: 'IDR',
+    payerMemberId: 'mem_1',
+    userId: realUid,
+    members: [
+      { id: 'mem_1', name: 'Anggota 1', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Anggota 2', color: '#10B981' },
+      { id: 'mem_3', name: 'Anggota 3', color: '#F59E0B' },
+      { id: 'mem_4', name: 'Anggota 4', color: '#EC4899' },
+    ],
+    receipts: Array.from({ length: 4 }, (_, i) => ({
+      id: `rec_${i + 1}`,
+      name: `Struk ${i + 1}`,
+      merchantName: `Merchant ${i + 1}`,
+      date: '2026-11-26',
+      grandTotal: 100000,
+      tax: 10000,
+      hasReceiptImage: i < 2,
+      items: [
+        {
+          id: `itm_${i + 1}_1`,
+          name: `Menu ${i + 1}`,
+          quantity: 4,
+          unitPrice: 22500,
+          totalPrice: 90000,
+          allocations: [
+            { memberId: 'mem_1', portions: 1 },
+            { memberId: 'mem_2', portions: 1 },
+            { memberId: 'mem_3', portions: 1 },
+            { memberId: 'mem_4', portions: 1 },
+          ],
+        },
+      ],
+    })),
+    bankAccounts: [
+      { id: 'bank_1', bankName: 'BCA', accountNumber: '1000001', accountHolder: 'Pemilik', isDefault: true },
+      { id: 'bank_2', bankName: 'Mandiri', accountNumber: '1000002', accountHolder: 'Pemilik' },
+      { id: 'bank_3', bankName: 'BNI', accountNumber: '1000003', accountHolder: 'Pemilik', isDefault: false },
+    ],
+    eWallets: [
+      { id: 'wal_1', walletType: 'GoPay', accountNumber: '08120001', accountHolder: 'Pemilik', isDefault: true },
+      { id: 'wal_2', walletType: 'OVO', accountNumber: '08120002', accountHolder: 'Pemilik' },
+    ],
+    paymentStatuses: { mem_1: 'manually_paid' },
+    createdAt: 1795775857669,
+    updatedAt: 1795775857669,
+  };
+  const builtFull4 = buildHubAndDetailPayloads(
+    sessionFull4,
+    realUid,
+    realToken,
+    true,
+    new Map([
+      ['rec_1', true],
+      ['rec_2', true],
+      ['rec_3', false],
+      ['rec_4', false],
+    ])
+  );
+  assert.equal(builtFull4.hubSummary.membersSummary.length, 4);
+  assert.equal(builtFull4.hubSummary.receiptsMeta.length, 4);
+  assert.equal(builtFull4.hubSummary.bankAccounts.length, 3);
+  assert.equal(builtFull4.hubSummary.eWallets.length, 2);
+  assert.deepEqual(validateHubPayloadsLocally(builtFull4.hubSummary, builtFull4.memberDetails), []);
+  const chunksFull4 = buildFirestoreCommitChunksForHub({
+    hubSummary: builtFull4.hubSummary,
+    memberDetails: builtFull4.memberDetails,
+  });
+  assert.equal(chunksFull4.length, 1, '4-member full payload fits in 1 atomic commit chunk');
+  assert.equal(chunksFull4[0].length, 5, '1 hub doc + 4 member_details docs');
+
+  const resFull4 = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: builtFull4.hubSummary },
+    ...builtFull4.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(resFull4.allowed, true, `Scenario 13 (full 4m/4r/3b/2w) failed: ${resFull4.reason}`);
+  assert.equal(resFull4.docAccessLookups, 12);
+
+  // Scenario 14: Negative security checks on exact failing payload (unauth, anonymous, non-owner)
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, null, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: builtFull4.hubSummary },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, anonAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: { ...builtFull4.hubSummary, ownerUid: anonAuth.uid } },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, otherAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: builtFull4.hubSummary },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 13 & 14 - Exact 4m/4r/3b/2w session CREATE passes while unauth/anon/non-owner CREATE is denied');
+}
+
 async function main() {
   const firestoreRules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
   const databaseRules = fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8');
   const serverTs = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
   runStaticRulesAudit(firestoreRules, databaseRules, serverTs);
   runRegressionScenarios();
+  await runPayloadReproductionTests();
 }
 
 main();
