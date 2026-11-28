@@ -228,31 +228,31 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
     }
   }
   if (!Array.isArray(data.bankAccounts) || data.bankAccounts.length > 10) return false;
-  if (data.bankAccounts.length > 0) {
-    const b0 = data.bankAccounts[0];
+  for (let i = 0; i < Math.min(data.bankAccounts.length, 4); i++) {
+    const b = data.bankAccounts[i];
     if (
-      !b0 || typeof b0 !== 'object' ||
-      !hasExactKeys(b0, ['id', 'bankName', 'accountNumber', 'accountHolder'], ['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) ||
-      typeof b0.id !== 'string' || b0.id.length < 1 || b0.id.length > 80 ||
-      typeof b0.bankName !== 'string' || b0.bankName.length < 1 || b0.bankName.length > 80 ||
-      typeof b0.accountNumber !== 'string' || b0.accountNumber.length < 1 || b0.accountNumber.length > 80 ||
-      typeof b0.accountHolder !== 'string' || b0.accountHolder.length < 1 || b0.accountHolder.length > 120 ||
-      ('isDefault' in b0 && b0.isDefault != null && typeof b0.isDefault !== 'boolean')
+      !b || typeof b !== 'object' ||
+      !hasExactKeys(b, ['id', 'bankName', 'accountNumber', 'accountHolder'], ['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) ||
+      typeof b.id !== 'string' || b.id.length < 1 || b.id.length > 80 ||
+      typeof b.bankName !== 'string' || b.bankName.length < 1 || b.bankName.length > 80 ||
+      typeof b.accountNumber !== 'string' || b.accountNumber.length < 1 || b.accountNumber.length > 80 ||
+      typeof b.accountHolder !== 'string' || b.accountHolder.length < 1 || b.accountHolder.length > 120 ||
+      ('isDefault' in b && b.isDefault != null && typeof b.isDefault !== 'boolean')
     ) {
       return false;
     }
   }
   if (!Array.isArray(data.eWallets) || data.eWallets.length > 10) return false;
-  if (data.eWallets.length > 0) {
-    const w0 = data.eWallets[0];
+  for (let i = 0; i < Math.min(data.eWallets.length, 4); i++) {
+    const w = data.eWallets[i];
     if (
-      !w0 || typeof w0 !== 'object' ||
-      !hasExactKeys(w0, ['id', 'walletType', 'accountNumber', 'accountHolder'], ['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) ||
-      typeof w0.id !== 'string' || w0.id.length < 1 || w0.id.length > 80 ||
-      typeof w0.walletType !== 'string' || w0.walletType.length < 1 || w0.walletType.length > 80 ||
-      typeof w0.accountNumber !== 'string' || w0.accountNumber.length < 1 || w0.accountNumber.length > 80 ||
-      typeof w0.accountHolder !== 'string' || w0.accountHolder.length < 1 || w0.accountHolder.length > 120 ||
-      ('isDefault' in w0 && w0.isDefault != null && typeof w0.isDefault !== 'boolean')
+      !w || typeof w !== 'object' ||
+      !hasExactKeys(w, ['id', 'walletType', 'accountNumber', 'accountHolder'], ['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) ||
+      typeof w.id !== 'string' || w.id.length < 1 || w.id.length > 80 ||
+      typeof w.walletType !== 'string' || w.walletType.length < 1 || w.walletType.length > 80 ||
+      typeof w.accountNumber !== 'string' || w.accountNumber.length < 1 || w.accountNumber.length > 80 ||
+      typeof w.accountHolder !== 'string' || w.accountHolder.length < 1 || w.accountHolder.length > 120 ||
+      ('isDefault' in w && w.isDefault != null && typeof w.isDefault !== 'boolean')
     ) {
       return false;
     }
@@ -1266,7 +1266,44 @@ async function runPayloadReproductionTests() {
     ]).allowed,
     false
   );
-  console.log('PASS: Regression 13 & 14 - Exact 4m/4r/3b/2w session CREATE passes while unauth/anon/non-owner CREATE is denied');
+
+  // Scenario 15: Element-level validation rejects corrupt/extra/wrong-enum elements at indices [1], [2], and [3]
+  const badMember3 = structuredClone(builtFull4.hubSummary);
+  (badMember3.membersSummary[3] as any).paymentStatus = 'paid';
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: badMember3 },
+    ]).allowed,
+    false
+  );
+
+  const badReceipt3 = structuredClone(builtFull4.hubSummary);
+  (badReceipt3.receiptsMeta[3] as any).imageUrl = 'https://evil.example/leak.jpg';
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: badReceipt3 },
+    ]).allowed,
+    false
+  );
+
+  const badBank2 = structuredClone(builtFull4.hubSummary);
+  (badBank2.bankAccounts[2] as any).accountHolder = '';
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: badBank2 },
+    ]).allowed,
+    false
+  );
+
+  const badWallet1 = structuredClone(builtFull4.hubSummary);
+  (badWallet1.eWallets[1] as any).isDefault = 'yes';
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: badWallet1 },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 13, 14 & 15 - Exact 4m/4r/3b/2w session CREATE passes while unauth/anon/non-owner and index [1..3] violations are denied');
 }
 
 async function main() {

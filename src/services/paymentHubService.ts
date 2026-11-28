@@ -1467,12 +1467,22 @@ function boundUtf8(input: string, maxLen: number): string {
 }
 
 function nonEmptyBounded(val: unknown, fallback: string, maxLen: number): string {
-  const s = typeof val === 'string' ? val.trim() : typeof val === 'number' ? String(val) : '';
+  const s =
+    typeof val === 'string'
+      ? val.trim()
+      : typeof val === 'number' && Number.isFinite(val)
+        ? String(val)
+        : '';
   return boundUtf8(s || fallback, maxLen);
 }
 
 function boundedStr(val: unknown, fallback: string, maxLen: number): string {
-  const s = typeof val === 'string' ? val.trim() : typeof val === 'number' ? String(val) : '';
+  const s =
+    typeof val === 'string'
+      ? val.trim()
+      : typeof val === 'number' && Number.isFinite(val)
+        ? String(val)
+        : '';
   return boundUtf8(s || fallback, maxLen);
 }
 
@@ -1534,8 +1544,16 @@ function hasExactRuleKeys(
   return required.every((k) => keys.includes(k)) && keys.every((k) => allowed.includes(k));
 }
 
+function utf8ByteCount(input: string): number {
+  let total = 0;
+  for (const ch of input) {
+    total += utf8ByteLength(ch);
+  }
+  return total;
+}
+
 function isOptStr(val: unknown, maxLen: number): boolean {
-  return val === undefined || val === null || (typeof val === 'string' && val.length <= maxLen);
+  return val === undefined || val === null || (typeof val === 'string' && utf8ByteCount(val) <= maxLen);
 }
 
 function isOptNum(val: unknown): boolean {
@@ -1543,125 +1561,595 @@ function isOptNum(val: unknown): boolean {
 }
 
 function isSafeDocIdSegment(val: unknown, maxLen: number): boolean {
-  return typeof val === 'string' && val.length >= 1 && val.length <= maxLen && !val.includes('/');
+  return typeof val === 'string' && utf8ByteCount(val) >= 1 && utf8ByteCount(val) <= maxLen && !val.includes('/');
 }
 
-export function validateHubPayloadsLocally(
+export interface PaymentHubRuleFailure {
+  target: 'auth' | 'hubSummary' | `memberDetails[${number}]`;
+  validator: string;
+  path: string;
+  index?: number;
+  reason: string;
+}
+
+export interface PaymentHubRuleDiagnosticReport {
+  ok: boolean;
+  failedValidators: PaymentHubRuleFailure[];
+  checkedCounts: {
+    hubKeys: number;
+    membersSummary: number;
+    receiptsMeta: number;
+    bankAccounts: number;
+    eWallets: number;
+    memberDetails: number;
+  };
+  summary: string;
+}
+
+function inspectKeySetDiff(
+  obj: unknown,
+  required: string[],
+  allowed: string[]
+): { isMap: boolean; missing: string[]; extra: string[] } {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { isMap: false, missing: required, extra: [] };
+  }
+  const keys = Object.keys(obj as Record<string, unknown>);
+  const missing = required.filter((k) => !keys.includes(k));
+  const extra = keys.filter((k) => !allowed.includes(k));
+  return { isMap: true, missing, extra };
+}
+
+export function diagnosePaymentHubCreateRules(
   hubSummary: PublicPaymentHubSummary,
-  memberDetails: PublicMemberPaymentDetail[]
-): string[] {
-  const errors: string[] = [];
+  memberDetails: PublicMemberPaymentDetail[],
+  authContext?: { uid?: string | null; provider?: string | null; tokenUid?: string | null }
+): PaymentHubRuleDiagnosticReport {
+  const failures: PaymentHubRuleFailure[] = [];
+  const push = (failure: PaymentHubRuleFailure) => {
+    failures.push(failure);
+  };
+
+  if (authContext) {
+    if (!authContext.uid) {
+      push({
+        target: 'auth',
+        validator: 'isAuthenticated',
+        path: 'request.auth.uid',
+        reason: 'request.auth kosong (belum login)',
+      });
+    }
+    if (authContext.provider === 'anonymous') {
+      push({
+        target: 'auth',
+        validator: 'isNonAnonymousUser',
+        path: 'request.auth.token.firebase.sign_in_provider',
+        reason: 'provider bernilai anonymous',
+      });
+    }
+    if (authContext.tokenUid && authContext.uid && authContext.tokenUid !== authContext.uid) {
+      push({
+        target: 'auth',
+        validator: 'tokenSubMatchesUid',
+        path: 'request.auth.uid',
+        reason: `sub token tidak sama dengan user.uid`,
+      });
+    }
+    if (authContext.uid && hubSummary?.ownerUid !== authContext.uid) {
+      push({
+        target: 'auth',
+        validator: 'allow create (ownerUid == request.auth.uid)',
+        path: 'hubSummary.ownerUid',
+        reason: `ownerUid (${String(hubSummary?.ownerUid)}) != auth.uid (${authContext.uid})`,
+      });
+    }
+  }
+
   const hubReq = [
     'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'date', 'currency',
     'grandTotal', 'isActive', 'membersSummary', 'receiptsMeta',
     'bankAccounts', 'eWallets', 'hasQris', 'createdAt', 'updatedAt',
   ];
   const hubAllowed = [...hubReq, 'location', 'payerMemberId', 'payerName', 'qrisMerchantName'];
-  if (!hasExactRuleKeys(hubSummary as any, hubReq, hubAllowed)) {
-    errors.push('hubSummary memiliki key wajib yang hilang atau key tambahan terlarang');
-  }
-  if (!/^[A-Za-z0-9_-]{32,64}$/.test(hubSummary.shareToken || '')) {
-    errors.push('hubSummary.shareToken tidak valid');
-  }
-  if (!isSafeDocIdSegment(hubSummary.sessionId, 100)) {
-    errors.push('hubSummary.sessionId tidak valid atau > 100 karakter');
-  }
-  if (!hubSummary.ownerUid || typeof hubSummary.ownerUid !== 'string' || hubSummary.ownerUid.length > 128) {
-    errors.push('hubSummary.ownerUid kosong atau > 128 karakter');
-  }
-  if (typeof hubSummary.sessionName !== 'string' || hubSummary.sessionName.length > 200) {
-    errors.push('hubSummary.sessionName tidak valid atau > 200 karakter');
-  }
-  if (!isOptStr(hubSummary.location, 200)) errors.push('hubSummary.location > 200 karakter');
-  if (typeof hubSummary.date !== 'string' || hubSummary.date.length > 40) {
-    errors.push('hubSummary.date tidak valid atau > 40 karakter');
-  }
-  if (!hubSummary.currency || typeof hubSummary.currency !== 'string' || hubSummary.currency.length > 12) {
-    errors.push('hubSummary.currency kosong atau > 12 karakter');
-  }
-  if (typeof hubSummary.grandTotal !== 'number' || !Number.isFinite(hubSummary.grandTotal) || hubSummary.grandTotal < 0) {
-    errors.push('hubSummary.grandTotal harus angka >= 0');
-  }
-  if (typeof hubSummary.isActive !== 'boolean') errors.push('hubSummary.isActive bukan boolean');
-  if (!isOptStr(hubSummary.payerMemberId, 80)) errors.push('hubSummary.payerMemberId > 80 karakter');
-  if (!isOptStr(hubSummary.payerName, 100)) errors.push('hubSummary.payerName > 100 karakter');
-  if (typeof hubSummary.hasQris !== 'boolean') errors.push('hubSummary.hasQris bukan boolean');
-  if (!isOptStr(hubSummary.qrisMerchantName, 120)) errors.push('hubSummary.qrisMerchantName > 120 karakter');
-  if (typeof hubSummary.createdAt !== 'number' || !Number.isFinite(hubSummary.createdAt)) errors.push('hubSummary.createdAt bukan angka');
-  if (typeof hubSummary.updatedAt !== 'number' || !Number.isFinite(hubSummary.updatedAt)) errors.push('hubSummary.updatedAt bukan angka');
-
-  if (!Array.isArray(hubSummary.membersSummary) || hubSummary.membersSummary.length > 20) {
-    errors.push('hubSummary.membersSummary tidak valid atau > 20 anggota');
+  const hubKeyDiff = inspectKeySetDiff(hubSummary, hubReq, hubAllowed);
+  if (!hubKeyDiff.isMap) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub(data is map)',
+      path: 'hubSummary',
+      reason: 'hubSummary bukan object map',
+    });
   } else {
+    if (hubKeyDiff.missing.length > 0) {
+      push({
+        target: 'hubSummary',
+        validator: 'isValidPaymentHub.keys().hasAll',
+        path: 'hubSummary',
+        reason: `key wajib hilang: ${hubKeyDiff.missing.join(',')}`,
+      });
+    }
+    if (hubKeyDiff.extra.length > 0) {
+      push({
+        target: 'hubSummary',
+        validator: 'isValidPaymentHub.keys().hasOnly',
+        path: 'hubSummary',
+        reason: `key tambahan terlarang: ${hubKeyDiff.extra.join(',')}`,
+      });
+    }
+  }
+
+  if (!/^[A-Za-z0-9_-]{32,64}$/.test(hubSummary?.shareToken || '')) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidShareToken',
+      path: 'hubSummary.shareToken',
+      reason: 'shareToken tidak sesuai pola ^[A-Za-z0-9_-]{32,64}$',
+    });
+  }
+  if (!isSafeDocIdSegment(hubSummary?.sessionId, 100)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.sessionId',
+      path: 'hubSummary.sessionId',
+      reason: `sessionId tidak valid (${typeof hubSummary?.sessionId})`,
+    });
+  }
+  if (
+    !hubSummary?.ownerUid ||
+    typeof hubSummary.ownerUid !== 'string' ||
+    utf8ByteCount(hubSummary.ownerUid) < 1 ||
+    utf8ByteCount(hubSummary.ownerUid) > 128
+  ) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.ownerUid',
+      path: 'hubSummary.ownerUid',
+      reason: 'ownerUid kosong, bukan string, atau > 128 byte',
+    });
+  }
+  if (typeof hubSummary?.sessionName !== 'string' || utf8ByteCount(hubSummary.sessionName) > 200) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.sessionName',
+      path: 'hubSummary.sessionName',
+      reason: `sessionName tidak valid (${typeof hubSummary?.sessionName})`,
+    });
+  }
+  if (!isOptStr(hubSummary?.location, 200)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.location',
+      path: 'hubSummary.location',
+      reason: `location bukan string atau > 200 byte (${typeof hubSummary?.location})`,
+    });
+  }
+  if (typeof hubSummary?.date !== 'string' || utf8ByteCount(hubSummary.date) > 40) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.date',
+      path: 'hubSummary.date',
+      reason: `date bukan string atau > 40 byte (${typeof hubSummary?.date})`,
+    });
+  }
+  if (
+    !hubSummary?.currency ||
+    typeof hubSummary.currency !== 'string' ||
+    utf8ByteCount(hubSummary.currency) < 1 ||
+    utf8ByteCount(hubSummary.currency) > 12
+  ) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.currency',
+      path: 'hubSummary.currency',
+      reason: 'currency kosong, bukan string, atau > 12 byte',
+    });
+  }
+  if (typeof hubSummary?.grandTotal !== 'number' || !Number.isFinite(hubSummary.grandTotal) || hubSummary.grandTotal < 0) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.grandTotal',
+      path: 'hubSummary.grandTotal',
+      reason: `grandTotal harus number >= 0 (diterima ${String(hubSummary?.grandTotal)})`,
+    });
+  }
+  if (typeof hubSummary?.isActive !== 'boolean') {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.isActive',
+      path: 'hubSummary.isActive',
+      reason: `isActive bukan boolean (${typeof hubSummary?.isActive})`,
+    });
+  }
+  if (!isOptStr(hubSummary?.payerMemberId, 80)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.payerMemberId',
+      path: 'hubSummary.payerMemberId',
+      reason: 'payerMemberId bukan string <= 80 byte',
+    });
+  }
+  if (!isOptStr(hubSummary?.payerName, 100)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.payerName',
+      path: 'hubSummary.payerName',
+      reason: 'payerName bukan string <= 100 byte',
+    });
+  }
+  if (typeof hubSummary?.hasQris !== 'boolean') {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.hasQris',
+      path: 'hubSummary.hasQris',
+      reason: `hasQris bukan boolean (${typeof hubSummary?.hasQris})`,
+    });
+  }
+  if (!isOptStr(hubSummary?.qrisMerchantName, 120)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.qrisMerchantName',
+      path: 'hubSummary.qrisMerchantName',
+      reason: 'qrisMerchantName bukan string <= 120 byte',
+    });
+  }
+  if (typeof hubSummary?.createdAt !== 'number' || !Number.isFinite(hubSummary.createdAt)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.createdAt',
+      path: 'hubSummary.createdAt',
+      reason: `createdAt bukan number valid (${String(hubSummary?.createdAt)})`,
+    });
+  }
+  if (typeof hubSummary?.updatedAt !== 'number' || !Number.isFinite(hubSummary.updatedAt)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.updatedAt',
+      path: 'hubSummary.updatedAt',
+      reason: `updatedAt bukan number valid (${String(hubSummary?.updatedAt)})`,
+    });
+  }
+
+  // ALL elements of membersSummary (0..N-1)
+  if (!Array.isArray(hubSummary?.membersSummary) || hubSummary.membersSummary.length > 20) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidMembersSummaryList',
+      path: 'hubSummary.membersSummary',
+      reason: 'membersSummary bukan list atau > 20 anggota',
+    });
+  } else {
+    const memberReq = ['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer'];
     for (let i = 0; i < hubSummary.membersSummary.length; i++) {
       const m = hubSummary.membersSummary[i];
-      if (!hasExactRuleKeys(m as any, ['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer'], ['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer'])) {
-        errors.push(`membersSummary[${i}] key tidak cocok`);
+      const kd = inspectKeySetDiff(m, memberReq, memberReq);
+      if (!kd.isMap) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary',
+          path: `membersSummary[${i}]`,
+          index: i,
+          reason: `elemen [${i}] bernilai ${m === null ? 'null' : typeof m}, bukan map`,
+        });
+        continue;
       }
-      if (!isSafeDocIdSegment(m.memberId, 80)) errors.push(`membersSummary[${i}].memberId tidak valid`);
-      if (!m.name || typeof m.name !== 'string' || m.name.length > 100) errors.push(`membersSummary[${i}].name tidak valid`);
-      if (!m.color || typeof m.color !== 'string' || m.color.length > 32) errors.push(`membersSummary[${i}].color tidak valid`);
+      if (kd.missing.length > 0 || kd.extra.length > 0) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.keys',
+          path: `membersSummary[${i}]`,
+          index: i,
+          reason: `missing=[${kd.missing.join(',')}] extra=[${kd.extra.join(',')}]`,
+        });
+      }
+      if (!isSafeDocIdSegment(m.memberId, 80)) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.memberId',
+          path: `membersSummary[${i}].memberId`,
+          index: i,
+          reason: `memberId tidak valid (${String(m.memberId)})`,
+        });
+      }
+      if (!m.name || typeof m.name !== 'string' || utf8ByteCount(m.name) < 1 || utf8ByteCount(m.name) > 100) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.name',
+          path: `membersSummary[${i}].name`,
+          index: i,
+          reason: `name kosong/bukan string/>100 byte`,
+        });
+      }
+      if (!m.color || typeof m.color !== 'string' || utf8ByteCount(m.color) < 1 || utf8ByteCount(m.color) > 32) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.color',
+          path: `membersSummary[${i}].color`,
+          index: i,
+          reason: `color kosong/bukan string/>32 byte`,
+        });
+      }
       if (typeof m.finalTotal !== 'number' || !Number.isFinite(m.finalTotal) || m.finalTotal < 0) {
-        errors.push(`membersSummary[${i}].finalTotal tidak valid`);
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.finalTotal',
+          path: `membersSummary[${i}].finalTotal`,
+          index: i,
+          reason: `finalTotal harus number >= 0 (${String(m.finalTotal)})`,
+        });
       }
       if (!['unpaid', 'qr_generated', 'manually_paid'].includes(m.paymentStatus)) {
-        errors.push(`membersSummary[${i}].paymentStatus tidak valid`);
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.paymentStatus',
+          path: `membersSummary[${i}].paymentStatus`,
+          index: i,
+          reason: `paymentStatus '${String(m.paymentStatus)}' di luar enum [unpaid, qr_generated, manually_paid]`,
+        });
       }
-      if (typeof m.isPayer !== 'boolean') errors.push(`membersSummary[${i}].isPayer bukan boolean`);
+      if (typeof m.isPayer !== 'boolean') {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidMemberSummary.isPayer',
+          path: `membersSummary[${i}].isPayer`,
+          index: i,
+          reason: `isPayer bukan boolean (${typeof m.isPayer})`,
+        });
+      }
     }
   }
 
-  if (!Array.isArray(hubSummary.receiptsMeta) || hubSummary.receiptsMeta.length > 15) {
-    errors.push('hubSummary.receiptsMeta tidak valid atau > 15 struk');
+  // ALL elements of receiptsMeta (0..N-1)
+  if (!Array.isArray(hubSummary?.receiptsMeta) || hubSummary.receiptsMeta.length > 15) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidReceiptsMetaList',
+      path: 'hubSummary.receiptsMeta',
+      reason: 'receiptsMeta bukan list atau > 15 struk',
+    });
   } else {
+    const recReq = ['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage'];
     for (let i = 0; i < hubSummary.receiptsMeta.length; i++) {
       const r = hubSummary.receiptsMeta[i];
-      if (!hasExactRuleKeys(r as any, ['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage'], ['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage'])) {
-        errors.push(`receiptsMeta[${i}] key tidak cocok`);
+      const kd = inspectKeySetDiff(r, recReq, recReq);
+      if (!kd.isMap) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta',
+          path: `receiptsMeta[${i}]`,
+          index: i,
+          reason: `elemen [${i}] bernilai ${r === null ? 'null' : typeof r}, bukan map`,
+        });
+        continue;
       }
-      if (!isSafeDocIdSegment(r.receiptId, 80)) errors.push(`receiptsMeta[${i}].receiptId tidak valid`);
-      if (typeof r.name !== 'string' || r.name.length > 160) errors.push(`receiptsMeta[${i}].name tidak valid`);
-      if (typeof r.merchantName !== 'string' || r.merchantName.length > 160) errors.push(`receiptsMeta[${i}].merchantName tidak valid`);
-      if (typeof r.date !== 'string' || r.date.length > 40) errors.push(`receiptsMeta[${i}].date tidak valid`);
-      if (typeof r.grandTotal !== 'number' || !Number.isFinite(r.grandTotal) || r.grandTotal < 0) errors.push(`receiptsMeta[${i}].grandTotal tidak valid`);
-      if (typeof r.hasImage !== 'boolean') errors.push(`receiptsMeta[${i}].hasImage bukan boolean`);
+      if (kd.missing.length > 0 || kd.extra.length > 0) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.keys',
+          path: `receiptsMeta[${i}]`,
+          index: i,
+          reason: `missing=[${kd.missing.join(',')}] extra=[${kd.extra.join(',')}]`,
+        });
+      }
+      if (!isSafeDocIdSegment(r.receiptId, 80)) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.receiptId',
+          path: `receiptsMeta[${i}].receiptId`,
+          index: i,
+          reason: `receiptId tidak valid (${String(r.receiptId)})`,
+        });
+      }
+      if (typeof r.name !== 'string' || utf8ByteCount(r.name) > 160) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.name',
+          path: `receiptsMeta[${i}].name`,
+          index: i,
+          reason: `name bukan string atau > 160 byte`,
+        });
+      }
+      if (typeof r.merchantName !== 'string' || utf8ByteCount(r.merchantName) > 160) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.merchantName',
+          path: `receiptsMeta[${i}].merchantName`,
+          index: i,
+          reason: `merchantName bukan string atau > 160 byte`,
+        });
+      }
+      if (typeof r.date !== 'string' || utf8ByteCount(r.date) > 40) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.date',
+          path: `receiptsMeta[${i}].date`,
+          index: i,
+          reason: `date bukan string atau > 40 byte`,
+        });
+      }
+      if (typeof r.grandTotal !== 'number' || !Number.isFinite(r.grandTotal) || r.grandTotal < 0) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.grandTotal',
+          path: `receiptsMeta[${i}].grandTotal`,
+          index: i,
+          reason: `grandTotal harus number >= 0 (${String(r.grandTotal)})`,
+        });
+      }
+      if (typeof r.hasImage !== 'boolean') {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidReceiptMeta.hasImage',
+          path: `receiptsMeta[${i}].hasImage`,
+          index: i,
+          reason: `hasImage bukan boolean (${typeof r.hasImage})`,
+        });
+      }
     }
   }
 
-  if (!Array.isArray(hubSummary.bankAccounts) || hubSummary.bankAccounts.length > 10) {
-    errors.push('hubSummary.bankAccounts tidak valid atau > 10');
+  // ALL elements of bankAccounts (0..N-1)
+  if (!Array.isArray(hubSummary?.bankAccounts) || hubSummary.bankAccounts.length > 10) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidBankAccountList',
+      path: 'hubSummary.bankAccounts',
+      reason: 'bankAccounts bukan list atau > 10 rekening',
+    });
   } else {
+    const bankReq = ['id', 'bankName', 'accountNumber', 'accountHolder'];
+    const bankAllowed = [...bankReq, 'isDefault'];
     for (let i = 0; i < hubSummary.bankAccounts.length; i++) {
       const b = hubSummary.bankAccounts[i];
-      if (!hasExactRuleKeys(b as any, ['id', 'bankName', 'accountNumber', 'accountHolder'], ['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault'])) {
-        errors.push(`bankAccounts[${i}] key tidak cocok`);
+      const kd = inspectKeySetDiff(b, bankReq, bankAllowed);
+      if (!kd.isMap) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount',
+          path: `bankAccounts[${i}]`,
+          index: i,
+          reason: `elemen [${i}] bernilai ${b === null ? 'null' : typeof b}, bukan map`,
+        });
+        continue;
       }
-      if (!b.id || b.id.length > 80 || !b.bankName || b.bankName.length > 80 || !b.accountNumber || b.accountNumber.length > 80 || !b.accountHolder || b.accountHolder.length > 120) {
-        errors.push(`bankAccounts[${i}] memiliki field kosong atau melebihi batas panjang`);
+      if (kd.missing.length > 0 || kd.extra.length > 0) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.keys',
+          path: `bankAccounts[${i}]`,
+          index: i,
+          reason: `missing=[${kd.missing.join(',')}] extra=[${kd.extra.join(',')}]`,
+        });
+      }
+      if (!b.id || typeof b.id !== 'string' || utf8ByteCount(b.id) < 1 || utf8ByteCount(b.id) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.id',
+          path: `bankAccounts[${i}].id`,
+          index: i,
+          reason: 'id kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!b.bankName || typeof b.bankName !== 'string' || utf8ByteCount(b.bankName) < 1 || utf8ByteCount(b.bankName) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.bankName',
+          path: `bankAccounts[${i}].bankName`,
+          index: i,
+          reason: 'bankName kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!b.accountNumber || typeof b.accountNumber !== 'string' || utf8ByteCount(b.accountNumber) < 1 || utf8ByteCount(b.accountNumber) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.accountNumber',
+          path: `bankAccounts[${i}].accountNumber`,
+          index: i,
+          reason: 'accountNumber kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!b.accountHolder || typeof b.accountHolder !== 'string' || utf8ByteCount(b.accountHolder) < 1 || utf8ByteCount(b.accountHolder) > 120) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.accountHolder',
+          path: `bankAccounts[${i}].accountHolder`,
+          index: i,
+          reason: 'accountHolder kosong, bukan string, atau > 120 byte',
+        });
       }
       if (b.isDefault !== undefined && b.isDefault !== null && typeof b.isDefault !== 'boolean') {
-        errors.push(`bankAccounts[${i}].isDefault bukan boolean`);
+        push({
+          target: 'hubSummary',
+          validator: 'isValidBankAccount.isDefault',
+          path: `bankAccounts[${i}].isDefault`,
+          index: i,
+          reason: `isDefault bukan boolean (${typeof b.isDefault})`,
+        });
       }
     }
   }
 
-  if (!Array.isArray(hubSummary.eWallets) || hubSummary.eWallets.length > 10) {
-    errors.push('hubSummary.eWallets tidak valid atau > 10');
+  // ALL elements of eWallets (0..N-1)
+  if (!Array.isArray(hubSummary?.eWallets) || hubSummary.eWallets.length > 10) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidEWalletList',
+      path: 'hubSummary.eWallets',
+      reason: 'eWallets bukan list atau > 10 e-wallet',
+    });
   } else {
+    const walletReq = ['id', 'walletType', 'accountNumber', 'accountHolder'];
+    const walletAllowed = [...walletReq, 'isDefault'];
     for (let i = 0; i < hubSummary.eWallets.length; i++) {
       const w = hubSummary.eWallets[i];
-      if (!hasExactRuleKeys(w as any, ['id', 'walletType', 'accountNumber', 'accountHolder'], ['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault'])) {
-        errors.push(`eWallets[${i}] key tidak cocok`);
+      const kd = inspectKeySetDiff(w, walletReq, walletAllowed);
+      if (!kd.isMap) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet',
+          path: `eWallets[${i}]`,
+          index: i,
+          reason: `elemen [${i}] bernilai ${w === null ? 'null' : typeof w}, bukan map`,
+        });
+        continue;
       }
-      if (!w.id || w.id.length > 80 || !w.walletType || w.walletType.length > 80 || !w.accountNumber || w.accountNumber.length > 80 || !w.accountHolder || w.accountHolder.length > 120) {
-        errors.push(`eWallets[${i}] memiliki field kosong atau melebihi batas panjang`);
+      if (kd.missing.length > 0 || kd.extra.length > 0) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.keys',
+          path: `eWallets[${i}]`,
+          index: i,
+          reason: `missing=[${kd.missing.join(',')}] extra=[${kd.extra.join(',')}]`,
+        });
+      }
+      if (!w.id || typeof w.id !== 'string' || utf8ByteCount(w.id) < 1 || utf8ByteCount(w.id) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.id',
+          path: `eWallets[${i}].id`,
+          index: i,
+          reason: 'id kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!w.walletType || typeof w.walletType !== 'string' || utf8ByteCount(w.walletType) < 1 || utf8ByteCount(w.walletType) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.walletType',
+          path: `eWallets[${i}].walletType`,
+          index: i,
+          reason: 'walletType kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!w.accountNumber || typeof w.accountNumber !== 'string' || utf8ByteCount(w.accountNumber) < 1 || utf8ByteCount(w.accountNumber) > 80) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.accountNumber',
+          path: `eWallets[${i}].accountNumber`,
+          index: i,
+          reason: 'accountNumber kosong, bukan string, atau > 80 byte',
+        });
+      }
+      if (!w.accountHolder || typeof w.accountHolder !== 'string' || utf8ByteCount(w.accountHolder) < 1 || utf8ByteCount(w.accountHolder) > 120) {
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.accountHolder',
+          path: `eWallets[${i}].accountHolder`,
+          index: i,
+          reason: 'accountHolder kosong, bukan string, atau > 120 byte',
+        });
       }
       if (w.isDefault !== undefined && w.isDefault !== null && typeof w.isDefault !== 'boolean') {
-        errors.push(`eWallets[${i}].isDefault bukan boolean`);
+        push({
+          target: 'hubSummary',
+          validator: 'isValidEWallet.isDefault',
+          path: `eWallets[${i}].isDefault`,
+          index: i,
+          reason: `isDefault bukan boolean (${typeof w.isDefault})`,
+        });
       }
     }
   }
 
+  // memberDetails checks (0..N-1)
   const detailReq = [
     'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
     'color', 'isPayer', 'finalTotal', 'paymentStatus', 'receiptBreakdowns', 'updatedAt',
@@ -1678,49 +2166,100 @@ export function validateHubPayloadsLocally(
   const biReq = ['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared'];
   const biAllowed = [...biReq, 'memberQuantity'];
 
-  for (let i = 0; i < memberDetails.length; i++) {
+  for (let i = 0; i < (memberDetails || []).length; i++) {
     const d = memberDetails[i];
-    if (!hasExactRuleKeys(d as any, detailReq, detailAllowed)) {
-      errors.push(`memberDetails[${i}] key tidak cocok`);
+    const target: `memberDetails[${number}]` = `memberDetails[${i}]`;
+    const dk = inspectKeySetDiff(d, detailReq, detailAllowed);
+    if (!dk.isMap) {
+      push({
+        target,
+        validator: 'isValidMemberDetail',
+        path: target,
+        index: i,
+        reason: 'bukan object map',
+      });
+      continue;
     }
-    if (d.shareToken !== hubSummary.shareToken) errors.push(`memberDetails[${i}].shareToken mismatch`);
-    if (d.sessionId !== hubSummary.sessionId) errors.push(`memberDetails[${i}].sessionId mismatch`);
-    if (d.ownerUid !== hubSummary.ownerUid) errors.push(`memberDetails[${i}].ownerUid mismatch`);
-    if (!isSafeDocIdSegment(d.memberId, 80)) errors.push(`memberDetails[${i}].memberId tidak valid`);
-    if (!d.memberName || typeof d.memberName !== 'string' || d.memberName.length > 100) errors.push(`memberDetails[${i}].memberName tidak valid`);
-    if (!d.color || typeof d.color !== 'string' || d.color.length > 32) errors.push(`memberDetails[${i}].color tidak valid`);
-    if (typeof d.isPayer !== 'boolean') errors.push(`memberDetails[${i}].isPayer bukan boolean`);
+    if (dk.missing.length > 0 || dk.extra.length > 0) {
+      push({
+        target,
+        validator: 'isValidMemberDetail.keys',
+        path: target,
+        index: i,
+        reason: `missing=[${dk.missing.join(',')}] extra=[${dk.extra.join(',')}]`,
+      });
+    }
+    if (d.shareToken !== hubSummary?.shareToken) {
+      push({ target, validator: 'isValidMemberDetail.shareToken', path: `${target}.shareToken`, index: i, reason: 'shareToken mismatch' });
+    }
+    if (d.sessionId !== hubSummary?.sessionId) {
+      push({ target, validator: 'isValidMemberDetail.sessionId', path: `${target}.sessionId`, index: i, reason: 'sessionId mismatch' });
+    }
+    if (d.ownerUid !== hubSummary?.ownerUid) {
+      push({ target, validator: 'isValidMemberDetail.ownerUid', path: `${target}.ownerUid`, index: i, reason: 'ownerUid mismatch' });
+    }
+    if (!isSafeDocIdSegment(d.memberId, 80)) {
+      push({ target, validator: 'isValidMemberDetail.memberId', path: `${target}.memberId`, index: i, reason: 'memberId tidak valid' });
+    }
+    if (!d.memberName || typeof d.memberName !== 'string' || utf8ByteCount(d.memberName) > 100) {
+      push({ target, validator: 'isValidMemberDetail.memberName', path: `${target}.memberName`, index: i, reason: 'memberName tidak valid' });
+    }
+    if (!d.color || typeof d.color !== 'string' || utf8ByteCount(d.color) > 32) {
+      push({ target, validator: 'isValidMemberDetail.color', path: `${target}.color`, index: i, reason: 'color tidak valid' });
+    }
+    if (typeof d.isPayer !== 'boolean') {
+      push({ target, validator: 'isValidMemberDetail.isPayer', path: `${target}.isPayer`, index: i, reason: 'isPayer bukan boolean' });
+    }
     if (typeof d.finalTotal !== 'number' || !Number.isFinite(d.finalTotal) || d.finalTotal < 0) {
-      errors.push(`memberDetails[${i}].finalTotal tidak valid`);
+      push({ target, validator: 'isValidMemberDetail.finalTotal', path: `${target}.finalTotal`, index: i, reason: 'finalTotal tidak valid' });
     }
     if (!['unpaid', 'qr_generated', 'manually_paid'].includes(d.paymentStatus)) {
-      errors.push(`memberDetails[${i}].paymentStatus tidak valid`);
+      push({
+        target,
+        validator: 'isValidMemberDetail.paymentStatus',
+        path: `${target}.paymentStatus`,
+        index: i,
+        reason: `paymentStatus '${String(d.paymentStatus)}' tidak valid`,
+      });
     }
     if (!isOptStr(d.qrisPayload, 1024)) {
-      errors.push(`memberDetails[${i}].qrisPayload melebihi 1024 karakter`);
+      push({ target, validator: 'isValidMemberDetail.qrisPayload', path: `${target}.qrisPayload`, index: i, reason: 'qrisPayload > 1024 byte' });
     }
     if (!isOptNum(d.totalItemSubtotal) || !isOptNum(d.totalTax) || !isOptNum(d.totalService) || !isOptNum(d.totalDiscount) || !isOptNum(d.totalFees)) {
-      errors.push(`memberDetails[${i}] field total bukan angka`);
+      push({ target, validator: 'isValidMemberDetail.totals', path: target, index: i, reason: 'field total bukan angka valid' });
     }
-    if (typeof d.updatedAt !== 'number' || !Number.isFinite(d.updatedAt)) errors.push(`memberDetails[${i}].updatedAt bukan angka`);
+    if (typeof d.updatedAt !== 'number' || !Number.isFinite(d.updatedAt)) {
+      push({ target, validator: 'isValidMemberDetail.updatedAt', path: `${target}.updatedAt`, index: i, reason: 'updatedAt bukan number' });
+    }
 
     if (!Array.isArray(d.receiptBreakdowns) || d.receiptBreakdowns.length > 15) {
-      errors.push(`memberDetails[${i}].receiptBreakdowns tidak valid atau > 15`);
+      push({ target, validator: 'isValidReceiptBreakdownsList', path: `${target}.receiptBreakdowns`, index: i, reason: 'receiptBreakdowns bukan list atau > 15' });
       continue;
     }
     for (let j = 0; j < d.receiptBreakdowns.length; j++) {
       const rb = d.receiptBreakdowns[j];
-      if (!hasExactRuleKeys(rb as any, rbReq, rbAllowed)) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}] key tidak cocok`);
+      const rbk = inspectKeySetDiff(rb, rbReq, rbAllowed);
+      if (!rbk.isMap) {
+        push({ target, validator: 'isValidReceiptBreakdown', path: `${target}.receiptBreakdowns[${j}]`, index: j, reason: 'bukan map' });
+        continue;
+      }
+      if (rbk.missing.length > 0 || rbk.extra.length > 0) {
+        push({
+          target,
+          validator: 'isValidReceiptBreakdown.keys',
+          path: `${target}.receiptBreakdowns[${j}]`,
+          index: j,
+          reason: `missing=[${rbk.missing.join(',')}] extra=[${rbk.extra.join(',')}]`,
+        });
       }
       if (!isSafeDocIdSegment(rb.receiptId, 80)) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].receiptId tidak valid`);
+        push({ target, validator: 'isValidReceiptBreakdown.receiptId', path: `${target}.receiptBreakdowns[${j}].receiptId`, index: j, reason: 'receiptId tidak valid' });
       }
-      if (typeof rb.receiptName !== 'string' || rb.receiptName.length > 160) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].receiptName tidak valid`);
+      if (typeof rb.receiptName !== 'string' || utf8ByteCount(rb.receiptName) > 160) {
+        push({ target, validator: 'isValidReceiptBreakdown.receiptName', path: `${target}.receiptBreakdowns[${j}].receiptName`, index: j, reason: 'receiptName tidak valid' });
       }
-      if (typeof rb.merchantName !== 'string' || rb.merchantName.length > 160) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].merchantName tidak valid`);
+      if (typeof rb.merchantName !== 'string' || utf8ByteCount(rb.merchantName) > 160) {
+        push({ target, validator: 'isValidReceiptBreakdown.merchantName', path: `${target}.receiptBreakdowns[${j}].merchantName`, index: j, reason: 'merchantName tidak valid' });
       }
       if (
         typeof rb.itemSubtotal !== 'number' || !Number.isFinite(rb.itemSubtotal) || rb.itemSubtotal < 0 ||
@@ -1732,25 +2271,36 @@ export function validateHubPayloadsLocally(
         typeof rb.feeShare !== 'number' || !Number.isFinite(rb.feeShare) ||
         typeof rb.netTotal !== 'number' || !Number.isFinite(rb.netTotal) || rb.netTotal < 0
       ) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}] angka tidak valid`);
+        push({ target, validator: 'isValidReceiptBreakdown.numbers', path: `${target}.receiptBreakdowns[${j}]`, index: j, reason: 'angka breakdown tidak valid' });
       }
       if (rb.chargeShares !== undefined && rb.chargeShares !== null && (!Array.isArray(rb.chargeShares) || rb.chargeShares.length > 20)) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].chargeShares > 20`);
+        push({ target, validator: 'isValidReceiptBreakdown.chargeShares', path: `${target}.receiptBreakdowns[${j}].chargeShares`, index: j, reason: 'chargeShares > 20' });
       }
       if (!Array.isArray(rb.items) || rb.items.length > 20) {
-        errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].items > 20`);
+        push({ target, validator: 'isValidBreakdownItemsList', path: `${target}.receiptBreakdowns[${j}].items`, index: j, reason: 'items > 20' });
         continue;
       }
       for (let k = 0; k < rb.items.length; k++) {
         const it = rb.items[k];
-        if (!hasExactRuleKeys(it as any, biReq, biAllowed)) {
-          errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].items[${k}] key tidak cocok`);
+        const itk = inspectKeySetDiff(it, biReq, biAllowed);
+        if (!itk.isMap) {
+          push({ target, validator: 'isValidBreakdownItem', path: `${target}.receiptBreakdowns[${j}].items[${k}]`, index: k, reason: 'bukan map' });
+          continue;
+        }
+        if (itk.missing.length > 0 || itk.extra.length > 0) {
+          push({
+            target,
+            validator: 'isValidBreakdownItem.keys',
+            path: `${target}.receiptBreakdowns[${j}].items[${k}]`,
+            index: k,
+            reason: `missing=[${itk.missing.join(',')}] extra=[${itk.extra.join(',')}]`,
+          });
         }
         if (!isSafeDocIdSegment(it.itemId, 80)) {
-          errors.push(`items[${k}].itemId tidak valid`);
+          push({ target, validator: 'isValidBreakdownItem.itemId', path: `${target}.receiptBreakdowns[${j}].items[${k}].itemId`, index: k, reason: 'itemId tidak valid' });
         }
-        if (!it.itemName || typeof it.itemName !== 'string' || it.itemName.length > 200) {
-          errors.push(`items[${k}].itemName tidak valid`);
+        if (!it.itemName || typeof it.itemName !== 'string' || utf8ByteCount(it.itemName) > 200) {
+          push({ target, validator: 'isValidBreakdownItem.itemName', path: `${target}.receiptBreakdowns[${j}].items[${k}].itemName`, index: k, reason: 'itemName tidak valid' });
         }
         if (
           typeof it.quantity !== 'number' || !Number.isFinite(it.quantity) ||
@@ -1761,12 +2311,41 @@ export function validateHubPayloadsLocally(
           typeof it.isShared !== 'boolean' ||
           !isOptNum(it.memberQuantity)
         ) {
-          errors.push(`memberDetails[${i}].receiptBreakdowns[${j}].items[${k}] tipe/nilai tidak valid`);
+          push({ target, validator: 'isValidBreakdownItem.types', path: `${target}.receiptBreakdowns[${j}].items[${k}]`, index: k, reason: 'tipe/nilai item tidak valid' });
         }
       }
     }
   }
-  return errors;
+
+  const summary =
+    failures.length === 0
+      ? 'pass'
+      : failures
+          .slice(0, 4)
+          .map((f) => `${f.validator}@${f.path}:${f.reason}`)
+          .join(' | ');
+
+  return {
+    ok: failures.length === 0,
+    failedValidators: failures,
+    checkedCounts: {
+      hubKeys: hubSummary && typeof hubSummary === 'object' ? Object.keys(hubSummary).length : 0,
+      membersSummary: Array.isArray(hubSummary?.membersSummary) ? hubSummary.membersSummary.length : 0,
+      receiptsMeta: Array.isArray(hubSummary?.receiptsMeta) ? hubSummary.receiptsMeta.length : 0,
+      bankAccounts: Array.isArray(hubSummary?.bankAccounts) ? hubSummary.bankAccounts.length : 0,
+      eWallets: Array.isArray(hubSummary?.eWallets) ? hubSummary.eWallets.length : 0,
+      memberDetails: Array.isArray(memberDetails) ? memberDetails.length : 0,
+    },
+    summary,
+  };
+}
+
+export function validateHubPayloadsLocally(
+  hubSummary: PublicPaymentHubSummary,
+  memberDetails: PublicMemberPaymentDetail[]
+): string[] {
+  const report = diagnosePaymentHubCreateRules(hubSummary, memberDetails);
+  return report.failedValidators.map((f) => `${f.validator} (${f.path}): ${f.reason}`);
 }
 
 export function buildHubAndDetailPayloads(
@@ -1791,16 +2370,29 @@ export function buildHubAndDetailPayloads(
 
   const payerMember = (session.members || []).find((m) => m.id === session.payerMemberId);
 
+  const safeCalcMembers = (calc.members || [])
+    .filter((m): m is NonNullable<typeof m> => Boolean(m && typeof m === 'object'))
+    .slice(0, 20);
+  const safeReceipts = (session.receipts || [])
+    .filter((r): r is NonNullable<typeof r> => Boolean(r && typeof r === 'object'))
+    .slice(0, 15);
+  const safeBankAccounts = (methods.bankAccounts || [])
+    .filter((b): b is NonNullable<typeof b> => Boolean(b && typeof b === 'object'))
+    .slice(0, 10);
+  const safeEWallets = (methods.eWallets || [])
+    .filter((w): w is NonNullable<typeof w> => Boolean(w && typeof w === 'object'))
+    .slice(0, 10);
+
   // Deduplicate sanitized member IDs so batch/commit never writes two docs at the same path
   const usedSafeMemberIds = new Map<string, number>();
-  const resolvedMemberIds = calc.members.slice(0, 20).map((m, idx) => {
+  const resolvedMemberIds = safeCalcMembers.map((m, idx) => {
     const baseId = sanitizeDocId(m.memberId, `mem_${idx + 1}`, 74);
     const seen = usedSafeMemberIds.get(baseId) || 0;
     usedSafeMemberIds.set(baseId, seen + 1);
     return seen === 0 ? baseId : boundUtf8(`${baseId}_${seen + 1}`, 80);
   });
 
-  const membersSummary: PublicHubMemberSummary[] = calc.members.slice(0, 20).map((m, idx) => ({
+  const membersSummary: PublicHubMemberSummary[] = safeCalcMembers.map((m, idx) => ({
     memberId: resolvedMemberIds[idx],
     name: nonEmptyBounded(m.memberName, 'Anggota', 100),
     color: nonEmptyBounded(m.color, '#4F46E5', 32),
@@ -1810,7 +2402,7 @@ export function buildHubAndDetailPayloads(
   }));
 
   // Strict allowlist: NO storagePath, NO imageUrl, NO URLs on receiptsMeta
-  const receiptsMeta: PublicHubReceiptMeta[] = (session.receipts || []).slice(0, 15).map((r, idx) => ({
+  const receiptsMeta: PublicHubReceiptMeta[] = safeReceipts.map((r, idx) => ({
     receiptId: sanitizeDocId(r.id, `rec_${idx + 1}`, 80),
     name: boundedStr(r.name || r.merchantName, 'Struk', 160),
     merchantName: boundedStr(r.merchantName || r.name, 'Merchant', 160),
@@ -1819,7 +2411,7 @@ export function buildHubAndDetailPayloads(
     hasImage: Boolean(receiptImageAvailability.get(r.id)),
   }));
 
-  const bankAccounts = (methods.bankAccounts || []).slice(0, 10).map((b, idx) => ({
+  const bankAccounts = safeBankAccounts.map((b, idx) => ({
     id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
     bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
     accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
@@ -1827,7 +2419,7 @@ export function buildHubAndDetailPayloads(
     ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
   }));
 
-  const eWallets = (methods.eWallets || []).slice(0, 10).map((w, idx) => ({
+  const eWallets = safeEWallets.map((w, idx) => ({
     id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
     walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
     accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
@@ -1839,7 +2431,7 @@ export function buildHubAndDetailPayloads(
   const safeLocation = optionalNonEmptyStr(session.location, 200);
   const safePayerMemberId = session.payerMemberId
     ? (() => {
-        const payerIdx = calc.members.slice(0, 20).findIndex((m) => m.memberId === session.payerMemberId);
+        const payerIdx = safeCalcMembers.findIndex((m) => m.memberId === session.payerMemberId);
         if (payerIdx >= 0) return resolvedMemberIds[payerIdx];
         return sanitizeDocId(session.payerMemberId, '', 80) || undefined;
       })()
@@ -1871,8 +2463,8 @@ export function buildHubAndDetailPayloads(
     updatedAt: now,
   };
 
-  const memberDetails: PublicMemberPaymentDetail[] = calc.members.slice(0, 20).map((m, idx) => {
-    const safeBreakdowns = m.receiptBreakdowns.slice(0, 15).map((b, rIdx) => {
+  const memberDetails: PublicMemberPaymentDetail[] = safeCalcMembers.map((m, idx) => {
+    const safeBreakdowns = (m.receiptBreakdowns || []).slice(0, 15).map((b, rIdx) => {
       const safeReceiptId = sanitizeDocId(b.receiptId, `rec_${rIdx + 1}`, 80);
       const cappedItems = b.items.slice(0, 19);
       if (b.items.length > 19) {
@@ -2384,19 +2976,24 @@ export const PaymentHubService = {
         }
       };
 
-      const inspectTokenClaimsForDiag = (jwt: string): string => {
+      const parseTokenClaimsForDiag = (jwt: string): { summary: string; provider?: string; sub?: string } => {
         try {
           const parts = jwt.split('.');
-          if (parts.length < 2) return 'jwt=invalid';
+          if (parts.length < 2) return { summary: 'jwt=invalid' };
           const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
           const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
           const payload = JSON.parse(atob(padded));
           const provider = String(payload?.firebase?.sign_in_provider || 'none');
-          const subMatch = payload?.sub === user.uid;
+          const sub = typeof payload?.sub === 'string' ? payload.sub : '';
+          const subMatch = sub === user.uid;
           const audMatch = payload?.aud === firebaseProjectId;
-          return `provider=${provider}; subMatch=${subMatch}; audMatch=${audMatch}`;
+          return {
+            summary: `provider=${provider}; subMatch=${subMatch}; audMatch=${audMatch}`,
+            provider,
+            sub,
+          };
         } catch {
-          return 'jwt=unreadable';
+          return { summary: 'jwt=unreadable' };
         }
       };
 
@@ -2406,10 +3003,11 @@ export const PaymentHubService = {
         staleIds: string[],
         activeToken: string
       ) => {
+        const hubFields = buildFirestoreRestFields(targetHub as any);
         const hubWriteOp: FirestoreRestCommitWrite = {
           update: {
             name: getFirestoreRestDocName([PAYMENT_HUBS_COLLECTION, shareToken]),
-            fields: buildFirestoreRestFields(targetHub as any),
+            fields: hubFields,
           },
         };
 
@@ -2423,29 +3021,71 @@ export const PaymentHubService = {
             stageLabel: `membuat dokumen Payment Hub (${shareToken.slice(0, 8)}...)`,
           });
         } catch (hubErr: any) {
-          // Try Firestore Web SDK setDoc in case REST :commit differs on this database/session
-          const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
-          try {
-            await withTimeout(
-              setDoc(hubRef, targetHub, { merge: false }),
-              12000,
-              `membuat dokumen Payment Hub via SDK (${shareToken.slice(0, 8)}...)`
-            );
-            useSdkForDetails = true;
-          } catch (sdkHubErr: any) {
-            const authEmail = user.email ? ` (${user.email})` : '';
-            const claimsDiag = inspectTokenClaimsForDiag(activeToken);
-            const sdkCode = sdkHubErr?.code || sdkHubErr?.message || 'unknown';
-            const diagDetail =
-              `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
-              `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; ${claimsDiag}; sdk=${sdkCode}; ` +
-              `sessionId=${targetHub.sessionId}; members=${targetHub.membersSummary.length}; ` +
-              `receipts=${targetHub.receiptsMeta.length}; banks=${targetHub.bankAccounts.length}; ` +
-              `wallets=${targetHub.eWallets.length}; uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
-            const taggedHubErr: any = new Error(diagDetail);
-            taggedHubErr.code = hubErr?.code || sdkHubErr?.code || 'permission-denied';
-            taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
-            throw taggedHubErr;
+          let restCreateDiag = 'skipped';
+          let restCreatedOk = false;
+          if (!existingHubData) {
+            try {
+              await firestoreRestCreateDoc({
+                collectionId: PAYMENT_HUBS_COLLECTION,
+                docId: shareToken,
+                fields: hubFields,
+                idToken: activeToken,
+                appCheckToken,
+                timeoutMs: 10000,
+                stageLabel: `membuat dokumen Payment Hub via REST CREATE (${shareToken.slice(0, 8)}...)`,
+              });
+              restCreateDiag = 'ok';
+              restCreatedOk = true;
+            } catch (restCreateErr: any) {
+              restCreateDiag = restCreateErr?.code || restCreateErr?.message || 'err';
+            }
+          }
+
+          if (!restCreatedOk) {
+            // Try Firestore Web SDK setDoc in case REST :commit & REST CREATE differ on this database/session
+            const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
+            try {
+              await withTimeout(
+                setDoc(hubRef, targetHub, { merge: false }),
+                12000,
+                `membuat dokumen Payment Hub via SDK (${shareToken.slice(0, 8)}...)`
+              );
+              useSdkForDetails = true;
+            } catch (sdkHubErr: any) {
+              const authEmail = user.email ? ` (${user.email})` : '';
+              const claimsInfo = parseTokenClaimsForDiag(activeToken);
+              const sdkCode = sdkHubErr?.code || sdkHubErr?.message || 'unknown';
+              const hubKeys = Object.keys(targetHub).sort().join(',');
+              const ruleDiag = diagnosePaymentHubCreateRules(targetHub, targetDetails, {
+                uid: user.uid,
+                provider: claimsInfo.provider,
+                tokenUid: claimsInfo.sub,
+              });
+              const sessProbe = await firestoreRestGetDoc({
+                collectionId: 'sessions',
+                docId: session.id,
+                idToken: activeToken,
+                appCheckToken,
+                timeoutMs: 3500,
+                stageLabel: 'probe sesi Firestore',
+              })
+                .then((d) => (d ? 'ok' : '404'))
+                .catch((e: any) => e?.code || 'err');
+              const diagDetail =
+                `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
+                `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; sess=${sessProbe}; ${claimsInfo.summary}; ` +
+                `restCreate=${restCreateDiag}; sdk=${sdkCode}; ruleParity=${ruleDiag.summary}; ` +
+                `keyCount=${ruleDiag.checkedCounts.hubKeys}; keys=${hubKeys}; uidMatch=${targetHub.ownerUid === user.uid}; ` +
+                `tokMatch=${targetHub.shareToken === shareToken}; sessionId=${targetHub.sessionId}; ` +
+                `members=${targetHub.membersSummary.length}; receipts=${targetHub.receiptsMeta.length}; ` +
+                `banks=${targetHub.bankAccounts.length}; wallets=${targetHub.eWallets.length}; ` +
+                `curr=${targetHub.currency}; total=${targetHub.grandTotal}; ` +
+                `uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
+              const taggedHubErr: any = new Error(diagDetail);
+              taggedHubErr.code = hubErr?.code || sdkHubErr?.code || 'permission-denied';
+              taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
+              throw taggedHubErr;
+            }
           }
         }
 

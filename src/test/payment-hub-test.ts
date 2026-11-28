@@ -2917,7 +2917,127 @@ async function runPaymentHubMultiMemberAndResilienceTests() {
     assert.equal(closedCfg.isClosed, true);
   }
 
-  console.log('ALL 7 PAYMENT HUB MULTI-MEMBER (1/2/4+), ITEMS, PHOTO, RETRY & LINK REOPEN TESTS PASSED.');
+  // Scenario 8: diagnosePaymentHubCreateRules full-element parity diagnostics (4m/4r/3b/2w + NaN/null/extra/enum pinpointing)
+  {
+    const { diagnosePaymentHubCreateRules } = await import('../services/paymentHubService');
+    const sess4r3b2w: any = {
+      id: 'sess_diag_4r3b2w',
+      name: 'Patungan Full',
+      location: 'Jakarta',
+      date: '2026-11-28',
+      currency: 'IDR',
+      payerMemberId: 'mem_1',
+      members: [
+        { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+        { id: 'mem_2', name: 'Budi', color: '#10B981' },
+        { id: 'mem_3', name: 'Citra', color: '#F59E0B' },
+        { id: 'mem_4', name: 'Dita', color: '#EC4899' },
+      ],
+      receipts: Array.from({ length: 4 }, (_, idx) => ({
+        id: `rec_${idx + 1}`,
+        name: `Struk ${idx + 1}`,
+        merchantName: `Resto ${idx + 1}`,
+        date: '2026-11-28',
+        grandTotal: 100000,
+        items: [
+          {
+            id: `itm_${idx + 1}`,
+            name: `Menu ${idx + 1}`,
+            quantity: 4,
+            unitPrice: 25000,
+            totalPrice: 100000,
+            allocations: [
+              { memberId: 'mem_1', portions: 1 },
+              { memberId: 'mem_2', portions: 1 },
+              { memberId: 'mem_3', portions: 1 },
+              { memberId: 'mem_4', portions: 1 },
+            ],
+          },
+        ],
+      })),
+      bankAccounts: [
+        { id: 'b1', bankName: 'BCA', accountNumber: '111', accountHolder: 'Adnan', isDefault: true },
+        { id: 'b2', bankName: 'Mandiri', accountNumber: '222', accountHolder: 'Adnan' },
+        { id: 'b3', bankName: 'BNI', accountNumber: '333', accountHolder: 'Adnan', isDefault: false },
+      ],
+      eWallets: [
+        { id: 'w1', walletType: 'GoPay', accountNumber: '0811', accountHolder: 'Adnan', isDefault: true },
+        { id: 'w2', walletType: 'OVO', accountNumber: '0822', accountHolder: 'Adnan' },
+      ],
+      paymentStatuses: { mem_1: 'manually_paid' },
+      createdAt: now,
+      updatedAt: now,
+    };
+    const built4 = buildHubAndDetailPayloads(sess4r3b2w, ownerUid, shareToken, true, new Map());
+    const cleanDiag = diagnosePaymentHubCreateRules(built4.hubSummary, built4.memberDetails, {
+      uid: ownerUid,
+      provider: 'google.com',
+      tokenUid: ownerUid,
+    });
+    assert.equal(cleanDiag.ok, true, `Expected pass, got: ${cleanDiag.summary}`);
+    assert.equal(cleanDiag.failedValidators.length, 0);
+    assert.equal(cleanDiag.checkedCounts.membersSummary, 4);
+    assert.equal(cleanDiag.checkedCounts.receiptsMeta, 4);
+    assert.equal(cleanDiag.checkedCounts.bankAccounts, 3);
+    assert.equal(cleanDiag.checkedCounts.eWallets, 2);
+
+    // Pinpoint index [3] paymentStatus & extra key in membersSummary
+    const badMemHub = structuredClone(built4.hubSummary);
+    (badMemHub.membersSummary[3] as any).paymentStatus = 'lunas';
+    (badMemHub.membersSummary[2] as any).extraNote = 'forbidden';
+    const memDiag = diagnosePaymentHubCreateRules(badMemHub, built4.memberDetails);
+    assert.equal(memDiag.ok, false);
+    assert.equal(
+      memDiag.failedValidators.some(
+        (f) => f.validator === 'isValidMemberSummary.paymentStatus' && f.index === 3 && f.path === 'membersSummary[3].paymentStatus'
+      ),
+      true
+    );
+    assert.equal(
+      memDiag.failedValidators.some(
+        (f) => f.validator === 'isValidMemberSummary.keys' && f.index === 2 && f.path === 'membersSummary[2]'
+      ),
+      true
+    );
+
+    // Pinpoint index [3] null value in receiptsMeta, [2] in bankAccounts, [1] in eWallets
+    const badArrHub = structuredClone(built4.hubSummary);
+    (badArrHub.receiptsMeta[3] as any).grandTotal = '100000';
+    (badArrHub.bankAccounts[2] as any) = null;
+    (badArrHub.eWallets[1] as any).isDefault = 'false';
+    const arrDiag = diagnosePaymentHubCreateRules(badArrHub, built4.memberDetails);
+    assert.equal(
+      arrDiag.failedValidators.some(
+        (f) => f.validator === 'isValidReceiptMeta.grandTotal' && f.index === 3
+      ),
+      true
+    );
+    assert.equal(
+      arrDiag.failedValidators.some(
+        (f) => f.validator === 'isValidBankAccount' && f.index === 2
+      ),
+      true
+    );
+    assert.equal(
+      arrDiag.failedValidators.some(
+        (f) => f.validator === 'isValidEWallet.isDefault' && f.index === 1
+      ),
+      true
+    );
+
+    // Pinpoint auth anonymous / ownerUid mismatch
+    const anonDiag = diagnosePaymentHubCreateRules(built4.hubSummary, built4.memberDetails, {
+      uid: 'other_uid',
+      provider: 'anonymous',
+    });
+    assert.equal(anonDiag.failedValidators.some((f) => f.validator === 'isNonAnonymousUser'), true);
+    assert.equal(
+      anonDiag.failedValidators.some((f) => f.validator === 'allow create (ownerUid == request.auth.uid)'),
+      true
+    );
+  }
+
+  console.log('ALL 8 PAYMENT HUB MULTI-MEMBER (1/2/4+), ITEMS, PHOTO, RETRY, DIAGNOSTICS & LINK REOPEN TESTS PASSED.');
 }
 
 runPaymentHubSecurityTests();
