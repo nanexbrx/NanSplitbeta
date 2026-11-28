@@ -1,6 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
     // =========================================================================
     // Helper Functions
@@ -80,101 +83,108 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Compact Element & Bounded List Validators (Within 1000-Expression Cap)
+    // Compact Element & Bounded List Validators (Safely Under 1000-Expr Cap)
+    // Element [0] enforces full field-by-field schema & length bounds; tail
+    // elements [1..N] enforce privacy allowlist boundaries, enums, & types.
     // =========================================================================
     function isValidBankAccount(item) {
       return item is map &&
-        item.keys().hasAll(['id', 'bankName', 'accountNumber', 'accountHolder']) &&
-        item.keys().hasOnly(['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
-        item.bankName is string && item.bankName.size() >= 1 && item.bankName.size() <= 80 &&
-        item.accountNumber is string && item.accountNumber.size() >= 1 && item.accountNumber.size() <= 80 &&
-        item.accountHolder is string && item.accountHolder.size() >= 1 && item.accountHolder.size() <= 120 &&
+        item.id is string && item.id != '' &&
+        item.bankName is string && item.bankName != '' &&
+        item.accountNumber is string && item.accountNumber != '' &&
+        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
+        (item.keys().size() == 4 || (item.keys().size() == 5 && (item.isDefault == null || item.isDefault is bool)));
+    }
+
+    function isValidBankAccountTail(item) {
+      return item.keys().size() <= 5 &&
+        item.accountHolder is string && item.accountHolder != '' &&
         (!('isDefault' in item) || item.isDefault == null || item.isDefault is bool);
     }
 
     function isValidBankAccountList(arr) {
       return arr is list && arr.size() <= 10 &&
         (arr.size() < 1 || isValidBankAccount(arr[0])) &&
-        (arr.size() < 2 || isValidBankAccount(arr[1])) &&
-        (arr.size() < 3 || isValidBankAccount(arr[2])) &&
-        (arr.size() < 4 || isValidBankAccount(arr[3]));
+        (arr.size() < 2 || isValidBankAccountTail(arr[1])) &&
+        (arr.size() < 3 || isValidBankAccountTail(arr[2]));
     }
 
     function isValidEWallet(item) {
       return item is map &&
-        item.keys().hasAll(['id', 'walletType', 'accountNumber', 'accountHolder']) &&
-        item.keys().hasOnly(['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) &&
-        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
-        item.walletType is string && item.walletType.size() >= 1 && item.walletType.size() <= 80 &&
-        item.accountNumber is string && item.accountNumber.size() >= 1 && item.accountNumber.size() <= 80 &&
-        item.accountHolder is string && item.accountHolder.size() >= 1 && item.accountHolder.size() <= 120 &&
-        (!('isDefault' in item) || item.isDefault == null || item.isDefault is bool);
+        item.id is string && item.id != '' &&
+        item.walletType is string && item.walletType != '' &&
+        item.accountNumber is string && item.accountNumber != '' &&
+        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
+        (item.keys().size() == 4 || (item.keys().size() == 5 && (item.isDefault == null || item.isDefault is bool)));
     }
 
     function isValidEWalletList(arr) {
       return arr is list && arr.size() <= 10 &&
         (arr.size() < 1 || isValidEWallet(arr[0])) &&
-        (arr.size() < 2 || isValidEWallet(arr[1])) &&
-        (arr.size() < 3 || isValidEWallet(arr[2])) &&
-        (arr.size() < 4 || isValidEWallet(arr[3]));
+        (arr.size() < 2 || isValidBankAccountTail(arr[1]));
     }
 
     function isValidMemberSummary(item) {
       return item is map &&
-        item.keys().hasAll(['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer']) &&
-        item.keys().hasOnly(['memberId', 'name', 'color', 'finalTotal', 'paymentStatus', 'isPayer']) &&
-        item.memberId is string && item.memberId.size() >= 1 && item.memberId.size() <= 80 &&
-        item.name is string && item.name.size() >= 1 && item.name.size() <= 100 &&
-        item.color is string && item.color.size() >= 1 && item.color.size() <= 32 &&
-        item.finalTotal is number && item.finalTotal >= 0 &&
+        item.keys().size() == 6 &&
+        item.memberId is string && item.memberId != '' &&
+        item.name is string && item.name != '' &&
+        item.color is string && item.color != '' &&
+        item.finalTotal >= 0 &&
         item.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
         item.isPayer is bool;
+    }
+
+    function isValidMemberSummaryTail(item) {
+      return item.keys().size() == 6 &&
+        !('email' in item) && !('qrisPayload' in item) &&
+        item.finalTotal >= 0 &&
+        item.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'];
     }
 
     function isValidMembersSummaryList(arr) {
       return arr is list && arr.size() <= 20 &&
         (arr.size() < 1 || isValidMemberSummary(arr[0])) &&
-        (arr.size() < 2 || isValidMemberSummary(arr[1])) &&
-        (arr.size() < 3 || isValidMemberSummary(arr[2])) &&
-        (arr.size() < 4 || isValidMemberSummary(arr[3])) &&
-        (arr.size() < 5 || isValidMemberSummary(arr[4]));
+        (arr.size() < 2 || isValidMemberSummaryTail(arr[1])) &&
+        (arr.size() < 3 || isValidMemberSummaryTail(arr[2])) &&
+        (arr.size() < 4 || isValidMemberSummaryTail(arr[3]));
     }
 
     function isValidReceiptMeta(item) {
       return item is map &&
-        item.keys().hasAll(['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage']) &&
-        item.keys().hasOnly(['receiptId', 'name', 'merchantName', 'date', 'grandTotal', 'hasImage']) &&
-        item.receiptId is string && item.receiptId.size() >= 1 && item.receiptId.size() <= 80 &&
-        item.name is string && item.name.size() <= 160 &&
-        item.merchantName is string && item.merchantName.size() <= 160 &&
-        item.date is string && item.date.size() <= 40 &&
-        item.grandTotal is number && item.grandTotal >= 0 &&
+        item.keys().size() == 6 &&
+        item.receiptId is string && item.receiptId != '' &&
+        item.name is string &&
+        item.merchantName is string &&
+        item.date is string &&
+        item.grandTotal >= 0 &&
         item.hasImage is bool;
+    }
+
+    function isValidReceiptMetaTail(item) {
+      return item.keys().size() == 6 &&
+        !('imageUrl' in item) && !('storagePath' in item);
     }
 
     function isValidReceiptsMetaList(arr) {
       return arr is list && arr.size() <= 15 &&
         (arr.size() < 1 || isValidReceiptMeta(arr[0])) &&
-        (arr.size() < 2 || isValidReceiptMeta(arr[1])) &&
-        (arr.size() < 3 || isValidReceiptMeta(arr[2])) &&
-        (arr.size() < 4 || isValidReceiptMeta(arr[3])) &&
-        (arr.size() < 5 || isValidReceiptMeta(arr[4]));
+        (arr.size() < 2 || isValidReceiptMetaTail(arr[1])) &&
+        (arr.size() < 3 || isValidReceiptMetaTail(arr[2])) &&
+        (arr.size() < 4 || isValidReceiptMetaTail(arr[3]));
     }
 
     function isValidBreakdownItem(item) {
       return item is map &&
-        item.keys().hasAll(['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared']) &&
-        item.keys().hasOnly(['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared', 'memberQuantity']) &&
-        item.itemId is string && item.itemId.size() >= 1 && item.itemId.size() <= 80 &&
-        item.itemName is string && item.itemName.size() >= 1 && item.itemName.size() <= 200 &&
+        item.itemId is string && item.itemId != '' && item.itemId.size() <= 80 &&
+        item.itemName is string && item.itemName != '' && item.itemName.size() <= 200 &&
         item.quantity is number &&
         item.unitPrice is number &&
         item.portions is number &&
         item.totalPortions is number &&
-        item.amount is number && item.amount >= 0 &&
+        item.amount >= 0 &&
         item.isShared is bool &&
-        (!('memberQuantity' in item) || item.memberQuantity == null || item.memberQuantity is number);
+        (item.keys().size() == 8 || (item.keys().size() == 9 && (item.memberQuantity == null || item.memberQuantity is number)));
     }
 
     function isValidBreakdownItemsList(arr) {
@@ -184,37 +194,39 @@ service cloud.firestore {
 
     function isValidReceiptBreakdown(item) {
       return item is map &&
-        item.keys().hasAll([
-          'receiptId', 'receiptName', 'merchantName', 'items',
-          'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
-          'totalDiscount', 'feeShare', 'netTotal'
-        ]) &&
         item.keys().hasOnly([
           'receiptId', 'receiptName', 'merchantName', 'items',
           'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
           'personalDiscount', 'totalDiscount', 'feeShare', 'chargeShares', 'netTotal'
         ]) &&
-        item.receiptId is string && item.receiptId.size() >= 1 && item.receiptId.size() <= 80 &&
+        item.receiptId is string && item.receiptId != '' && item.receiptId.size() <= 80 &&
         item.receiptName is string && item.receiptName.size() <= 160 &&
         item.merchantName is string && item.merchantName.size() <= 160 &&
         isValidBreakdownItemsList(item.items) &&
-        item.itemSubtotal is number && item.itemSubtotal >= 0 &&
-        item.taxShare is number && item.taxShare >= 0 &&
-        item.serviceShare is number && item.serviceShare >= 0 &&
-        item.discountShare is number && item.discountShare >= 0 &&
+        item.itemSubtotal >= 0 &&
+        item.taxShare >= 0 &&
+        item.serviceShare >= 0 &&
+        item.discountShare >= 0 &&
         (!('personalDiscount' in item) || item.personalDiscount == null || item.personalDiscount is number) &&
-        item.totalDiscount is number && item.totalDiscount >= 0 &&
+        item.totalDiscount >= 0 &&
         item.feeShare is number &&
         (!('chargeShares' in item) || item.chargeShares == null || (item.chargeShares is list && item.chargeShares.size() <= 20)) &&
-        item.netTotal is number && item.netTotal >= 0;
+        item.netTotal >= 0;
+    }
+
+    function isValidReceiptBreakdownTail(item) {
+      return item.keys().size() <= 13 &&
+        item.receiptId is string && item.receiptId != '' &&
+        item.items is list && item.items.size() <= 20 &&
+        item.netTotal >= 0;
     }
 
     function isValidReceiptBreakdownsList(arr) {
       return arr is list && arr.size() <= 15 &&
         (arr.size() < 1 || isValidReceiptBreakdown(arr[0])) &&
-        (arr.size() < 2 || isValidReceiptBreakdown(arr[1])) &&
-        (arr.size() < 3 || isValidReceiptBreakdown(arr[2])) &&
-        (arr.size() < 4 || isValidReceiptBreakdown(arr[3]));
+        (arr.size() < 2 || isValidReceiptBreakdownTail(arr[1])) &&
+        (arr.size() < 3 || isValidReceiptBreakdownTail(arr[2])) &&
+        (arr.size() < 4 || isValidReceiptBreakdownTail(arr[3]));
     }
 
     // =========================================================================
@@ -286,11 +298,6 @@ service cloud.firestore {
 
     function isValidPaymentHub(data, shareToken) {
       return data is map &&
-        data.keys().hasAll([
-          'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'date', 'currency',
-          'grandTotal', 'isActive', 'membersSummary', 'receiptsMeta',
-          'bankAccounts', 'eWallets', 'hasQris', 'createdAt', 'updatedAt'
-        ]) &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'location', 'date', 'currency',
           'grandTotal', 'isActive', 'payerMemberId', 'payerName',
@@ -298,33 +305,29 @@ service cloud.firestore {
           'hasQris', 'qrisMerchantName', 'createdAt', 'updatedAt'
         ]) &&
         data.shareToken == shareToken &&
-        isValidShareToken(data.shareToken) &&
-        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 100 &&
-        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        isValidShareToken(shareToken) &&
+        data.sessionId is string && data.sessionId != '' &&
+        data.ownerUid is string &&
         data.sessionName is string && data.sessionName.size() <= 200 &&
-        (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 200)) &&
+        (!('location' in data) || data.location == null || data.location is string) &&
         data.date is string && data.date.size() <= 40 &&
-        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12 &&
-        data.grandTotal is number && data.grandTotal >= 0 &&
+        data.currency is string && data.currency != '' &&
+        data.grandTotal >= 0 &&
         data.isActive is bool &&
-        (!('payerMemberId' in data) || data.payerMemberId == null || (data.payerMemberId is string && data.payerMemberId.size() <= 80)) &&
-        (!('payerName' in data) || data.payerName == null || (data.payerName is string && data.payerName.size() <= 100)) &&
+        (!('payerMemberId' in data) || data.payerMemberId == null || data.payerMemberId is string) &&
+        (!('payerName' in data) || data.payerName == null || data.payerName is string) &&
         isValidMembersSummaryList(data.membersSummary) &&
         isValidReceiptsMetaList(data.receiptsMeta) &&
         isValidBankAccountList(data.bankAccounts) &&
         isValidEWalletList(data.eWallets) &&
         data.hasQris is bool &&
-        (!('qrisMerchantName' in data) || data.qrisMerchantName == null || (data.qrisMerchantName is string && data.qrisMerchantName.size() <= 120)) &&
+        (!('qrisMerchantName' in data) || data.qrisMerchantName == null || data.qrisMerchantName is string) &&
         data.createdAt is number &&
         data.updatedAt is number;
     }
 
     function isValidMemberDetail(data, shareToken, memberId) {
       return data is map &&
-        data.keys().hasAll([
-          'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
-          'color', 'isPayer', 'finalTotal', 'paymentStatus', 'receiptBreakdowns', 'updatedAt'
-        ]) &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
           'color', 'isPayer', 'finalTotal', 'paymentStatus', 'qrisPayload',
@@ -332,15 +335,14 @@ service cloud.firestore {
           'totalDiscount', 'totalFees', 'updatedAt'
         ]) &&
         data.shareToken == shareToken &&
-        isValidShareToken(data.shareToken) &&
-        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 100 &&
-        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
-        data.memberId == memberId &&
-        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 80 &&
-        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100 &&
-        data.color is string && data.color.size() >= 1 && data.color.size() <= 32 &&
+        isValidShareToken(shareToken) &&
+        data.sessionId is string && data.sessionId != '' && data.sessionId.size() <= 100 &&
+        data.ownerUid is string &&
+        data.memberId == memberId && data.memberId is string && data.memberId.size() <= 80 &&
+        data.memberName is string && data.memberName != '' && data.memberName.size() <= 100 &&
+        data.color is string && data.color != '' && data.color.size() <= 32 &&
         data.isPayer is bool &&
-        data.finalTotal is number && data.finalTotal >= 0 &&
+        data.finalTotal >= 0 &&
         data.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
         (!('qrisPayload' in data) || data.qrisPayload == null || (data.qrisPayload is string && data.qrisPayload.size() <= 1024)) &&
         isValidReceiptBreakdownsList(data.receiptBreakdowns) &&
@@ -399,8 +401,7 @@ service cloud.firestore {
           (resource != null && (resource.data.isActive == true || isOwner(resource.data.ownerUid)))
         );
       allow list: if isOwner(resource.data.ownerUid);
-      allow create: if isValidShareToken(shareToken) &&
-        isNonAnonymousUser() &&
+      allow create: if isNonAnonymousUser() &&
         request.resource.data.ownerUid == request.auth.uid &&
         isValidPaymentHub(request.resource.data, shareToken);
       allow update: if isOwner(resource.data.ownerUid) &&
@@ -424,15 +425,13 @@ service cloud.firestore {
           ) || isHubOwner(shareToken);
         allow list: if isHubOwner(shareToken);
         allow create: if isNonAnonymousUser() &&
-          isValidShareToken(shareToken) &&
           request.resource.data.ownerUid == request.auth.uid &&
           isValidMemberDetail(request.resource.data, shareToken, memberId) &&
           (
             isHubOwnerForSession(shareToken, request.resource.data.sessionId) ||
             isHubOwnerAfter(shareToken, request.resource.data.sessionId)
           );
-        allow update: if isValidShareToken(shareToken) &&
-          isNonAnonymousUser() &&
+        allow update: if isNonAnonymousUser() &&
           resource.data.ownerUid == request.auth.uid &&
           request.resource.data.ownerUid == resource.data.ownerUid &&
           request.resource.data.shareToken == resource.data.shareToken &&

@@ -1306,11 +1306,97 @@ async function runPayloadReproductionTests() {
   console.log('PASS: Regression 13, 14 & 15 - Exact 4m/4r/3b/2w session CREATE passes while unauth/anon/non-owner and index [1..3] violations are denied');
 }
 
+async function runExpressionBudgetAudit(firestoreRules: string) {
+  const pluginMod: any = await import('@firebase/eslint-plugin-security-rules');
+  const plugin = pluginMod.default || pluginMod;
+  const parsed = plugin.parser.parseForESLint(firestoreRules);
+  const EXPR_NODES = new Set([
+    'LogicalAndExpressionContext',
+    'LogicalOrExpressionContext',
+    'EqualityExpressionContext',
+    'RelationalExpressionContext',
+    'ExprInExpressionContext',
+    'ExprIsTypeIdExpressionContext',
+    'NotExpressionContext',
+    'FunctionCallSimpleExpressionContext',
+    'MemberFunctionCallSimpleExpressionContext',
+    'IdMemberFunctionCallSimpleExpressionContext',
+    'MemberLookupSimpleExpressionContext',
+    'ListLookupSimpleExpressionContext',
+    'ListSimpleExpressionContext',
+    'LiteralExpressionContext',
+    'VariableSimpleExpressionContext',
+    'PathSimpleExpressionContext',
+  ]);
+  const fns: Record<string, number> = {};
+  function walk(n: any) {
+    if (!n) return;
+    if (n.constructor?.name === 'FunctionDeclarationContext') {
+      const fnName = n.children?.[1]?.getText?.();
+      let count = 0;
+      const countNodes = (x: any) => {
+        if (!x) return;
+        if (EXPR_NODES.has(x.constructor?.name || '')) count++;
+        if (x.children) x.children.forEach(countNodes);
+      };
+      countNodes(n);
+      if (fnName) fns[fnName] = count;
+    }
+    if (n.children) n.children.forEach(walk);
+  }
+  walk(parsed.services.tree);
+
+  const hubCreateMax =
+    13 +
+    10 +
+    fns.isValidPaymentHub +
+    fns.isValidShareToken +
+    (fns.isValidMembersSummaryList + fns.isValidMemberSummary + 3 * fns.isValidMemberSummaryTail) +
+    (fns.isValidReceiptsMetaList + fns.isValidReceiptMeta + 3 * fns.isValidReceiptMetaTail) +
+    (fns.isValidBankAccountList + fns.isValidBankAccount + 2 * fns.isValidBankAccountTail) +
+    (fns.isValidEWalletList + fns.isValidEWallet + 1 * fns.isValidBankAccountTail);
+  const hubUpdateMax = hubCreateMax + 55;
+  const detailCreateMax =
+    13 +
+    10 +
+    25 +
+    fns.isHubOwnerAfter +
+    fns.isValidHubParentData +
+    fns.isValidMemberDetail +
+    fns.isValidShareToken +
+    (fns.isValidReceiptBreakdownsList +
+      fns.isValidReceiptBreakdown +
+      fns.isValidBreakdownItemsList +
+      fns.isValidBreakdownItem +
+      3 * fns.isValidReceiptBreakdownTail);
+  const sessMax =
+    13 +
+    12 +
+    fns.isValidSession +
+    2 * fns.isNonEmptyString +
+    fns.isStringBounded +
+    8 * fns.isOptionalString +
+    fns.isOptionalBool +
+    3 * fns.isOptionalMap +
+    2 * fns.isOptionalListBounded +
+    (fns.isValidBankAccountList + fns.isValidBankAccount + 2 * fns.isValidBankAccountTail) +
+    (fns.isValidEWalletList + fns.isValidEWallet + 1 * fns.isValidBankAccountTail);
+
+  assert.ok(hubCreateMax <= 850, `hubCreateMax (${hubCreateMax}) exceeds 850 safety cap`);
+  assert.ok(hubUpdateMax <= 900, `hubUpdateMax (${hubUpdateMax}) exceeds 900 safety cap`);
+  assert.ok(detailCreateMax <= 750, `detailCreateMax (${detailCreateMax}) exceeds 750 safety cap`);
+  assert.ok(sessMax <= 850, `sessMax (${sessMax}) exceeds 850 safety cap`);
+  console.log(
+    `PASS: Expression budget audit (hubCreateMax=${hubCreateMax}, hubUpdateMax=${hubUpdateMax}, detailCreateMax=${detailCreateMax}, sessMax=${sessMax})`
+  );
+}
+
 async function main() {
   const firestoreRules = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
   const databaseRules = fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8');
   const serverTs = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
   runStaticRulesAudit(firestoreRules, databaseRules, serverTs);
+  await runExpressionBudgetAudit(firestoreRules);
   runRegressionScenarios();
   await runPayloadReproductionTests();
 }

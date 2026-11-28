@@ -319,12 +319,18 @@ function buildFirestoreRestHeaders(
   return headers;
 }
 
-async function createFirestoreRestError(resp: Response, stageLabel: string): Promise<Error & { code?: string; isDefinitiveRuleOrAuthError?: boolean }> {
+async function createFirestoreRestError(
+  resp: Response,
+  stageLabel: string
+): Promise<Error & { code?: string; isDefinitiveRuleOrAuthError?: boolean; details?: unknown }> {
   const body = await resp.json().catch(() => ({}));
   const apiErr = Array.isArray(body) ? body[0]?.error : body?.error;
   const statusStr = String(apiErr?.status || '').toUpperCase();
   const message = String(apiErr?.message || resp.statusText || `HTTP ${resp.status} saat ${stageLabel}`);
   const err: any = new Error(message);
+  if (apiErr?.details) {
+    err.details = apiErr.details;
+  }
 
   if (resp.status === 403 || statusStr === 'PERMISSION_DENIED') {
     err.code = 'permission-denied';
@@ -2976,7 +2982,9 @@ export const PaymentHubService = {
         }
       };
 
-      const parseTokenClaimsForDiag = (jwt: string): { summary: string; provider?: string; sub?: string } => {
+      const parseTokenClaimsForDiag = (
+        jwt: string
+      ): { summary: string; provider?: string; sub?: string; exp?: number } => {
         try {
           const parts = jwt.split('.');
           if (parts.length < 2) return { summary: 'jwt=invalid' };
@@ -2985,12 +2993,14 @@ export const PaymentHubService = {
           const payload = JSON.parse(atob(padded));
           const provider = String(payload?.firebase?.sign_in_provider || 'none');
           const sub = typeof payload?.sub === 'string' ? payload.sub : '';
+          const exp = typeof payload?.exp === 'number' ? payload.exp : undefined;
           const subMatch = sub === user.uid;
           const audMatch = payload?.aud === firebaseProjectId;
           return {
             summary: `provider=${provider}; subMatch=${subMatch}; audMatch=${audMatch}`,
             provider,
             sub,
+            exp,
           };
         } catch {
           return { summary: 'jwt=unreadable' };
@@ -3011,19 +3021,18 @@ export const PaymentHubService = {
           },
         };
 
-        let useSdkForDetails = false;
         try {
           await firestoreRestCommitWrites({
             writes: [hubWriteOp],
             idToken: activeToken,
             appCheckToken,
-            timeoutMs: 10000,
+            timeoutMs: 8000,
             stageLabel: `membuat dokumen Payment Hub (${shareToken.slice(0, 8)}...)`,
           });
         } catch (hubErr: any) {
           let restCreateDiag = 'skipped';
           let restCreatedOk = false;
-          if (!existingHubData) {
+          if (!existingHubData && hubErr?.code !== 'unauthenticated') {
             try {
               await firestoreRestCreateDoc({
                 collectionId: PAYMENT_HUBS_COLLECTION,
@@ -3031,7 +3040,7 @@ export const PaymentHubService = {
                 fields: hubFields,
                 idToken: activeToken,
                 appCheckToken,
-                timeoutMs: 10000,
+                timeoutMs: 8000,
                 stageLabel: `membuat dokumen Payment Hub via REST CREATE (${shareToken.slice(0, 8)}...)`,
               });
               restCreateDiag = 'ok';
@@ -3042,112 +3051,33 @@ export const PaymentHubService = {
           }
 
           if (!restCreatedOk) {
-            // Try Firestore Web SDK setDoc in case REST :commit & REST CREATE differ on this database/session
-            const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
-            try {
-              await withTimeout(
-                setDoc(hubRef, targetHub, { merge: false }),
-                12000,
-                `membuat dokumen Payment Hub via SDK (${shareToken.slice(0, 8)}...)`
-              );
-              useSdkForDetails = true;
-            } catch (sdkHubErr: any) {
-              const authEmail = user.email ? ` (${user.email})` : '';
-              const claimsInfo = parseTokenClaimsForDiag(activeToken);
-              const sdkCode = sdkHubErr?.code || sdkHubErr?.message || 'unknown';
-              const hubKeys = Object.keys(targetHub).sort().join(',');
-              const ruleDiag = diagnosePaymentHubCreateRules(targetHub, targetDetails, {
-                uid: user.uid,
-                provider: claimsInfo.provider,
-                tokenUid: claimsInfo.sub,
-              });
-              const sessProbe = await firestoreRestGetDoc({
-                collectionId: 'sessions',
-                docId: session.id,
-                idToken: activeToken,
-                appCheckToken,
-                timeoutMs: 3500,
-                stageLabel: 'probe sesi Firestore',
-              })
-                .then((d) => (d ? 'ok' : '404'))
-                .catch((e: any) => e?.code || 'err');
-              const diagDetail =
-                `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
-                `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; sess=${sessProbe}; ${claimsInfo.summary}; ` +
-                `restCreate=${restCreateDiag}; sdk=${sdkCode}; ruleParity=${ruleDiag.summary}; ` +
-                `keyCount=${ruleDiag.checkedCounts.hubKeys}; keys=${hubKeys}; uidMatch=${targetHub.ownerUid === user.uid}; ` +
-                `tokMatch=${targetHub.shareToken === shareToken}; sessionId=${targetHub.sessionId}; ` +
-                `members=${targetHub.membersSummary.length}; receipts=${targetHub.receiptsMeta.length}; ` +
-                `banks=${targetHub.bankAccounts.length}; wallets=${targetHub.eWallets.length}; ` +
-                `curr=${targetHub.currency}; total=${targetHub.grandTotal}; ` +
-                `uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
-              const taggedHubErr: any = new Error(diagDetail);
-              taggedHubErr.code = hubErr?.code || sdkHubErr?.code || 'permission-denied';
-              taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
-              throw taggedHubErr;
-            }
+            const authEmail = user.email ? ` (${user.email})` : '';
+            const claimsInfo = parseTokenClaimsForDiag(activeToken);
+            const hubKeys = Object.keys(targetHub).sort().join(',');
+            const ruleDiag = diagnosePaymentHubCreateRules(targetHub, targetDetails, {
+              uid: user.uid,
+              provider: claimsInfo.provider,
+              tokenUid: claimsInfo.sub,
+            });
+            const diagDetail =
+              `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
+              `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; ${claimsInfo.summary}; ` +
+              `restCreate=${restCreateDiag}; ruleParity=${ruleDiag.summary}; ` +
+              `keyCount=${ruleDiag.checkedCounts.hubKeys}; keys=${hubKeys}; uidMatch=${targetHub.ownerUid === user.uid}; ` +
+              `tokMatch=${targetHub.shareToken === shareToken}; sessionId=${targetHub.sessionId}; ` +
+              `members=${targetHub.membersSummary.length}; receipts=${targetHub.receiptsMeta.length}; ` +
+              `banks=${targetHub.bankAccounts.length}; wallets=${targetHub.eWallets.length}; ` +
+              `curr=${targetHub.currency}; total=${targetHub.grandTotal}; ` +
+              `uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
+            const taggedHubErr: any = new Error(diagDetail);
+            taggedHubErr.code = hubErr?.code || 'permission-denied';
+            taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
+            throw taggedHubErr;
           }
         }
 
         const validIds = new Set(targetDetails.map((d) => d.memberId));
         const filteredStale = staleIds.filter((id) => id && !validIds.has(id));
-
-        if (useSdkForDetails) {
-          const sdkOps: Array<{ memberId: string; kind: 'set'; detail: PublicMemberPaymentDetail } | { memberId: string; kind: 'del'; id: string }> = [
-            ...targetDetails.map((detail) => ({ memberId: detail.memberId, kind: 'set' as const, detail })),
-            ...filteredStale.map((id) => ({ memberId: `delete:${id}`, kind: 'del' as const, id })),
-          ];
-          for (let i = 0; i < sdkOps.length; i += 4) {
-            const slice = sdkOps.slice(i, i + 4);
-            const batch = writeBatch(db);
-            for (const op of slice) {
-              const detailRef = doc(
-                db,
-                PAYMENT_HUBS_COLLECTION,
-                shareToken,
-                'member_details',
-                op.kind === 'set' ? op.detail.memberId : op.id
-              );
-              if (op.kind === 'set') {
-                batch.set(detailRef, op.detail, { merge: false });
-              } else {
-                batch.delete(detailRef);
-              }
-            }
-            try {
-              await withTimeout(
-                batch.commit(),
-                12000,
-                `menyimpan rincian anggota via SDK (${i + 1}-${i + slice.length}/${sdkOps.length})`
-              );
-            } catch {
-              for (const op of slice) {
-                const detailRef = doc(
-                  db,
-                  PAYMENT_HUBS_COLLECTION,
-                  shareToken,
-                  'member_details',
-                  op.kind === 'set' ? op.detail.memberId : op.id
-                );
-                try {
-                  if (op.kind === 'set') {
-                    await withTimeout(setDoc(detailRef, op.detail, { merge: false }), 10000, `simpan anggota ${op.memberId}`);
-                  } else {
-                    await withTimeout(deleteDoc(detailRef), 10000, `hapus anggota ${op.memberId}`);
-                  }
-                } catch (singleErr: any) {
-                  const detailObj = targetDetails.find((d) => d.memberId === op.memberId);
-                  const diagDetail = `${singleErr?.message || 'Missing or insufficient permissions.'} [tahap=member_details_sdk/${op.memberId}; breakdowns=${detailObj?.receiptBreakdowns?.length ?? 0}; total=${detailObj?.finalTotal ?? 0}; db=${firestoreDatabaseId}]`;
-                  const taggedDetailErr: any = new Error(diagDetail);
-                  taggedDetailErr.code = singleErr?.code || 'permission-denied';
-                  taggedDetailErr.isDefinitiveRuleOrAuthError = true;
-                  throw taggedDetailErr;
-                }
-              }
-            }
-          }
-          return;
-        }
 
         const detailOps: Array<{ memberId: string; op: FirestoreRestCommitWrite }> = targetDetails.map(
           (detail) => ({
@@ -3301,11 +3231,15 @@ export const PaymentHubService = {
             }
 
             if (!committed && restErr?.code === 'permission-denied') {
-              // Refresh Google ID token once and inspect whether sequential write (hub first, then member_details)
-              // succeeds or pinpoints a legacy doc / specific member rule failure.
-              const refreshedOnPerm = await FirebaseService.getIdToken(true).catch(() => null);
-              if (refreshedOnPerm) {
-                idToken = refreshedOnPerm;
+              // Refresh ID token only if missing exp or expiring within 60s
+              const claims = parseTokenClaimsForDiag(idToken!);
+              const isNearExpiry =
+                typeof claims.exp !== 'number' || claims.exp * 1000 - Date.now() < 60_000;
+              if (isNearExpiry) {
+                const refreshed = await FirebaseService.getIdToken(true).catch(() => null);
+                if (refreshed) {
+                  idToken = refreshed;
+                }
               }
 
               const canSelfHealLegacy = Boolean(
