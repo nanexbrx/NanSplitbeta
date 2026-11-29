@@ -264,7 +264,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               return (
                 <div
                   key={session.id}
-                  className="bg-white hover:bg-slate-50/80 border border-slate-200 rounded-xl p-4 transition-all flex items-center justify-between gap-3 group shadow-xs cursor-pointer"
+                  className="bg-white hover:bg-slate-50/80 border border-slate-200 rounded-xl p-4 transition-colors flex items-center justify-between gap-3 group shadow-xs cursor-pointer"
                   onClick={() => onResumeSession(session)}
                 >
                   <div className="min-w-0 flex-1 space-y-1">
@@ -359,7 +359,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Delete Confirmation Modal (100% Reliable without window.confirm) */}
       {sessionToDelete && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-start justify-between">
               <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">

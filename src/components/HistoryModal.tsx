@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { X, Calendar, Users, Trash2, Receipt, AlertTriangle, Lock, Loader2, AlertCircle } from 'lucide-react';
 import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
@@ -20,8 +20,17 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const [sessionToDelete, setSessionToDelete] = useState<BillSession | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const sessionTotals = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of sessions) {
+      map.set(s.id, calculateSessionBill(s, { skipQris: true }).grandTotal);
+    }
+    return map;
+  }, [sessions]);
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 max-h-[85vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
@@ -50,7 +59,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <div className="p-8 text-center text-slate-400 text-xs">No saved split bills yet.</div>
           ) : (
             sessions.map((session) => {
-              const calc = calculateSessionBill(session);
+              const sessionTotal = sessionTotals.get(session.id) ?? 0;
 
               return (
                 <div
@@ -59,7 +68,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     onSelectSession(session);
                     onClose();
                   }}
-                  className="bg-white hover:bg-indigo-50/30 border border-slate-200 hover:border-indigo-300 rounded-lg p-3 transition-all flex items-center justify-between gap-3 cursor-pointer group shadow-xs"
+                  className="bg-white hover:bg-indigo-50/30 border border-slate-200 hover:border-indigo-300 rounded-lg p-3 transition-colors flex items-center justify-between gap-3 cursor-pointer group shadow-xs"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -90,7 +99,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
                   <div className="text-right shrink-0 flex items-center gap-2">
                     <div className="text-sm font-bold text-slate-900">
-                      {formatCurrency(calc.grandTotal, session.currency)}
+                      {formatCurrency(sessionTotal, session.currency)}
                     </div>
 
                     <button
@@ -114,7 +123,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
         {/* Delete Confirmation in HistoryModal */}
         {sessionToDelete && (
-          <div className="absolute inset-0 z-20 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 rounded-2xl">
+          <div className="absolute inset-0 z-20 bg-slate-950/75 flex items-center justify-center p-4 rounded-2xl">
             <div className="bg-white rounded-xl max-w-xs w-full p-4 shadow-xl border border-slate-200 space-y-3">
               <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
                 <AlertTriangle className="w-4 h-4" />

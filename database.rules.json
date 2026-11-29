@@ -67,7 +67,10 @@
                 "memberName": { ".validate": "newData.isString()" },
                 "visitorUid": { ".validate": "newData.isString()" },
                 "slotId": { ".validate": "newData.isString()" },
-                "imageDataUrl": { ".validate": "newData.isString()" },
+                "imageDataUrl": {
+                  ".read": "root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true || (auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous')))",
+                  ".validate": "newData.isString()"
+                },
                 "mimeType": { ".validate": "newData.isString()" },
                 "sizeBytes": { ".validate": "newData.isNumber()" },
                 "payloadSha256": { ".validate": "newData.isString()" },
@@ -100,6 +103,24 @@
                 "$other": { ".validate": false }
               }
             }
+          }
+        }
+      }
+    },
+
+    "hub_proof_refs": {
+      "$ownerUid": {
+        "$shareToken": {
+          ".read": "root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true || (auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous')",
+          "$memberId": {
+            ".write": "((auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous') || (auth != null && root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/isActive').val() === true && root.child('hub_registry/' + $ownerUid + '/' + $shareToken + '/members/' + $memberId).val() === true && newData.child('visitorUid').val() === auth.uid && newData.child('status').val() === 'pending_review' && (!data.exists() || newData.child('submittedAt').val() >= data.child('submittedAt').val()))) && $shareToken.matches(/^[A-Za-z0-9_-]{32,64}$/)",
+            ".validate": "newData.hasChildren(['proofId', 'visitorUid', 'slotId', 'status', 'submittedAt']) && newData.child('proofId').isString() && newData.child('proofId').val().matches(/^prf_[A-Za-z0-9_-]{12,80}$/) && newData.child('visitorUid').isString() && newData.child('visitorUid').val().length >= 1 && newData.child('visitorUid').val().length <= 128 && (newData.child('slotId').val() === 'slot_1' || newData.child('slotId').val() === 'slot_2' || newData.child('slotId').val() === 'slot_3') && (newData.child('status').val() === 'pending_review' || newData.child('status').val() === 'approved' || newData.child('status').val() === 'rejected') && newData.child('submittedAt').isNumber()",
+            "proofId": { ".validate": "newData.isString()" },
+            "visitorUid": { ".validate": "newData.isString()" },
+            "slotId": { ".validate": "newData.isString()" },
+            "status": { ".validate": "newData.isString()" },
+            "submittedAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
           }
         }
       }

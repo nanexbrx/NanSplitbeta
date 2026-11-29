@@ -12,6 +12,8 @@
         "currency": { "type": "string" },
         "members": { "type": "array" },
         "receipts": { "type": "array" },
+        "memberGlobalDiscounts": { "type": "object" },
+        "globalDiscount": { "type": "number" },
         "payerMemberId": { "type": "string" },
         "merchantQrisPayload": { "type": "string" },
         "merchantQrisInfo": { "type": "object" },
@@ -67,6 +69,10 @@
         "location": { "type": "string" },
         "date": { "type": "string" },
         "currency": { "type": "string" },
+        "preGlobalGrandTotal": { "type": "number" },
+        "receiptDiscountTotal": { "type": "number" },
+        "globalDiscount": { "type": "number" },
+        "totalDiscount": { "type": "number" },
         "grandTotal": { "type": "number" },
         "isActive": { "type": "boolean" },
         "payerMemberId": { "type": "string" },
@@ -110,6 +116,8 @@
         "memberName": { "type": "string" },
         "color": { "type": "string" },
         "isPayer": { "type": "boolean" },
+        "preGlobalTotal": { "type": "number" },
+        "globalDiscountShare": { "type": "number" },
         "finalTotal": { "type": "number" },
         "paymentStatus": { "type": "string" },
         "qrisPayload": { "type": "string" },
@@ -194,6 +202,19 @@
         "aiHintStatus",
         "submittedAt"
       ]
+    },
+    "rtdb_hub_proof_refs": {
+      "title": "Public Transfer Proof Pointers (Firebase RTDB)",
+      "description": "Lightweight non-PII pointer index at /hub_proof_refs/{ownerUid}/{shareToken}/{memberId} pointing to latest proof image slot",
+      "type": "object",
+      "properties": {
+        "proofId": { "type": "string" },
+        "visitorUid": { "type": "string" },
+        "slotId": { "type": "string" },
+        "status": { "type": "string" },
+        "submittedAt": { "type": "number" }
+      },
+      "required": ["proofId", "visitorUid", "slotId", "status", "submittedAt"]
     }
   },
   "firestore": {

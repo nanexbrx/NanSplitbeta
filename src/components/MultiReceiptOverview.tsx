@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, FileText } from 'lucide-react';
 import { BillSession, Receipt } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateReceiptBill } from '../services/calculationEngine';
-import { ReceiptPhotoModal } from './ReceiptPhotoModal';
+
+const ReceiptPhotoModal = lazy(() =>
+  import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
+);
 
 interface MultiReceiptOverviewProps {
   session: BillSession;
@@ -31,7 +34,23 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
   const receipts = session.receipts || [];
   const members = session.members || [];
 
-  const grandTotal = receipts.reduce((sum, r) => sum + (r.grandTotal || 0), 0);
+  const { grandTotal, unassignedByReceipt } = useMemo(() => {
+    let total = 0;
+    const unassigned = new Map<string, number>();
+    for (const r of receipts) {
+      total += r.grandTotal || 0;
+      unassigned.set(r.id, calculateReceiptBill(r, members).unallocatedItemsCount);
+    }
+    return { grandTotal: total, unassignedByReceipt: unassigned };
+  }, [receipts, members]);
+
+  const sessionTotalBillDiscount = useMemo(() => {
+    const perMemberSum = Object.values<number>(session.memberGlobalDiscounts || {}).reduce<number>(
+      (sum, v) => sum + Math.max(0, Number(v) || 0),
+      0
+    );
+    return perMemberSum > 0 ? perMemberSum : Math.max(0, Number(session.globalDiscount) || 0);
+  }, [session.memberGlobalDiscounts, session.globalDiscount]);
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
@@ -55,16 +74,37 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
           </button>
         </div>
         <p className="text-sm text-slate-500 mt-1">
-          {session.name} • {receipts.length} receipt{receipts.length !== 1 ? 's' : ''} • Total:{' '}
+          {session.name} • {receipts.length} receipt{receipts.length !== 1 ? 's' : ''} • Total Struk:{' '}
           <strong className="text-slate-900 font-semibold">{formatCurrency(grandTotal, session.currency)}</strong>
+          {sessionTotalBillDiscount > 0 && (
+            <>
+              {' '}• Diskon Total Semua Bill:{' '}
+              <strong className="text-rose-600 font-semibold">
+                -{formatCurrency(sessionTotalBillDiscount, session.currency)}
+              </strong>
+            </>
+          )}
         </p>
       </div>
+
+      {sessionTotalBillDiscount > 0 && (
+        <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl text-xs text-indigo-950 flex items-center justify-between gap-2">
+          <span>
+            Diskon Total Semua Bill (Per Orang) sebesar{' '}
+            <strong>-{formatCurrency(sessionTotalBillDiscount, session.currency)}</strong>{' '}
+            diterapkan ke masing-masing anggota di tahap Consolidated Billing (tidak mengubah struk individual).
+          </span>
+          <strong className="text-indigo-700 shrink-0">
+            {formatCurrency(Math.max(0, grandTotal - sessionTotalBillDiscount), session.currency)}
+          </strong>
+        </div>
+      )}
 
       {/* Receipts list */}
       <div className="space-y-3">
         {receipts.map((receipt, index) => {
-          const calc = calculateReceiptBill(receipt, members);
-          const isReconciled = calc.unallocatedItemsCount === 0;
+          const unassignedCount = unassignedByReceipt.get(receipt.id) ?? 0;
+          const isReconciled = unassignedCount === 0;
 
           return (
             <div
@@ -101,7 +141,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-700 bg-amber-50 border border-amber-100 px-2 py-0.5 rounded-md">
                         <AlertCircle className="w-3 h-3 text-amber-600" />
-                        <span>{calc.unallocatedItemsCount} unassigned</span>
+                        <span>{unassignedCount} unassigned</span>
                       </span>
                     )}
                   </div>
@@ -188,7 +228,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
       </div>
 
       {/* Fixed bottom action */}
-      <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+      <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
           <button
             type="button"
@@ -203,7 +243,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             id="multi-continue-to-billing"
             type="button"
             onClick={onContinueToBilling}
-            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-sm rounded-lg shadow-sm transition-all flex items-center gap-2"
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-sm rounded-lg shadow-sm transition-colors flex items-center gap-2"
           >
             <span>Proceed to Consolidated Billing</span>
             <ArrowRight className="w-4 h-4" />
@@ -211,15 +251,19 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
         </div>
       </div>
 
-      <ReceiptPhotoModal
-        receipt={viewingReceiptForPhoto}
-        isOpen={Boolean(viewingReceiptForPhoto)}
-        onClose={() => setViewingReceiptForPhoto(null)}
-        onUpdateReceipt={(updated) => {
-          setViewingReceiptForPhoto(updated);
-          onUpdateReceipt?.(updated);
-        }}
-      />
+      {viewingReceiptForPhoto && (
+        <Suspense fallback={null}>
+          <ReceiptPhotoModal
+            receipt={viewingReceiptForPhoto}
+            isOpen={Boolean(viewingReceiptForPhoto)}
+            onClose={() => setViewingReceiptForPhoto(null)}
+            onUpdateReceipt={(updated) => {
+              setViewingReceiptForPhoto(updated);
+              onUpdateReceipt?.(updated);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

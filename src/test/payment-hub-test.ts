@@ -37,6 +37,21 @@ import {
   isAiStudioPreviewHost,
   isPublicHubOnlyDeployment,
 } from '../utils/hubRoute';
+import {
+  createResilientPublicHubSubscription,
+  createResilientHubClosedSubscription,
+  computeReconnectBackoffMs,
+  type PublicHubSubscriptionState,
+  type PublicHubServerCheckResult,
+  type SnapshotEventPayload,
+} from '../services/publicHubConnection';
+import {
+  parsePublicHubSummaryFromRestFields,
+  parseMemberDetailFromRestFields,
+  buildPublicProofRefPayload,
+  normalizePublicProofRefsMap,
+} from '../services/paymentHubService';
+import type { PublicPaymentHubSummary } from '../types';
 
 // Helper to craft a minimal valid JPEG buffer (FF D8 FF E0 ... FF D9)
 function makeFakeJpeg(sizeBytes = 256, fillByte = 0x42): Buffer {
@@ -3040,6 +3055,807 @@ async function runPaymentHubMultiMemberAndResilienceTests() {
   console.log('ALL 8 PAYMENT HUB MULTI-MEMBER (1/2/4+), ITEMS, PHOTO, RETRY, DIAGNOSTICS & LINK REOPEN TESTS PASSED.');
 }
 
+async function runPublicHubConnectionLifecycleTests() {
+  const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+  const makeHub = (updatedAt: number, isActive = true): PublicPaymentHubSummary => ({
+    shareToken: validToken,
+    sessionId: 'sess_long_live_1',
+    ownerUid: 'owner_uid_123',
+    sessionName: 'Makan Malam Tim',
+    location: 'Jakarta',
+    date: '2026-11-28',
+    currency: 'IDR',
+    grandTotal: 400000,
+    isActive,
+    payerMemberId: 'mem_1',
+    payerName: 'Adnan',
+    membersSummary: [
+      { memberId: 'mem_1', name: 'Adnan', color: '#4F46E5', finalTotal: 200000, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 200000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [
+      { receiptId: 'rec_1', name: 'Struk 1', merchantName: 'Warung', date: '2026-11-28', grandTotal: 400000, hasImage: true },
+    ],
+    bankAccounts: [
+      { id: 'b1', bankName: 'BCA', accountNumber: '123456', accountHolder: 'Adnan', isDefault: true },
+    ],
+    eWallets: [],
+    hasQris: true,
+    qrisMerchantName: 'WARUNG',
+    createdAt: 1700000000000,
+    updatedAt,
+  });
+
+  // Helper virtual test harness (clock, timers, intervals, DOM events, snapshot mocks)
+  const createHarness = (initialOnline = true, initialHidden = false) => {
+    let currentTime = 1700000000000;
+    let online = initialOnline;
+    let hidden = initialHidden;
+    let nextTimerId = 1;
+    const timeouts = new Map<number, { fn: () => void; runAt: number; delay: number }>();
+    const intervals = new Map<number, { fn: () => void; everyMs: number; nextRunAt: number }>();
+    const domHandlers = new Map<string, Set<(ev?: any) => void>>();
+
+    let activeSnapshotCount = 0;
+    let totalSnapshotAttachments = 0;
+    let authRefreshCalls = 0;
+    let googleLoginPromptCount = 0;
+    let verifyCalls = 0;
+
+    let currentSnapCallbacks: {
+      onSnap: (ev: SnapshotEventPayload) => void;
+      onError: (err: { code?: string; message?: string }) => void;
+    } | null = null;
+
+    let serverBehavior: (token: string) => Promise<PublicHubServerCheckResult> = async () => ({
+      kind: 'active',
+      hub: makeHub(currentTime),
+    });
+
+    const flushTimersUntil = async (targetTime: number) => {
+      while (true) {
+        let earliestTimeoutId: number | null = null;
+        let earliestTimeoutAt = Infinity;
+        for (const [id, t] of timeouts.entries()) {
+          if (t.runAt <= targetTime && t.runAt < earliestTimeoutAt) {
+            earliestTimeoutAt = t.runAt;
+            earliestTimeoutId = id;
+          }
+        }
+
+        let earliestIntervalId: number | null = null;
+        let earliestIntervalAt = Infinity;
+        for (const [id, iv] of intervals.entries()) {
+          if (iv.nextRunAt <= targetTime && iv.nextRunAt < earliestIntervalAt) {
+            earliestIntervalAt = iv.nextRunAt;
+            earliestIntervalId = id;
+          }
+        }
+
+        if (earliestTimeoutId === null && earliestIntervalId === null) break;
+
+        if (earliestTimeoutAt <= earliestIntervalAt && earliestTimeoutId !== null) {
+          const t = timeouts.get(earliestTimeoutId)!;
+          timeouts.delete(earliestTimeoutId);
+          currentTime = Math.max(currentTime, t.runAt);
+          t.fn();
+        } else if (earliestIntervalId !== null) {
+          const iv = intervals.get(earliestIntervalId)!;
+          currentTime = Math.max(currentTime, iv.nextRunAt);
+          iv.nextRunAt = currentTime + iv.everyMs;
+          iv.fn();
+        }
+        for (let m = 0; m < 6; m++) {
+          await Promise.resolve();
+        }
+      }
+      currentTime = Math.max(currentTime, targetTime);
+    };
+
+    const dispatchDom = async (target: 'window' | 'document', eventName: string, ev?: any) => {
+      const set = domHandlers.get(`${target}:${eventName}`);
+      if (!set) return;
+      for (const h of Array.from(set)) {
+        h(ev);
+      }
+      for (let m = 0; m < 6; m++) {
+        await Promise.resolve();
+      }
+    };
+
+    const deps = {
+      attachSnapshot: (
+        _token: string,
+        onSnap: (ev: SnapshotEventPayload) => void,
+        onError: (err: { code?: string; message?: string }) => void
+      ) => {
+        activeSnapshotCount += 1;
+        totalSnapshotAttachments += 1;
+        let open = true;
+        currentSnapCallbacks = { onSnap, onError };
+        return () => {
+          if (!open) return;
+          open = false;
+          activeSnapshotCount -= 1;
+          if (currentSnapCallbacks?.onSnap === onSnap) {
+            currentSnapCallbacks = null;
+          }
+        };
+      },
+      verifyHubFromServer: async (token: string) => {
+        verifyCalls += 1;
+        return serverBehavior(token);
+      },
+      refreshAuthIfPresent: async () => {
+        authRefreshCalls += 1;
+      },
+      isNavigatorOnline: () => online,
+      isDocumentHidden: () => hidden,
+      now: () => currentTime,
+      random: () => 0.5, // jitterFactor = 1.0 (deterministic)
+      setTimeoutFn: (fn: () => void, ms: number) => {
+        const id = nextTimerId++;
+        timeouts.set(id, { fn, runAt: currentTime + ms, delay: ms });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeoutFn: (id: ReturnType<typeof setTimeout>) => {
+        timeouts.delete(id as unknown as number);
+      },
+      setIntervalFn: (fn: () => void, ms: number) => {
+        const id = nextTimerId++;
+        intervals.set(id, { fn, everyMs: ms, nextRunAt: currentTime + ms });
+        return id as unknown as ReturnType<typeof setInterval>;
+      },
+      clearIntervalFn: (id: ReturnType<typeof setInterval>) => {
+        intervals.delete(id as unknown as number);
+      },
+      addEventListenerFn: (
+        target: 'window' | 'document',
+        eventName: string,
+        handler: (ev?: any) => void
+      ) => {
+        const key = `${target}:${eventName}`;
+        if (!domHandlers.has(key)) domHandlers.set(key, new Set());
+        domHandlers.get(key)!.add(handler);
+        return () => {
+          domHandlers.get(key)?.delete(handler);
+        };
+      },
+      baseRetryDelayMs: 1000,
+      maxRetryDelayMs: 30000,
+      watchdogIntervalMs: 60000,
+      staleHeartbeatMs: 300000,
+      sleepJumpThresholdMs: 120000,
+      reattachOnWakeHiddenMs: 60000,
+    };
+
+    const countDomListeners = () => {
+      let count = 0;
+      for (const s of domHandlers.values()) count += s.size;
+      return count;
+    };
+
+    return {
+      deps,
+      getNow: () => currentTime,
+      setTime: (t: number) => {
+        currentTime = t;
+      },
+      setOnline: (v: boolean) => {
+        online = v;
+      },
+      setHidden: (v: boolean) => {
+        hidden = v;
+      },
+      setServerBehavior: (fn: (token: string) => Promise<PublicHubServerCheckResult>) => {
+        serverBehavior = fn;
+      },
+      emitSnap: async (ev: SnapshotEventPayload) => {
+        currentSnapCallbacks?.onSnap(ev);
+        for (let m = 0; m < 6; m++) {
+          await Promise.resolve();
+        }
+      },
+      emitSnapError: async (code: string) => {
+        const cb = currentSnapCallbacks;
+        cb?.onError({ code, message: `Simulated ${code}` });
+        for (let m = 0; m < 6; m++) {
+          await Promise.resolve();
+        }
+      },
+      flushTimersUntil,
+      dispatchDom,
+      getStats: () => ({
+        activeSnapshotCount,
+        totalSnapshotAttachments,
+        authRefreshCalls,
+        googleLoginPromptCount,
+        verifyCalls,
+        activeTimeouts: timeouts.size,
+        activeIntervals: intervals.size,
+        activeDomListeners: countDomListeners(),
+        timeoutDelays: Array.from(timeouts.values()).map((t) => t.delay),
+      }),
+    };
+  };
+
+  // 1. Long-running open session (>45 minutes) + token expiry permission-denied recovery without Google login
+  {
+    const h = createHarness(true, false);
+    const states: PublicHubSubscriptionState[] = [];
+    const handle = createResilientPublicHubSubscription(validToken, (s) => states.push(s), h.deps);
+
+    const hub1 = makeHub(100);
+    await h.emitSnap({ exists: true, fromCache: false, hasPendingWrites: false, data: hub1 });
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    // Advance 45 minutes while tab stays open (heartbeat runs every 5 min, proactive auth refresh at 40m)
+    await h.flushTimersUntil(h.getNow() + 45 * 60 * 1000);
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.ok(h.getStats().verifyCalls >= 8);
+    assert.equal(h.getStats().authRefreshCalls, 1);
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    // Simulate Auth token expiry causing Firestore Web SDK long-poll channel to emit permission-denied!
+    const hub2 = makeHub(200);
+    h.setServerBehavior(async () => ({ kind: 'active', hub: hub2 }));
+    await h.emitSnapError('permission-denied');
+    // Must NEVER switch to 'unavailable'; must refresh stale token silently and re-attach snapshot cleanly
+    assert.equal(states.some((s) => s.status === 'unavailable'), false);
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 200);
+    assert.ok(h.getStats().authRefreshCalls >= 1);
+    assert.equal(h.getStats().googleLoginPromptCount, 0);
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    handle.unsubscribe();
+    assert.equal(h.getStats().activeSnapshotCount, 0);
+    assert.equal(h.getStats().activeDomListeners, 0);
+    assert.equal(h.getStats().activeIntervals, 0);
+    assert.equal(h.getStats().activeTimeouts, 0);
+  }
+
+  // 2. Background -> foreground (visibilitychange), pageshow (bfcache), & sleep time-jump recovery
+  {
+    const h = createHarness(true, false);
+    const states: PublicHubSubscriptionState[] = [];
+    const handle = createResilientPublicHubSubscription(validToken, (s) => states.push(s), h.deps);
+    await h.emitSnap({ exists: true, fromCache: false, hasPendingWrites: false, data: makeHub(100) });
+
+    // User switches to another app for 5 minutes
+    h.setHidden(true);
+    await h.dispatchDom('document', 'visibilitychange');
+    h.setTime(h.getNow() + 5 * 60 * 1000);
+
+    // User comes back -> single clean resync + fresh listener (zero duplicates)
+    const hubWake = makeHub(300);
+    h.setServerBehavior(async () => ({ kind: 'active', hub: hubWake }));
+    h.setHidden(false);
+    await h.dispatchDom('document', 'visibilitychange');
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 300);
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    // Simulate OS device sleep (time jump of 40 minutes while tab was "visible")
+    h.setTime(h.getNow() + 40 * 60 * 1000);
+    const hubAfterSleep = makeHub(400);
+    h.setServerBehavior(async () => ({ kind: 'active', hub: hubAfterSleep }));
+    await h.flushTimersUntil(h.getNow() + 60000);
+    assert.equal(states.some((s) => s.status === 'unavailable'), false);
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 400);
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    // Simulate bfcache pageshow restore
+    const hubPageshow = makeHub(450);
+    h.setServerBehavior(async () => ({ kind: 'active', hub: hubPageshow }));
+    await h.dispatchDom('window', 'pageshow', { persisted: true });
+    assert.equal(states.at(-1)?.hub?.updatedAt, 450);
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    handle.unsubscribe();
+  }
+
+  // 3. Network disconnect -> preserves last valid hub + reconnecting state + exponential backoff + online recovery
+  {
+    const h = createHarness(true, false);
+    const states: PublicHubSubscriptionState[] = [];
+    const handle = createResilientPublicHubSubscription(validToken, (s) => states.push(s), h.deps);
+    const initialHub = makeHub(100);
+    await h.emitSnap({ exists: true, fromCache: false, hasPendingWrites: false, data: initialHub });
+
+    // Internet drops!
+    h.setOnline(false);
+    h.setServerBehavior(async () => ({ kind: 'network', errorCode: 'offline' }));
+    await h.dispatchDom('window', 'offline');
+    await h.emitSnapError('unavailable');
+
+    // Last valid hub MUST remain preserved, status='active', connectionState='reconnecting'
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'reconnecting');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 100);
+    assert.equal(h.getStats().timeoutDelays[0], 1000);
+
+    // Let first backoff fire while still offline -> next delay doubles to 2000ms
+    await h.flushTimersUntil(h.getNow() + 1000);
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'reconnecting');
+    assert.equal(h.getStats().timeoutDelays[0], 2000);
+
+    // Internet returns! 'online' triggers immediate recovery without reopening link
+    h.setOnline(true);
+    const liveUpdatedHub = makeHub(500);
+    liveUpdatedHub.membersSummary[1].paymentStatus = 'manually_paid';
+    h.setServerBehavior(async () => ({ kind: 'active', hub: liveUpdatedHub }));
+    await h.dispatchDom('window', 'online');
+
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.equal(states.at(-1)?.hub?.membersSummary[1].paymentStatus, 'manually_paid');
+    assert.equal(h.getStats().activeSnapshotCount, 1);
+
+    // Live updates continue working through re-attached snapshot!
+    const liveSnapHub = makeHub(600);
+    await h.emitSnap({ exists: true, fromCache: false, hasPendingWrites: false, data: liveSnapHub });
+    assert.equal(states.at(-1)?.hub?.updatedAt, 600);
+
+    handle.unsubscribe();
+  }
+
+  // 4. Initial open while offline -> error with auto-retry -> transitions automatically when back online
+  {
+    const h = createHarness(false, false);
+    h.setServerBehavior(async () => ({ kind: 'network', errorCode: 'offline' }));
+    const states: PublicHubSubscriptionState[] = [];
+    const handle = createResilientPublicHubSubscription(validToken, (s) => states.push(s), h.deps);
+    for (let m = 0; m < 6; m++) {
+      await Promise.resolve();
+    }
+    assert.equal(states.at(-1)?.status, 'error');
+
+    // Back online without reload
+    h.setOnline(true);
+    h.setServerBehavior(async () => ({ kind: 'active', hub: makeHub(700) }));
+    await h.dispatchDom('window', 'online');
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.connectionState, 'live');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 700);
+    handle.unsubscribe();
+  }
+
+  // 5. Cache-only missing/inactive snapshot NEVER falsely declares unavailable when server is active
+  {
+    const h = createHarness(true, false);
+    const states: PublicHubSubscriptionState[] = [];
+    const handle = createResilientPublicHubSubscription(validToken, (s) => states.push(s), h.deps);
+    await h.emitSnap({ exists: true, fromCache: false, hasPendingWrites: false, data: makeHub(100) });
+
+    h.setServerBehavior(async () => ({ kind: 'active', hub: makeHub(800) }));
+    await h.emitSnap({ exists: false, fromCache: true, hasPendingWrites: false, data: null });
+    assert.equal(states.some((s) => s.status === 'unavailable'), false);
+    assert.equal(states.at(-1)?.status, 'active');
+    assert.equal(states.at(-1)?.hub?.updatedAt, 800);
+
+    // Now test GENUINE deletion / deactivation confirmed by server -> MUST become 'unavailable'
+    h.setServerBehavior(async () => ({ kind: 'unavailable', reason: 'inactive_or_missing' }));
+    await h.emitSnapError('permission-denied');
+    assert.equal(states.at(-1)?.status, 'unavailable');
+    assert.equal(states.at(-1)?.hub, null);
+    assert.equal(h.getStats().activeSnapshotCount, 0);
+
+    handle.unsubscribe();
+  }
+
+  // 6. RTDB Closed-State Listener Resilience: preserves closed=true on error & recovers cleanly
+  {
+    let closedVal: boolean | null = null;
+    let attachCount = 0;
+    let activeClosedCount = 0;
+    let emitRtdbErr: ((err: unknown) => void) | null = null;
+    let emitRtdbVal: ((closed: boolean) => void) | null = null;
+    const timeouts: Array<() => void> = [];
+
+    const unsubClosed = createResilientHubClosedSubscription(
+      (closed) => {
+        closedVal = closed;
+      },
+      {
+        attachClosedListener: async (onVal, onErr) => {
+          attachCount += 1;
+          activeClosedCount += 1;
+          let open = true;
+          emitRtdbVal = onVal;
+          emitRtdbErr = onErr;
+          return () => {
+            if (!open) return;
+            open = false;
+            activeClosedCount -= 1;
+          };
+        },
+        setTimeoutFn: (fn) => {
+          timeouts.push(fn);
+          return timeouts.length as unknown as ReturnType<typeof setTimeout>;
+        },
+        clearTimeoutFn: () => {},
+        addEventListenerFn: () => () => {},
+      }
+    );
+
+    for (let m = 0; m < 6; m++) {
+      await Promise.resolve();
+    }
+    emitRtdbVal?.(true);
+    assert.equal(closedVal, true);
+    assert.equal(activeClosedCount, 1);
+
+    // Simulate RTDB error -> must preserve closedVal === true (NOT flip back to false!) and schedule reconnect
+    emitRtdbErr?.(new Error('network_drop'));
+    assert.equal(closedVal, true);
+    assert.equal(activeClosedCount, 0);
+    assert.equal(timeouts.length, 1);
+
+    // Trigger reconnect
+    timeouts.shift()?.();
+    for (let m = 0; m < 6; m++) {
+      await Promise.resolve();
+    }
+    assert.equal(attachCount, 2);
+    assert.equal(activeClosedCount, 1);
+
+    unsubClosed();
+    assert.equal(activeClosedCount, 0);
+  }
+
+  // 7. Exponential backoff bounds + Firestore REST document decoders
+  {
+    assert.equal(computeReconnectBackoffMs(0, 1000, 30000, 0.5), 1000);
+    assert.equal(computeReconnectBackoffMs(1, 1000, 30000, 0.5), 2000);
+    assert.equal(computeReconnectBackoffMs(5, 1000, 30000, 0.5), 30000);
+
+    const parsedHub = parsePublicHubSummaryFromRestFields(
+      {
+        shareToken: { stringValue: validToken },
+        sessionId: { stringValue: 'sess_rest_1' },
+        ownerUid: { stringValue: 'uid_rest_1' },
+        sessionName: { stringValue: 'Buka Bersama' },
+        date: { stringValue: '2026-11-28' },
+        currency: { stringValue: 'IDR' },
+        grandTotal: { integerValue: '150000' },
+        isActive: { booleanValue: true },
+        hasQris: { booleanValue: false },
+        membersSummary: { arrayValue: { values: [] } },
+        receiptsMeta: { arrayValue: { values: [] } },
+        bankAccounts: { arrayValue: { values: [] } },
+        eWallets: { arrayValue: { values: [] } },
+        createdAt: { integerValue: '1700000000000' },
+        updatedAt: { integerValue: '1700000005000' },
+      },
+      validToken
+    );
+    assert.ok(parsedHub);
+    assert.equal(parsedHub?.isActive, true);
+    assert.equal(parsedHub?.grandTotal, 150000);
+    assert.equal(parsedHub?.updatedAt, 1700000005000);
+
+    const parsedDetail = parseMemberDetailFromRestFields(
+      {
+        shareToken: { stringValue: validToken },
+        sessionId: { stringValue: 'sess_rest_1' },
+        ownerUid: { stringValue: 'uid_rest_1' },
+        memberId: { stringValue: 'mem_2' },
+        memberName: { stringValue: 'Budi' },
+        color: { stringValue: '#10B981' },
+        isPayer: { booleanValue: false },
+        finalTotal: { integerValue: '75000' },
+        paymentStatus: { stringValue: 'unpaid' },
+        receiptBreakdowns: { arrayValue: { values: [] } },
+        totalItemSubtotal: { integerValue: '70000' },
+        totalTax: { integerValue: '5000' },
+        totalService: { integerValue: '0' },
+        totalDiscount: { integerValue: '0' },
+        totalFees: { integerValue: '0' },
+        updatedAt: { integerValue: '1700000005000' },
+      },
+      validToken,
+      'mem_2'
+    );
+    assert.ok(parsedDetail);
+    assert.equal(parsedDetail?.finalTotal, 75000);
+    assert.equal(parsedDetail?.memberName, 'Budi');
+  }
+
+  console.log('ALL PUBLIC HUB CONNECTION LIFECYCLE, SLEEP/WAKE, BACKOFF & REST RECOVERY TESTS PASSED.');
+}
+
+async function runGlobalDiscountAndProofRefTests() {
+  const {
+    buildHubAndDetailPayloads,
+    diagnosePaymentHubCreateRules,
+    validateHubPayloadsLocally,
+  } = await import('../services/paymentHubService');
+
+  const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+  const ownerUid = '8t6zfPtf7XcDIHBXDNs6jXQZbQy1';
+  const now = Date.now();
+
+  // 1. Global Discount payload construction, REST parsing, and negative value diagnostics
+  const sessWithGlobalDiscount: any = {
+    id: 'sess_global_disc_test',
+    name: 'Makan Malam Bersama',
+    date: '2026-11-29',
+    currency: 'IDR',
+    globalDiscount: 20000,
+    payerMemberId: 'mem_1',
+    members: [
+      { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+    ],
+    receipts: [
+      {
+        id: 'rec_1',
+        name: 'Struk Resto',
+        merchantName: 'Resto Nusantara',
+        date: '2026-11-29',
+        discount: 10000,
+        grandTotal: 100000,
+        charges: [
+          {
+            id: 'c_disc',
+            name: 'Promo Struk',
+            category: 'discount',
+            type: 'discount',
+            amount: 10000,
+            distributionMethod: 'proportional',
+          },
+        ],
+        items: [
+          {
+            id: 'itm_1',
+            name: 'Paket A',
+            quantity: 1,
+            unitPrice: 66000,
+            totalPrice: 66000,
+            allocations: [{ memberId: 'mem_1', portions: 1 }],
+          },
+          {
+            id: 'itm_2',
+            name: 'Paket B',
+            quantity: 1,
+            unitPrice: 44000,
+            totalPrice: 44000,
+            allocations: [{ memberId: 'mem_2', portions: 1 }],
+          },
+        ],
+      },
+    ],
+    bankAccounts: [],
+    eWallets: [],
+    paymentStatuses: { mem_1: 'manually_paid' },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const builtGD = buildHubAndDetailPayloads(sessWithGlobalDiscount, ownerUid, validToken, true, new Map());
+  assert.equal(builtGD.hubSummary.preGlobalGrandTotal, 100000);
+  assert.equal(builtGD.hubSummary.receiptDiscountTotal, 10000);
+  assert.equal(builtGD.hubSummary.globalDiscount, 20000);
+  assert.equal(builtGD.hubSummary.totalDiscount, 30000);
+  assert.equal(builtGD.hubSummary.grandTotal, 80000);
+
+  const budiDetail = builtGD.memberDetails.find((d) => d.memberId === 'mem_2');
+  assert.ok(budiDetail);
+  assert.equal(budiDetail?.preGlobalTotal, 40000);
+  assert.equal(budiDetail?.globalDiscountShare, 8000);
+  assert.equal(budiDetail?.finalTotal, 32000);
+  assert.equal(budiDetail?.totalDiscount, 12000);
+
+  assert.deepEqual(validateHubPayloadsLocally(builtGD.hubSummary, builtGD.memberDetails), []);
+  const diagOk = diagnosePaymentHubCreateRules(builtGD.hubSummary, builtGD.memberDetails, {
+    uid: ownerUid,
+    provider: 'google.com',
+    tokenUid: ownerUid,
+  });
+  assert.equal(diagOk.ok, true, `Expected global discount payload parity pass, got: ${diagOk.summary}`);
+
+  // Reject negative globalDiscount / globalDiscountShare
+  const badHubGD = { ...builtGD.hubSummary, globalDiscount: -500 };
+  const badDetailGD = [{ ...budiDetail!, globalDiscountShare: -100 }, builtGD.memberDetails[0]];
+  const diagBad = diagnosePaymentHubCreateRules(badHubGD, badDetailGD, {
+    uid: ownerUid,
+    provider: 'google.com',
+    tokenUid: ownerUid,
+  });
+  assert.equal(diagBad.ok, false);
+  assert.equal(
+    diagBad.failedValidators.some((f) => f.validator === 'isValidPaymentHub.globalDiscount'),
+    true
+  );
+  assert.equal(
+    diagBad.failedValidators.some((f) => f.validator === 'isValidMemberDetail.totals'),
+    true
+  );
+
+  // REST decoder handles both populated globalDiscount fields and legacy payloads omitting them
+  const parsedRestGD = parsePublicHubSummaryFromRestFields(
+    {
+      shareToken: { stringValue: validToken },
+      sessionId: { stringValue: 'sess_global_disc_test' },
+      ownerUid: { stringValue: ownerUid },
+      sessionName: { stringValue: 'Makan Malam Bersama' },
+      date: { stringValue: '2026-11-29' },
+      currency: { stringValue: 'IDR' },
+      preGlobalGrandTotal: { integerValue: '100000' },
+      receiptDiscountTotal: { integerValue: '10000' },
+      globalDiscount: { integerValue: '20000' },
+      totalDiscount: { integerValue: '30000' },
+      grandTotal: { integerValue: '80000' },
+      isActive: { booleanValue: true },
+      hasQris: { booleanValue: false },
+      membersSummary: { arrayValue: { values: [] } },
+      receiptsMeta: { arrayValue: { values: [] } },
+      bankAccounts: { arrayValue: { values: [] } },
+      eWallets: { arrayValue: { values: [] } },
+      createdAt: { integerValue: String(now) },
+      updatedAt: { integerValue: String(now) },
+    },
+    validToken
+  );
+  assert.ok(parsedRestGD);
+  assert.equal(parsedRestGD?.preGlobalGrandTotal, 100000);
+  assert.equal(parsedRestGD?.receiptDiscountTotal, 10000);
+  assert.equal(parsedRestGD?.globalDiscount, 20000);
+  assert.equal(parsedRestGD?.totalDiscount, 30000);
+
+  const parsedDetailGD = parseMemberDetailFromRestFields(
+    {
+      shareToken: { stringValue: validToken },
+      sessionId: { stringValue: 'sess_global_disc_test' },
+      ownerUid: { stringValue: ownerUid },
+      memberId: { stringValue: 'mem_2' },
+      memberName: { stringValue: 'Budi' },
+      color: { stringValue: '#10B981' },
+      isPayer: { booleanValue: false },
+      preGlobalTotal: { integerValue: '40000' },
+      globalDiscountShare: { integerValue: '8000' },
+      finalTotal: { integerValue: '32000' },
+      paymentStatus: { stringValue: 'unpaid' },
+      receiptBreakdowns: { arrayValue: { values: [] } },
+      totalDiscount: { integerValue: '12000' },
+      updatedAt: { integerValue: String(now) },
+    },
+    validToken,
+    'mem_2'
+  );
+  assert.ok(parsedDetailGD);
+  assert.equal(parsedDetailGD?.preGlobalTotal, 40000);
+  assert.equal(parsedDetailGD?.globalDiscountShare, 8000);
+
+  // 1b. Per-person all-bills discount (memberGlobalDiscounts) across multiple receipts + isolation + rules parity
+  const sessPerPersonAllBills: any = {
+    ...sessWithGlobalDiscount,
+    id: 'sess_per_person_all_bills_test',
+    globalDiscount: 0,
+    memberGlobalDiscounts: {
+      mem_1: 15000,
+    },
+    receipts: [
+      ...sessWithGlobalDiscount.receipts,
+      {
+        id: 'rec_2',
+        name: 'Struk Kopi',
+        merchantName: 'Kopi Kita',
+        date: '2026-11-29',
+        discount: 0,
+        grandTotal: 40000,
+        charges: [],
+        items: [
+          {
+            id: 'itm_3',
+            name: 'Kopi Adnan',
+            quantity: 1,
+            unitPrice: 25000,
+            totalPrice: 25000,
+            allocations: [{ memberId: 'mem_1', portions: 1 }],
+          },
+          {
+            id: 'itm_4',
+            name: 'Teh Budi',
+            quantity: 1,
+            unitPrice: 15000,
+            totalPrice: 15000,
+            allocations: [{ memberId: 'mem_2', portions: 1 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const builtPerPerson = buildHubAndDetailPayloads(sessPerPersonAllBills, ownerUid, validToken, true, new Map());
+  assert.equal(builtPerPerson.hubSummary.preGlobalGrandTotal, 140000);
+  assert.equal(builtPerPerson.hubSummary.receiptDiscountTotal, 10000);
+  assert.equal(builtPerPerson.hubSummary.globalDiscount, 15000);
+  assert.equal(builtPerPerson.hubSummary.totalDiscount, 25000);
+  assert.equal(builtPerPerson.hubSummary.grandTotal, 125000);
+
+  const adnanPerPerson = builtPerPerson.memberDetails.find((d) => d.memberId === 'mem_1');
+  const budiPerPerson = builtPerPerson.memberDetails.find((d) => d.memberId === 'mem_2');
+  assert.ok(adnanPerPerson && budiPerPerson);
+  assert.equal(adnanPerPerson?.preGlobalTotal, 85000); // 60k + 25k
+  assert.equal(adnanPerPerson?.globalDiscountShare, 15000);
+  assert.equal(adnanPerPerson?.finalTotal, 70000);
+  assert.equal(adnanPerPerson?.totalDiscount, 21000); // 6k receipt disc + 15k all-bills personal disc
+  assert.equal(budiPerPerson?.preGlobalTotal, 55000); // 40k + 15k
+  assert.equal(budiPerPerson?.globalDiscountShare, 0);
+  assert.equal(budiPerPerson?.finalTotal, 55000);
+  assert.deepEqual(validateHubPayloadsLocally(builtPerPerson.hubSummary, builtPerPerson.memberDetails), []);
+  const diagPerPerson = diagnosePaymentHubCreateRules(builtPerPerson.hubSummary, builtPerPerson.memberDetails, {
+    uid: ownerUid,
+    provider: 'google.com',
+    tokenUid: ownerUid,
+  });
+  assert.equal(diagPerPerson.ok, true, `Expected per-person all-bills discount parity pass, got: ${diagPerPerson.summary}`);
+
+  // 2. Public Proof Ref payload & normalization security tests
+  const builtRef = buildPublicProofRefPayload({
+    proofId: 'prf_abc1234567890',
+    visitorUid: 'anon_vis_1',
+    slotId: 'slot_2',
+    status: 'approved',
+    submittedAt: 1795800000000,
+  });
+  assert.deepEqual(Object.keys(builtRef).sort(), [
+    'proofId',
+    'slotId',
+    'status',
+    'submittedAt',
+    'visitorUid',
+  ]);
+  assert.equal(builtRef.status, 'approved');
+
+  const normalizedRefs = normalizePublicProofRefsMap({
+    mem_1: {
+      proofId: 'prf_valid_1234567890',
+      visitorUid: 'anon_v1',
+      slotId: 'slot_1',
+      status: 'pending_review',
+      submittedAt: 1795800000000,
+      senderNote: 'should be stripped',
+    },
+    mem_bad_slot: {
+      proofId: 'prf_valid_1234567890',
+      visitorUid: 'anon_v2',
+      slotId: 'slot_9',
+      status: 'pending_review',
+      submittedAt: 1795800000000,
+    },
+    mem_bad_status: {
+      proofId: 'prf_valid_1234567890',
+      visitorUid: 'anon_v3',
+      slotId: 'slot_1',
+      status: 'hacked',
+      submittedAt: 1795800000000,
+    },
+    mem_missing_ts: {
+      proofId: 'prf_valid_1234567890',
+      visitorUid: 'anon_v4',
+      slotId: 'slot_1',
+      status: 'approved',
+    },
+  });
+
+  assert.equal(Object.keys(normalizedRefs).length, 1);
+  assert.ok(normalizedRefs.mem_1);
+  assert.equal((normalizedRefs.mem_1 as any).senderNote, undefined);
+  assert.equal(normalizedRefs.mem_1.slotId, 'slot_1');
+
+  console.log('ALL GLOBAL DISCOUNT & PUBLIC PROOF REF TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -3048,6 +3864,8 @@ Promise.all([
   runPaymentHubEnhancementTests(),
   runFinalLayoutAndAiSyncTests(),
   runPaymentHubMultiMemberAndResilienceTests(),
+  runPublicHubConnectionLifecycleTests(),
+  runGlobalDiscountAndProofRefTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

@@ -109,9 +109,14 @@ function runStaticRulesAudit(
         String(receiptRule?.['.validate'] || '').includes('data:image/jpeg;base64,'),
     ],
     [
-      'database.rules.json isolates hub_proofs reads to owner or uploading visitor and enforces 3-slot create + immutable visitor AI patch',
+      'database.rules.json isolates hub_proofs reads to owner or uploading visitor (except public active imageDataUrl leaf) and enforces 3-slot create + immutable visitor AI patch',
       String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes("sign_in_provider != 'anonymous'") &&
         String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.['.read'] || '').includes('auth.uid === $visitorUid') &&
+        !String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes('isActive') &&
+        String(proofSlotRule?.imageDataUrl?.['.read'] || '').includes("isActive').val() === true") &&
+        !proofSlotRule?.senderNote?.['.read'] &&
+        !proofSlotRule?.aiHint?.['.read'] &&
+        !proofSlotRule?.verificationReportJson?.['.read'] &&
         String(proofSlotRule?.['.write'] || '').includes('newData.exists()') &&
         String(proofSlotRule?.['.write'] || '').includes('!data.exists()') &&
         String(proofSlotRule?.['.write'] || '').includes("data.child('aiHintStatus').val() !== 'available'") &&
@@ -119,6 +124,22 @@ function runStaticRulesAudit(
         String(proofSlotRule?.['.validate'] || '').includes("val() === 'pending_review'") &&
         String(proofSlotRule?.['.validate'] || '').includes("val() === 'not_requested'") &&
         String(proofSlotRule?.['.validate'] || '').includes("newData.child('aiHintStatus').val() === 'not_requested'"),
+    ],
+    [
+      'database.rules.json defines hub_proof_refs gated on active hub with strict slot/status/proofId validation',
+      String(databaseRules.rules?.hub_proof_refs?.$ownerUid?.$shareToken?.['.read'] || '').includes("isActive').val() === true") &&
+        String(databaseRules.rules?.hub_proof_refs?.$ownerUid?.$shareToken?.$memberId?.['.write'] || '').includes("status').val() === 'pending_review'") &&
+        String(databaseRules.rules?.hub_proof_refs?.$ownerUid?.$shareToken?.$memberId?.['.validate'] || '').includes("hasChildren(['proofId', 'visitorUid', 'slotId', 'status', 'submittedAt'])") &&
+        databaseRules.rules?.hub_proof_refs?.$ownerUid?.$shareToken?.$memberId?.$other?.['.validate'] === false,
+    ],
+    [
+      'firestore.rules allows optional globalDiscount and memberGlobalDiscounts fields on sessions, payment_hubs, and member_details',
+      firestoreRules.includes("'memberGlobalDiscounts'") &&
+        firestoreRules.includes("'globalDiscount'") &&
+        firestoreRules.includes("'preGlobalGrandTotal'") &&
+        firestoreRules.includes("'receiptDiscountTotal'") &&
+        firestoreRules.includes("'preGlobalTotal'") &&
+        firestoreRules.includes("'globalDiscountShare'"),
     ],
   ];
 
@@ -166,6 +187,10 @@ function isOptNum(data: Record<string, any>, key: string): boolean {
   return !(key in data) || data[key] == null || typeof data[key] === 'number';
 }
 
+function isOptNonNegNum(data: Record<string, any>, key: string): boolean {
+  return !(key in data) || data[key] == null || (typeof data[key] === 'number' && data[key] >= 0);
+}
+
 function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string): boolean {
   const required = [
     'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'date', 'currency',
@@ -175,6 +200,7 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
   const allowed = [
     ...required,
     'location', 'payerMemberId', 'payerName', 'qrisMerchantName',
+    'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
   ];
   if (
     !hasExactKeys(data, required, allowed) ||
@@ -186,6 +212,10 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
     !isOptStr(data, 'location', 200) ||
     typeof data.date !== 'string' || data.date.length > 40 ||
     typeof data.currency !== 'string' || data.currency.length < 1 || data.currency.length > 12 ||
+    !isOptNonNegNum(data, 'preGlobalGrandTotal') ||
+    !isOptNonNegNum(data, 'receiptDiscountTotal') ||
+    !isOptNonNegNum(data, 'globalDiscount') ||
+    !isOptNonNegNum(data, 'totalDiscount') ||
     typeof data.grandTotal !== 'number' || data.grandTotal < 0 ||
     typeof data.isActive !== 'boolean' ||
     !isOptStr(data, 'payerMemberId', 80) ||
@@ -267,7 +297,8 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
   ];
   const allowed = [
     ...required,
-    'qrisPayload', 'totalItemSubtotal', 'totalTax', 'totalService', 'totalDiscount', 'totalFees',
+    'qrisPayload', 'preGlobalTotal', 'globalDiscountShare',
+    'totalItemSubtotal', 'totalTax', 'totalService', 'totalDiscount', 'totalFees',
   ];
   if (
     !hasExactKeys(data, required, allowed) ||
@@ -280,6 +311,8 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
     typeof data.memberName !== 'string' || data.memberName.length < 1 || data.memberName.length > 100 ||
     typeof data.color !== 'string' || data.color.length < 1 || data.color.length > 32 ||
     typeof data.isPayer !== 'boolean' ||
+    !isOptNonNegNum(data, 'preGlobalTotal') ||
+    !isOptNonNegNum(data, 'globalDiscountShare') ||
     typeof data.finalTotal !== 'number' || data.finalTotal < 0 ||
     !['unpaid', 'qr_generated', 'manually_paid'].includes(data.paymentStatus) ||
     !isOptStr(data, 'qrisPayload', 1024) ||
@@ -1304,6 +1337,81 @@ async function runPayloadReproductionTests() {
     false
   );
   console.log('PASS: Regression 13, 14 & 15 - Exact 4m/4r/3b/2w session CREATE passes while unauth/anon/non-owner and index [1..3] violations are denied');
+
+  // Scenario 16: Global Bill Discount payload passes CREATE & UPDATE, while negative globalDiscount/globalDiscountShare are denied
+  const sessionGlobalDisc: any = {
+    ...sessionFull4,
+    id: 'sess_global_disc_rules',
+    globalDiscount: 40000,
+  };
+  const builtGD = buildHubAndDetailPayloads(sessionGlobalDisc, realUid, realToken, true, new Map());
+  assert.equal(builtGD.hubSummary.globalDiscount, 40000);
+  assert.equal(builtGD.hubSummary.grandTotal, 360000);
+  assert.deepEqual(validateHubPayloadsLocally(builtGD.hubSummary, builtGD.memberDetails), []);
+  const resGDCreate = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: builtGD.hubSummary },
+    ...builtGD.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(resGDCreate.allowed, true, `Scenario 16 (globalDiscount CREATE) failed: ${resGDCreate.reason}`);
+
+  // Update hub with modified globalDiscount passes; negative values rejected
+  const preDbGD = new Map<string, Record<string, any>>([[`payment_hubs/${realToken}`, builtGD.hubSummary]]);
+  const resGDUpdate = evaluateBatchCommit(preDbGD, ownerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${realToken}`,
+      data: { ...builtGD.hubSummary, globalDiscount: 50000, totalDiscount: 50000, grandTotal: 350000, updatedAt: 1795775999000 },
+    },
+  ]);
+  assert.equal(resGDUpdate.allowed, true, `Scenario 16 (globalDiscount UPDATE) failed: ${resGDUpdate.reason}`);
+
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: { ...builtGD.hubSummary, globalDiscount: -1000 } },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(preDbGD, ownerAuth, [
+      {
+        type: 'create',
+        path: `payment_hubs/${realToken}/member_details/${builtGD.memberDetails[0].memberId}`,
+        data: { ...builtGD.memberDetails[0], globalDiscountShare: -100 },
+      },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 16 - Global Bill Discount hub/member CREATE & UPDATE pass while negative discount values are rejected');
+
+  // Scenario 17: Per-Person All-Bills Discount (memberGlobalDiscounts) payload passes CREATE cleanly
+  const sessionPerMemberGD: any = {
+    ...sessionFull4,
+    id: 'sess_per_member_gd_rules',
+    globalDiscount: 0,
+    memberGlobalDiscounts: {
+      [sessionFull4.members[0].id]: 25000,
+    },
+  };
+  const builtPerMemberGD = buildHubAndDetailPayloads(sessionPerMemberGD, realUid, realToken, true, new Map());
+  assert.equal(builtPerMemberGD.hubSummary.globalDiscount, 25000);
+  assert.equal(builtPerMemberGD.hubSummary.grandTotal, 375000);
+  assert.equal(builtPerMemberGD.memberDetails[0].globalDiscountShare, 25000);
+  assert.equal(builtPerMemberGD.memberDetails[1].globalDiscountShare, 0);
+  assert.deepEqual(validateHubPayloadsLocally(builtPerMemberGD.hubSummary, builtPerMemberGD.memberDetails), []);
+  const resPerMemberCreate = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: builtPerMemberGD.hubSummary },
+    ...builtPerMemberGD.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(resPerMemberCreate.allowed, true, `Scenario 17 (memberGlobalDiscounts CREATE) failed: ${resPerMemberCreate.reason}`);
+  console.log('PASS: Regression 17 - Per-Person All-Bills Discount (memberGlobalDiscounts) hub/member CREATE passes cleanly');
 }
 
 async function runExpressionBudgetAudit(firestoreRules: string) {
@@ -1377,7 +1485,7 @@ async function runExpressionBudgetAudit(firestoreRules: string) {
     fns.isStringBounded +
     8 * fns.isOptionalString +
     fns.isOptionalBool +
-    3 * fns.isOptionalMap +
+    4 * fns.isOptionalMap +
     2 * fns.isOptionalListBounded +
     (fns.isValidBankAccountList + fns.isValidBankAccount + 2 * fns.isValidBankAccountTail) +
     (fns.isValidEWalletList + fns.isValidEWallet + 1 * fns.isValidBankAccountTail);

@@ -1,8 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { Sparkles, MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
 import { BillSession, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
-import { SessionPaymentMethodsModal } from './SessionPaymentMethodsModal';
+import { formatCurrency, parseCurrencyInput } from '../utils/currency';
+
+const SessionPaymentMethodsModal = lazy(() =>
+  import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
+);
 
 interface SessionSetupStepProps {
   initialSession: Partial<BillSession>;
@@ -11,6 +15,7 @@ interface SessionSetupStepProps {
     location?: string;
     date: string;
     currency: CurrencyCode;
+    memberGlobalDiscounts?: Record<string, number>;
     selectedBankAccountIds?: string[];
     selectedEWalletIds?: string[];
     includeQris?: boolean;
@@ -43,6 +48,17 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
   const [currency, setCurrency] = useState<CurrencyCode>(
     (initialSession.currency as CurrencyCode) || 'IDR'
   );
+  const sessionMembers = initialSession.members || [];
+  const [memberGlobalDiscounts, setMemberGlobalDiscounts] = useState<Record<string, number>>(() => {
+    const cleaned: Record<string, number> = {};
+    if (initialSession.memberGlobalDiscounts) {
+      for (const [mId, val] of Object.entries(initialSession.memberGlobalDiscounts)) {
+        const num = Math.max(0, Number(val) || 0);
+        if (num > 0) cleaned[mId] = num;
+      }
+    }
+    return cleaned;
+  });
 
   const [selectedBankIds, setSelectedBankIds] = useState<string[] | undefined>(
     initialSession.selectedBankAccountIds
@@ -57,14 +73,20 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
   );
   const [showPaymentModal, setShowPaymentModal] = useState(false);
 
-  // Compute active methods preview
-  const previewSession: Partial<BillSession> = {
-    ...initialSession,
-    selectedBankAccountIds: selectedBankIds,
-    selectedEWalletIds: selectedWalletIds,
-    includeQris,
-  };
-  const resolvedPayments = StorageService.resolveSessionPaymentMethods(previewSession);
+  // Compute active methods preview only when payment selection props change (not on name/location typing)
+  const previewSession: Partial<BillSession> = useMemo(
+    () => ({
+      ...initialSession,
+      selectedBankAccountIds: selectedBankIds,
+      selectedEWalletIds: selectedWalletIds,
+      includeQris,
+    }),
+    [initialSession, selectedBankIds, selectedWalletIds, includeQris]
+  );
+  const resolvedPayments = useMemo(
+    () => StorageService.resolveSessionPaymentMethods(previewSession),
+    [previewSession]
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,6 +95,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
       location: location.trim() || undefined,
       date,
       currency,
+      ...(sessionMembers.length > 0 ? { memberGlobalDiscounts } : {}),
       selectedBankAccountIds: selectedBankIds,
       selectedEWalletIds: selectedWalletIds,
       includeQris,
@@ -224,6 +247,68 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           </div>
         </div>
 
+        {/* Per-Member Total-Bill Discount (when editing an existing session with members) */}
+        {sessionMembers.length > 0 && (
+          <div className="p-4 bg-rose-50/40 border border-rose-200/80 rounded-xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Diskon Total Semua Bill (Per Orang){' '}
+                <span className="text-slate-400 font-normal lowercase">(opsional)</span>
+              </span>
+              {Object.values<number>(memberGlobalDiscounts).some((v) => Number(v) > 0) && (
+                <span className="text-[11px] font-bold text-rose-600">
+                  -{formatCurrency(
+                    Object.values<number>(memberGlobalDiscounts).reduce<number>((s, v) => s + (Number(v) || 0), 0),
+                    currency
+                  )}
+                </span>
+              )}
+            </div>
+            <div className="space-y-2">
+              {sessionMembers.map((m) => {
+                const val = memberGlobalDiscounts[m.id] || 0;
+                return (
+                  <div key={m.id} className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 truncate">{m.name}</span>
+                    <div className="relative flex items-center shrink-0">
+                      <span className="absolute left-2.5 text-[11px] font-bold text-rose-600 pointer-events-none">
+                        -{CURRENCIES.find((c) => c.code === currency)?.symbol || currency}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode={currency === 'IDR' ? 'numeric' : 'decimal'}
+                        value={
+                          val > 0
+                            ? currency === 'IDR'
+                              ? val.toLocaleString('id-ID')
+                              : String(val)
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const next = Math.max(0, parseCurrencyInput(e.target.value, currency));
+                          setMemberGlobalDiscounts((prev) => {
+                            if (next === 0) {
+                              const copy = { ...prev };
+                              delete copy[m.id];
+                              return copy;
+                            }
+                            return { ...prev, [m.id]: next };
+                          });
+                        }}
+                        placeholder="0"
+                        className="w-32 pl-9 pr-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-right"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Mengurangi total akhir masing-masing orang di semua struk (di luar diskon per struk).
+            </p>
+          </div>
+        )}
+
         {/* Payment Methods Selection for this Session */}
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -337,13 +422,15 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
 
       {/* Modal for choosing payment methods for this session */}
       {showPaymentModal && (
-        <SessionPaymentMethodsModal
-          isOpen={showPaymentModal}
-          session={previewSession}
-          onClose={() => setShowPaymentModal(false)}
-          onSave={handleSaveMethods}
-          onOpenPaymentSettings={onOpenPaymentSettings}
-        />
+        <Suspense fallback={null}>
+          <SessionPaymentMethodsModal
+            isOpen={showPaymentModal}
+            session={previewSession}
+            onClose={() => setShowPaymentModal(false)}
+            onSave={handleSaveMethods}
+            onOpenPaymentSettings={onOpenPaymentSettings}
+          />
+        </Suspense>
       )}
     </div>
   );

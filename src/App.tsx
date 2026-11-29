@@ -4,14 +4,15 @@ import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
 
-import { PaymentHubPage, PublicHubPortal } from './components/PaymentHubPage';
 import {
   detectPublicHubRoute,
   isPublicHubOnlyDeployment,
   PublicHubRouteMatch,
 } from './utils/hubRoute';
 
-// Lazy load non-home owner views and modals to optimize initial bundle size & load speed
+// Lazy load non-home owner views, modals, and Payment Hub routes to optimize initial bundle size & load speed
+const PaymentHubPage = lazy(() => import('./components/PaymentHubPage').then((m) => ({ default: m.PaymentHubPage })));
+const PublicHubPortal = lazy(() => import('./components/PublicHubPortal').then((m) => ({ default: m.PublicHubPortal })));
 const SessionSetupStep = lazy(() => import('./components/SessionSetupStep').then((m) => ({ default: m.SessionSetupStep })));
 const MembersStep = lazy(() => import('./components/MembersStep').then((m) => ({ default: m.MembersStep })));
 const ReceiptScannerStep = lazy(() => import('./components/ReceiptScannerStep').then((m) => ({ default: m.ReceiptScannerStep })));
@@ -27,6 +28,16 @@ const StepLoadingFallback: React.FC = () => (
   <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
     <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
     <p className="text-xs font-semibold text-slate-500">Memuat modul...</p>
+  </div>
+);
+
+const HubLoadingFallback: React.FC = () => (
+  <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="bg-white border border-slate-200 rounded-2xl p-8 max-w-sm w-full text-center space-y-3 shadow-xs">
+      <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+      <h2 className="font-bold text-slate-900 text-base">Memuat Payment Hub...</h2>
+      <p className="text-xs text-slate-500">Menyiapkan ringkasan tagihan patungan tanpa perlu login.</p>
+    </div>
   </div>
 );
 
@@ -55,37 +66,43 @@ export default function App() {
   if (publicHubOnly) {
     if (hubRoute.isPublicHubRoute) {
       return (
-        <PaymentHubPage
-          shareToken={hubRoute.shareToken}
-          initialMemberId={hubRoute.memberId}
-          onOpenPortal={() => {
-            window.history.pushState({}, '', '/');
-            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
-          }}
-        />
+        <Suspense fallback={<HubLoadingFallback />}>
+          <PaymentHubPage
+            shareToken={hubRoute.shareToken}
+            initialMemberId={hubRoute.memberId}
+            onOpenPortal={() => {
+              window.history.pushState({}, '', '/');
+              setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+            }}
+          />
+        </Suspense>
       );
     }
 
     return (
-      <PublicHubPortal
-        onOpenToken={(token) => {
-          window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
-          setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
-        }}
-      />
+      <Suspense fallback={<HubLoadingFallback />}>
+        <PublicHubPortal
+          onOpenToken={(token) => {
+            window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
+            setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (hubRoute.isPublicHubRoute) {
     return (
-      <PaymentHubPage
-        shareToken={hubRoute.shareToken}
-        initialMemberId={hubRoute.memberId}
-        onExitToApp={() => {
-          window.history.pushState({}, '', '/');
-          setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
-        }}
-      />
+      <Suspense fallback={<HubLoadingFallback />}>
+        <PaymentHubPage
+          shareToken={hubRoute.shareToken}
+          initialMemberId={hubRoute.memberId}
+          onExitToApp={() => {
+            window.history.pushState({}, '', '/');
+            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -289,6 +306,7 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
     location?: string;
     date: string;
     currency: CurrencyCode;
+    memberGlobalDiscounts?: Record<string, number>;
     selectedBankAccountIds?: string[];
     selectedEWalletIds?: string[];
     includeQris?: boolean;
@@ -315,6 +333,9 @@ function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token:
       location: data.location,
       date: data.date,
       currency: data.currency,
+      ...(data.memberGlobalDiscounts !== undefined
+        ? { memberGlobalDiscounts: data.memberGlobalDiscounts, globalDiscount: 0 }
+        : {}),
       selectedBankAccountIds: selectedBankIds,
       selectedEWalletIds: selectedWalletIds,
       bankAccounts: activeBanks,

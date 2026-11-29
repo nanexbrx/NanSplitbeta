@@ -9,6 +9,10 @@ import { StorageService } from '../services/storage';
 interface TotalSummaryModalProps {
   session: BillSession;
   grandTotal: number;
+  preGlobalGrandTotal?: number;
+  receiptDiscountTotal?: number;
+  globalDiscount?: number;
+  totalDiscount?: number;
   memberBills: MemberConsolidatedBill[];
   currency?: string;
   onClose: () => void;
@@ -17,6 +21,10 @@ interface TotalSummaryModalProps {
 export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   session,
   grandTotal,
+  preGlobalGrandTotal,
+  receiptDiscountTotal,
+  globalDiscount,
+  totalDiscount,
   memberBills,
   currency = 'IDR',
   onClose,
@@ -25,6 +33,18 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const resolvedGlobalDiscount =
+    globalDiscount !== undefined
+      ? globalDiscount
+      : memberBills.reduce((s, m) => s + (m.globalDiscountShare || 0), 0) ||
+        Math.max(0, Number(session.globalDiscount) || 0);
+  const resolvedReceiptDiscount =
+    receiptDiscountTotal !== undefined
+      ? receiptDiscountTotal
+      : memberBills.reduce((s, m) => s + (m.receiptDiscountTotal || 0), 0);
+  const resolvedTotalDiscount =
+    totalDiscount !== undefined ? totalDiscount : resolvedReceiptDiscount + resolvedGlobalDiscount;
 
   const generateFullSummaryText = (): string => {
     const payerMember = memberBills.find((m) => m.isPayer || session.payerMemberId === m.memberId);
@@ -36,6 +56,18 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
       text += `👑 *Payer*: ${payerMember.memberName}\n`;
     }
     text += `──────────────────\n`;
+    if (resolvedTotalDiscount > 0 || resolvedGlobalDiscount > 0) {
+      if (preGlobalGrandTotal && preGlobalGrandTotal > grandTotal) {
+        text += `Subtotal Sebelum Diskon Total: ${formatCurrency(preGlobalGrandTotal, currency)}\n`;
+      }
+      if (resolvedReceiptDiscount > 0) {
+        text += `🏷️ Diskon Per Struk: -${formatCurrency(resolvedReceiptDiscount, currency)}\n`;
+      }
+      if (resolvedGlobalDiscount > 0) {
+        text += `🎟️ Diskon Total Semua Bill (Per Orang): -${formatCurrency(resolvedGlobalDiscount, currency)}\n`;
+      }
+      text += `💚 *Total Diskon*: -${formatCurrency(resolvedTotalDiscount, currency)}\n`;
+    }
     text += `💵 *TOTAL SEMUA: ${formatCurrency(grandTotal, currency)}*\n`;
     text += `👥 *${memberBills.length} Anggota:*\n\n`;
 
@@ -47,8 +79,8 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
         ? '✅ Lunas'
         : '⏳ Belum Bayar';
       const discInfo =
-        m.totalPersonalDiscount && m.totalPersonalDiscount > 0
-          ? ` [Diskon: -${formatCurrency(m.totalPersonalDiscount, currency)}]`
+        m.totalDiscount && m.totalDiscount > 0
+          ? ` [Diskon: -${formatCurrency(m.totalDiscount, currency)}]`
           : '';
       text += `• *${m.memberName}*: ${formatCurrency(m.finalTotal, currency)}${discInfo} (${status})\n`;
     });
@@ -185,6 +217,10 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
             <TotalSummaryExportCard
               session={session}
               grandTotal={grandTotal}
+              preGlobalGrandTotal={preGlobalGrandTotal}
+              receiptDiscountTotal={resolvedReceiptDiscount}
+              globalDiscount={resolvedGlobalDiscount}
+              totalDiscount={resolvedTotalDiscount}
               memberBills={memberBills}
               currency={currency}
               cardRef={cardRef}

@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { Check, Users, UserCheck, AlertTriangle, ArrowRight, ArrowLeft, Plus, Sparkles, Sliders, FileText } from 'lucide-react';
 import { BillSession, Member, Receipt, ReceiptItem, ItemAllocation } from '../types';
 import { formatCurrency } from '../utils/currency';
-import { ReceiptPhotoModal } from './ReceiptPhotoModal';
+
+const ReceiptPhotoModal = lazy(() =>
+  import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
+);
 
 interface ItemAllocationStepProps {
   session: BillSession;
@@ -372,7 +375,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
       </div>
 
       {/* Bottom Sticky Actions */}
-      <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+      <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
           <button
             type="button"
@@ -398,7 +401,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               id="alloc-finish-btn"
               type="button"
               onClick={onFinishAndReviewBills}
-              className="px-4 sm:px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-xs sm:text-sm rounded-lg shadow-sm transition-all flex items-center gap-1.5"
+              className="px-4 sm:px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-xs sm:text-sm rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
             >
               <span>View Consolidated Bills</span>
               <ArrowRight className="w-4 h-4" />
@@ -407,12 +410,16 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
         </div>
       </div>
 
-      <ReceiptPhotoModal
-        receipt={receipt}
-        isOpen={showReceiptPhotoModal}
-        onClose={() => setShowReceiptPhotoModal(false)}
-        onUpdateReceipt={onUpdateReceipt}
-      />
+      {showReceiptPhotoModal && (
+        <Suspense fallback={null}>
+          <ReceiptPhotoModal
+            receipt={receipt}
+            isOpen={showReceiptPhotoModal}
+            onClose={() => setShowReceiptPhotoModal(false)}
+            onUpdateReceipt={onUpdateReceipt}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

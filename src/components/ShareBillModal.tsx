@@ -58,6 +58,9 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
       text += `\n`;
     }
 
+    if ((member.globalDiscountShare || 0) > 0) {
+      text += `🎟️ Diskon Total Semua Bill (${member.memberName}): -${formatCurrency(member.globalDiscountShare || 0, currency)}\n`;
+    }
     text += `──────────────────\n`;
     text += `💰 *TOTAL: ${formatCurrency(member.finalTotal, currency)}*\n`;
     if (isPayer) {
@@ -327,6 +330,13 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
                   ) : null}
                 </div>
               ))}
+
+              {(member.globalDiscountShare || 0) > 0 && (
+                <div className="flex justify-between text-rose-600 font-bold border-t border-slate-200 pt-2">
+                  <span>Diskon Global Bill (Proporsional)</span>
+                  <span>-{formatCurrency(member.globalDiscountShare || 0, currency)}</span>
+                </div>
+              )}
 
               <div className="border-t-2 border-slate-300 pt-2 flex justify-between items-center text-sm font-bold text-slate-900">
                 <span>TOTAL HARUS DIBAYAR</span>

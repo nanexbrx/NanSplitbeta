@@ -112,10 +112,10 @@ try {
   console.warn('App Check initialization skipped:', err);
 }
 
-export async function getOptionalAppCheckToken(): Promise<string | null> {
+export async function getOptionalAppCheckToken(forceRefresh = false): Promise<string | null> {
   if (!appCheckInstance) return null;
   try {
-    const res = await fetchAppCheckToken(appCheckInstance, false);
+    const res = await fetchAppCheckToken(appCheckInstance, forceRefresh);
     return res?.token || null;
   } catch {
     return null;
@@ -226,8 +226,26 @@ export function sanitizeSessionForFirestore(session: BillSession, ownerUid: stri
     };
   });
 
+  const safeMemberGlobalDiscounts: Record<string, number> = {};
+  if (rest.memberGlobalDiscounts && typeof rest.memberGlobalDiscounts === 'object') {
+    for (const [mId, val] of Object.entries(rest.memberGlobalDiscounts)) {
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        safeMemberGlobalDiscounts[mId] = val;
+      }
+    }
+  }
+
+  const safeGlobalDiscount =
+    typeof rest.globalDiscount === 'number' &&
+    Number.isFinite(rest.globalDiscount) &&
+    rest.globalDiscount > 0
+      ? rest.globalDiscount
+      : undefined;
+
   return sanitizeForFirestore({
     ...rest,
+    memberGlobalDiscounts: safeMemberGlobalDiscounts,
+    ...(safeGlobalDiscount !== undefined ? { globalDiscount: safeGlobalDiscount } : { globalDiscount: 0 }),
     receipts: cleanReceipts,
     userId: ownerUid,
     createdAt: rest.createdAt || Date.now(),
@@ -376,6 +394,24 @@ export const FirebaseService = {
       10000,
       'verifikasi token sesi Google'
     );
+  },
+
+  async refreshSessionTokenSilently(): Promise<void> {
+    const user = auth.currentUser;
+    if (!user) return;
+    try {
+      await withTimeout(user.getIdToken(true), 6000, 'memperbarui token sesi');
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      if (
+        user.isAnonymous &&
+        (code === 'auth/user-token-expired' ||
+          code === 'auth/invalid-user-token' ||
+          code === 'auth/user-disabled')
+      ) {
+        await signOut(auth).catch(() => {});
+      }
+    }
   },
 
   subscribeAuth(callback: (user: User | null) => void): () => void {

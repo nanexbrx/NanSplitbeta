@@ -168,6 +168,12 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
               ) : null}
             </div>
           ))}
+          {(member.globalDiscountShare || 0) > 0 && (
+            <div className="flex justify-between text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-xl border border-rose-200/70 text-[11px] font-bold">
+              <span>Diskon Total Semua Bill ({member.memberName})</span>
+              <span>-{formatCurrency(member.globalDiscountShare || 0, currency)}</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -478,10 +484,10 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
                   <span>{formatCurrency(b.serviceShare, currency)}</span>
                 </div>
               )}
-              {b.additionalFeesShare > 0 && (
+              {b.feeShare > 0 && (
                 <div className="flex justify-between text-slate-500 text-[11px] pl-2">
                   <span>Biaya Tambahan</span>
-                  <span>{formatCurrency(b.additionalFeesShare, currency)}</span>
+                  <span>{formatCurrency(b.feeShare, currency)}</span>
                 </div>
               )}
               {b.discountShare > 0 && (
@@ -499,6 +505,12 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
             </div>
           </div>
         ))}
+        {(member.globalDiscountShare || 0) > 0 && (
+          <div className="flex justify-between text-rose-700 font-bold text-[11px] pt-1.5 border-t border-slate-100">
+            <span>Diskon Total Semua Bill ({member.memberName})</span>
+            <span>-{formatCurrency(member.globalDiscountShare || 0, currency)}</span>
+          </div>
+        )}
       </div>
 
       {/* QRIS / Pembayaran Per Member */}
@@ -537,6 +549,10 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
 interface TotalSummaryExportCardProps {
   session: BillSession;
   grandTotal: number;
+  preGlobalGrandTotal?: number;
+  receiptDiscountTotal?: number;
+  globalDiscount?: number;
+  totalDiscount?: number;
   memberBills: MemberConsolidatedBill[];
   currency?: string;
   cardRef?: React.RefObject<HTMLDivElement>;
@@ -545,6 +561,10 @@ interface TotalSummaryExportCardProps {
 export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
   session,
   grandTotal,
+  preGlobalGrandTotal,
+  receiptDiscountTotal,
+  globalDiscount,
+  totalDiscount,
   memberBills,
   currency = 'IDR',
   cardRef,
@@ -555,6 +575,17 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
   const hostQrisPayload = includeQris
     ? (session.merchantQrisPayload || StorageService.getDefaultQris())
     : undefined;
+  const resolvedGlobalDisc =
+    globalDiscount !== undefined
+      ? globalDiscount
+      : memberBills.reduce((s, m) => s + (m.globalDiscountShare || 0), 0) ||
+        Math.max(0, Number(session.globalDiscount) || 0);
+  const resolvedReceiptDisc =
+    receiptDiscountTotal !== undefined
+      ? receiptDiscountTotal
+      : memberBills.reduce((s, m) => s + (m.receiptDiscountTotal || 0), 0);
+  const resolvedTotalDisc =
+    totalDiscount !== undefined ? totalDiscount : resolvedReceiptDisc + resolvedGlobalDisc;
 
   return (
     <div
@@ -589,7 +620,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
       </div>
 
       {/* Session Header Card */}
-      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 space-y-2">
+      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 space-y-2.5">
         <div className="flex items-start justify-between">
           <div>
             <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-300">
@@ -607,11 +638,29 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
             <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
               Total Seluruhnya
             </div>
+            {resolvedGlobalDisc > 0 && preGlobalGrandTotal && preGlobalGrandTotal > grandTotal && (
+              <div className="text-[11px] text-slate-400 line-through">
+                {formatCurrency(preGlobalGrandTotal, currency)}
+              </div>
+            )}
             <div className="text-2xl font-black text-indigo-400">
               {formatCurrency(grandTotal, currency)}
             </div>
           </div>
         </div>
+        {(resolvedGlobalDisc > 0 || resolvedTotalDisc > 0) && (
+          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3 flex-wrap text-[11px] text-slate-300">
+            <span>
+              Diskon Struk: <strong className="text-emerald-300">-{formatCurrency(resolvedReceiptDisc, currency)}</strong>
+            </span>
+            <span>
+              Diskon Total Bill: <strong className="text-rose-300">-{formatCurrency(resolvedGlobalDisc, currency)}</strong>
+            </span>
+            <span>
+              Total Diskon: <strong className="text-white">-{formatCurrency(resolvedTotalDisc, currency)}</strong>
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Member Bills List with Individual QRIS */}

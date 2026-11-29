@@ -5,6 +5,17 @@ import {
 } from './receiptImageStore';
 import type { ReceiptScanMode } from '../types';
 
+// Precomputed 0.5-luma-step bilateral weight LUT (sigma=18) for zero Math.exp calls inside pixel loops
+const BILATERAL_EXP_LUT = (() => {
+  const lut = new Float32Array(512);
+  const inv2SigmaSq = 1 / (2 * 18 * 18);
+  for (let i = 0; i < 512; i++) {
+    const d = i * 0.5;
+    lut[i] = Math.exp(-d * d * inv2SigmaSq);
+  }
+  return lut;
+})();
+
 export interface Point2D {
   x: number;
   y: number;
@@ -1066,18 +1077,21 @@ export function warpPerspectiveRgba(
         const wx1 = cubicWeight(fx);
         const wx2 = cubicWeight(fx - 1);
         const wx3 = cubicWeight(fx - 2);
-        const wxs = [wx0, wx1, wx2, wx3];
 
         for (let m = -1; m <= 2; m++) {
           const wy = cubicWeight(fy - m);
-          const row = (iy + m) * srcW;
-          for (let n = -1; n <= 2; n++) {
-            const wgt = wxs[n + 1] * wy;
-            const sIdx = (row + ix + n) * 4;
-            rAcc += srcData[sIdx] * wgt;
-            gAcc += srcData[sIdx + 1] * wgt;
-            bAcc += srcData[sIdx + 2] * wgt;
-          }
+          const rowBase = ((iy + m) * srcW + ix) * 4;
+          const w0 = wx0 * wy;
+          const w1 = wx1 * wy;
+          const w2 = wx2 * wy;
+          const w3 = wx3 * wy;
+          const i0 = rowBase - 4;
+          const i1 = rowBase;
+          const i2 = rowBase + 4;
+          const i3 = rowBase + 8;
+          rAcc += srcData[i0] * w0 + srcData[i1] * w1 + srcData[i2] * w2 + srcData[i3] * w3;
+          gAcc += srcData[i0 + 1] * w0 + srcData[i1 + 1] * w1 + srcData[i2 + 1] * w2 + srcData[i3 + 1] * w3;
+          bAcc += srcData[i0 + 2] * w0 + srcData[i1 + 2] * w1 + srcData[i2 + 2] * w2 + srcData[i3 + 2] * w3;
         }
       } else {
         // Border fallback: bilinear
@@ -1188,9 +1202,8 @@ export function enhanceReceiptRgba(
     luma[i] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
   }
 
-  // 1. Edge-preserving 3x3 selective denoise on luminance (smooths paper grain/speckle, preserves sharp digits)
+  // 1. Edge-preserving 3x3 selective denoise on luminance using LUT (zero Math.exp calls)
   const denoisedY = new Float32Array(luma);
-  const inv2SigmaSq = 1 / (2 * 18 * 18);
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
     for (let x = 1; x < w - 1; x++) {
@@ -1199,11 +1212,13 @@ export function enhanceReceiptRgba(
       let wSum = 1;
       let vSum = yc;
       for (let dy = -1; dy <= 1; dy++) {
+        const nRow = i + dy * w;
         for (let dx = -1; dx <= 1; dx++) {
           if (dx === 0 && dy === 0) continue;
-          const yn = luma[i + dy * w + dx];
-          const diff = yn - yc;
-          const weight = Math.exp(-diff * diff * inv2SigmaSq);
+          const yn = luma[nRow + dx];
+          const ad = yn >= yc ? yn - yc : yc - yn;
+          const lutIdx = ad >= 255.5 ? 511 : ((ad * 2 + 0.5) | 0);
+          const weight = BILATERAL_EXP_LUT[lutIdx];
           vSum += yn * weight;
           wSum += weight;
         }
@@ -1224,10 +1239,13 @@ export function enhanceReceiptRgba(
   const ratios = new Float32Array(total);
   const ratioHist = new Uint32Array(256);
   for (let i = 0; i < total; i++) {
-    const bg = Math.max(42, bgSurface[i]);
-    const r = clamp((denoisedY[i] + 10) / (bg + 10), 0, 1.15);
+    const bg = bgSurface[i] > 42 ? bgSurface[i] : 42;
+    let r = (denoisedY[i] + 10) / (bg + 10);
+    if (r < 0) r = 0;
+    else if (r > 1.15) r = 1.15;
     ratios[i] = r;
-    ratioHist[clamp(Math.round((r / 1.15) * 255), 0, 255)]++;
+    const bin = ((r / 1.15) * 255 + 0.5) | 0;
+    ratioHist[bin > 255 ? 255 : bin]++;
   }
 
   // Find low-quantile ink peak (p03) & paper floor (p60) so faint thermal text automatically gains crisp contrast
@@ -1257,6 +1275,18 @@ export function enhanceReceiptRgba(
       ? clamp(1.75 + (0.42 - inkDepth) * 2.2, 1.65, 3.0)
       : clamp(1.55 + (0.42 - inkDepth) * 1.9, 1.45, 2.75);
 
+  // Precompute 1025-entry gamma curve LUT so inner loop executes zero Math.pow() calls
+  const gammaLut = new Float32Array(1025);
+  for (let k = 0; k <= 1024; k++) {
+    gammaLut[k] = Math.pow(k / 1024, adaptiveGamma);
+  }
+  const blackFloor = clamp(p03Ratio * 0.55, 0.05, paperCutoff * 0.45);
+  const invInkRange = 1 / Math.max(0.05, paperCutoff - blackFloor);
+  const invTopRange = 1 / Math.max(0.05, 1.04 - paperCutoff);
+  const targetMax = mode === 'document' ? 228 : 234;
+  const targetMin = mode === 'document' ? 8 : 14;
+  const targetSpan = targetMax - targetMin;
+
   const normLuma = new Float32Array(total);
   let paperPixels = 0;
   let inkPixels = 0;
@@ -1266,13 +1296,14 @@ export function enhanceReceiptRgba(
     const r = data[idx];
     const g = data[idx + 1];
     const b = data[idx + 2];
-    const yOrig = Math.max(1, luma[i]);
+    const yOrig = luma[i] > 1 ? luma[i] : 1;
     const ratio = ratios[i];
 
     let enhancedY: number;
     if (ratio >= paperCutoff) {
-      const topRange = Math.max(0.05, 1.04 - paperCutoff);
-      const tPaper = clamp((ratio - paperCutoff) / topRange, 0, 1);
+      let tPaper = (ratio - paperCutoff) * invTopRange;
+      if (tPaper < 0) tPaper = 0;
+      else if (tPaper > 1) tPaper = 1;
       if (mode === 'document') {
         enhancedY = clamp(244 + tPaper * 11, 242, 255);
       } else {
@@ -1280,12 +1311,12 @@ export function enhanceReceiptRgba(
       }
       paperPixels++;
     } else {
-      // Map ink ratio [blackFloor .. paperCutoff] smoothly to [8 .. 232] without jagged binary steps
-      const blackFloor = clamp(p03Ratio * 0.55, 0.05, paperCutoff * 0.45);
-      const tInk = clamp((ratio - blackFloor) / Math.max(0.05, paperCutoff - blackFloor), 0, 1);
-      const targetMax = mode === 'document' ? 228 : 234;
-      const targetMin = mode === 'document' ? 8 : 14;
-      enhancedY = clamp(targetMin + Math.pow(tInk, adaptiveGamma) * (targetMax - targetMin), targetMin, targetMax);
+      // Map ink ratio [blackFloor .. paperCutoff] smoothly to [8 .. 232] via precomputed gamma LUT
+      let tInk = (ratio - blackFloor) * invInkRange;
+      if (tInk < 0) tInk = 0;
+      else if (tInk > 1) tInk = 1;
+      const gVal = gammaLut[(tInk * 1024 + 0.5) | 0];
+      enhancedY = clamp(targetMin + gVal * targetSpan, targetMin, targetMax);
       if (enhancedY < 180) inkPixels++;
     }
 
@@ -1381,7 +1412,8 @@ async function compressCanvasToJpegLimit(
   maxBytes = MAX_STORAGE_IMAGE_BYTES
 ): Promise<{ blob: Blob; dataUrl: string; sizeBytes: number }> {
   const scales = [1, 0.85, 0.72, 0.58];
-  const qualities = [0.84, 0.74, 0.62, 0.5, 0.38];
+  const qHigh = 0.84;
+  const qLow = 0.36;
 
   const workCanvas = document.createElement('canvas');
   const workCtx = workCanvas.getContext('2d');
@@ -1389,7 +1421,15 @@ async function compressCanvasToJpegLimit(
     throw new Error('Canvas 2D tidak tersedia.');
   }
 
-  let bestBlob: Blob | null = null;
+  const encode = (q: number) =>
+    new Promise<Blob>((resolve, reject) => {
+      workCanvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Gagal membuat JPEG hasil scan.'))),
+        'image/jpeg',
+        q
+      );
+    });
+
   for (const scale of scales) {
     const targetW = Math.max(160, Math.round(sourceCanvas.width * scale));
     const targetH = Math.max(160, Math.round(sourceCanvas.height * scale));
@@ -1399,44 +1439,286 @@ async function compressCanvasToJpegLimit(
     workCtx.fillRect(0, 0, targetW, targetH);
     workCtx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
 
-    for (const q of qualities) {
-      const candidate = await new Promise<Blob>((resolve, reject) => {
-        workCanvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Gagal membuat JPEG hasil scan.'))),
-          'image/jpeg',
-          q
-        );
-      });
-      bestBlob = candidate;
+    // 1) Try qHigh fast path (1 encode)
+    const highBlob = await encode(qHigh);
+    if (highBlob.size <= maxBytes) {
+      const dataUrl = await blobToDataUrl(highBlob);
+      return { blob: highBlob, dataUrl, sizeBytes: highBlob.size };
+    }
+
+    // 2) Check lowest acceptable quality at this scale before binary searching
+    const lowBlob = await encode(qLow);
+    if (lowBlob.size > maxBytes) {
+      continue;
+    }
+
+    // 3) Binary search between [qLow..qHigh] (3 iterations)
+    let lo = qLow;
+    let hi = qHigh;
+    let bestFitting = lowBlob;
+    for (let iter = 0; iter < 3; iter++) {
+      const mid = (lo + hi) * 0.5;
+      const candidate = await encode(mid);
       if (candidate.size <= maxBytes) {
-        const dataUrl = await blobToDataUrl(candidate);
-        return { blob: candidate, dataUrl, sizeBytes: candidate.size };
+        bestFitting = candidate;
+        lo = mid;
+      } else {
+        hi = mid;
       }
     }
+    const dataUrl = await blobToDataUrl(bestFitting);
+    return { blob: bestFitting, dataUrl, sizeBytes: bestFitting.size };
   }
 
-  if (bestBlob && bestBlob.size <= maxBytes) {
-    const dataUrl = await blobToDataUrl(bestBlob);
-    return { blob: bestBlob, dataUrl, sizeBytes: bestBlob.size };
-  }
   throw new Error('Ukuran hasil scan melebihi batas 200 KB.');
 }
 
 /**
+ * Pure pixel-level receipt crop + enhancement (used directly or inside imageProcessor.worker.ts).
+ */
+export function processReceiptScanPixels(
+  srcRgba: Uint8ClampedArray,
+  workW: number,
+  workH: number,
+  mode: ReceiptScanMode,
+  requestedQuad: ReceiptQuad | null
+): {
+  ok: boolean;
+  workPixels?: Uint8ClampedArray;
+  outW: number;
+  outH: number;
+  wasCropped: boolean;
+  wasDeskewed: boolean;
+  usedQuad: ReceiptQuad | null;
+} {
+  const maxDim = 1280;
+  let outW = workW;
+  let outH = workH;
+  let workPixels: Uint8ClampedArray;
+  let wasCropped = false;
+  let wasDeskewed = false;
+  let usedQuad: ReceiptQuad | null = null;
+
+  if (
+    requestedQuad &&
+    validateReceiptQuad(requestedQuad, workW, workH, { allowFullFrame: true }).valid
+  ) {
+    const topW = dist(requestedQuad.tl, requestedQuad.tr);
+    const botW = dist(requestedQuad.bl, requestedQuad.br);
+    const leftH = dist(requestedQuad.tl, requestedQuad.bl);
+    const rightH = dist(requestedQuad.tr, requestedQuad.br);
+    const rawW = Math.max(topW, botW);
+    const rawH = Math.max(leftH, rightH);
+    const outScale = Math.min(1.2, maxDim / Math.max(rawW, rawH, 1));
+    outW = clamp(Math.round(rawW * outScale), 240, maxDim);
+    outH = clamp(Math.round(rawH * outScale), 240, maxDim);
+
+    workPixels = warpPerspectiveRgba(
+      srcRgba,
+      workW,
+      workH,
+      outW,
+      outH,
+      requestedQuad
+    );
+    wasCropped = true;
+    wasDeskewed = true;
+    usedQuad = requestedQuad;
+  } else {
+    workPixels = new Uint8ClampedArray(srcRgba);
+  }
+
+  const filterOk = enhanceReceiptRgba(workPixels, outW, outH, mode);
+  if (!filterOk) {
+    return {
+      ok: false,
+      outW: workW,
+      outH: workH,
+      wasCropped: false,
+      wasDeskewed: false,
+      usedQuad: null,
+    };
+  }
+
+  return {
+    ok: true,
+    workPixels,
+    outW,
+    outH,
+    wasCropped,
+    wasDeskewed,
+    usedQuad,
+  };
+}
+
+/**
+ * Pure pixel-level high-contrast proof inspection pass (shared with Web Worker).
+ */
+export function enhanceProofInspectionPixels(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number
+): Uint8ClampedArray {
+  const copy = new Uint8ClampedArray(data);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = (row + x) * 4;
+      const topIdx = ((y - 1) * w + x) * 4;
+      const botIdx = ((y + 1) * w + x) * 4;
+      const leftIdx = idx - 4;
+      const rightIdx = idx + 4;
+      for (let c = 0; c < 3; c++) {
+        const center = copy[idx + c];
+        const avgNeighbor =
+          (copy[topIdx + c] + copy[botIdx + c] + copy[leftIdx + c] + copy[rightIdx + c]) * 0.25;
+        const contrasted = 128 + (center - 128) * 1.28;
+        const sharpened = contrasted + (center - avgNeighbor) * 0.75;
+        data[idx + c] = clamp(Math.round(sharpened), 0, 255);
+      }
+    }
+  }
+  return data;
+}
+
+// Lazy singleton Web Worker bridge so heavy mobile pixel loops never freeze the UI thread
+let cachedImageWorker: Worker | null = null;
+let imageWorkerDisabled = false;
+let workerReqSeq = 0;
+const pendingWorkerRequests = new Map<
+  number,
+  { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+>();
+
+function getImageProcessorWorker(): Worker | null {
+  if (imageWorkerDisabled || typeof window === 'undefined' || typeof Worker === 'undefined') {
+    return null;
+  }
+  if (cachedImageWorker) return cachedImageWorker;
+  try {
+    const worker = new Worker(
+      new URL('../workers/imageProcessor.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    worker.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || typeof msg.id !== 'number') return;
+      const pending = pendingWorkerRequests.get(msg.id);
+      if (!pending) return;
+      pendingWorkerRequests.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.error) {
+        pending.reject(new Error(msg.error));
+      } else {
+        pending.resolve(msg.result);
+      }
+    };
+    worker.onerror = () => {
+      imageWorkerDisabled = true;
+      cachedImageWorker = null;
+      for (const [id, pending] of pendingWorkerRequests.entries()) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error('Image worker crashed'));
+        pendingWorkerRequests.delete(id);
+      }
+      try {
+        worker.terminate();
+      } catch {}
+    };
+    cachedImageWorker = worker;
+    return worker;
+  } catch {
+    imageWorkerDisabled = true;
+    return null;
+  }
+}
+
+function callImageWorker<T>(
+  payload: Record<string, unknown>,
+  transfer: Transferable[] = [],
+  timeoutMs = 15000
+): Promise<T | null> {
+  const worker = getImageProcessorWorker();
+  if (!worker) return Promise.resolve(null);
+  const id = ++workerReqSeq;
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingWorkerRequests.delete(id);
+      resolve(null);
+    }, timeoutMs);
+    pendingWorkerRequests.set(id, {
+      resolve: (val: T) => resolve(val),
+      reject: () => resolve(null),
+      timer,
+    });
+    try {
+      worker.postMessage({ id, ...payload }, transfer);
+    } catch {
+      pendingWorkerRequests.delete(id);
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+async function decodeReceiptSourceToDrawable(
+  source: File | Blob | string
+): Promise<{
+  drawable: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof source !== 'string' && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(source);
+      return {
+        drawable: bitmap,
+        width: bitmap.width || 960,
+        height: bitmap.height || 1280,
+        cleanup: () => {
+          try {
+            bitmap.close();
+          } catch {}
+        },
+      };
+    } catch {
+      // Fallback to HTMLImageElement
+    }
+  }
+  let objectUrl: string | null = null;
+  const srcUrl = typeof source === 'string' ? source : (objectUrl = URL.createObjectURL(source));
+  try {
+    const img = await loadImage(srcUrl);
+    return {
+      drawable: img,
+      width: img.naturalWidth || img.width || 960,
+      height: img.naturalHeight || img.height || 1280,
+      cleanup: () => {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      },
+    };
+  } catch (err) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+/**
  * Step 1 of interactive scan: compresses immutable original <= 200 KB JPEG, loads working pixel buffer,
- * and auto-detects the 4 receipt corners for auto-crop & manual adjustment preview.
+ * and auto-detects the 4 receipt corners for auto-crop & manual adjustment preview (worker-offloaded).
  */
 export async function prepareReceiptScanDraft(
   source: File | Blob | string
 ): Promise<ReceiptScanDraft> {
-  const original = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
-  let objectUrl: string | null = null;
-  try {
-    const srcUrl = typeof source === 'string' ? source : (objectUrl = URL.createObjectURL(source));
-    const img = await loadImage(srcUrl);
+  const [original, decoded] = await Promise.all([
+    compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES),
+    decodeReceiptSourceToDrawable(source),
+  ]);
 
-    const natW = img.naturalWidth || img.width || 960;
-    const natH = img.naturalHeight || img.height || 1280;
+  try {
+    const natW = decoded.width;
+    const natH = decoded.height;
     const maxDim = 1280;
     const scaleFactor = natW > maxDim || natH > maxDim ? Math.min(maxDim / natW, maxDim / natH) : 1;
     const workW = Math.max(160, Math.round(natW * scaleFactor));
@@ -1449,7 +1731,7 @@ export async function prepareReceiptScanDraft(
     if (!srcCtx) throw new Error('Canvas 2D tidak tersedia.');
     srcCtx.fillStyle = '#ffffff';
     srcCtx.fillRect(0, 0, workW, workH);
-    srcCtx.drawImage(img, 0, 0, workW, workH);
+    srcCtx.drawImage(decoded.drawable, 0, 0, workW, workH);
     const srcRgba = srcCtx.getImageData(0, 0, workW, workH).data;
 
     // Downsampled ~320px analysis buffer for boundary & 4-corner detection
@@ -1464,8 +1746,17 @@ export async function prepareReceiptScanDraft(
     if (!detectCtx) throw new Error('Canvas 2D detection tidak tersedia.');
     detectCtx.drawImage(srcCanvas, 0, 0, dW, dH);
 
-    const detectPixels = detectCtx.getImageData(0, 0, dW, dH).data;
-    const boundary = detectReceiptBoundaryFromRgba(detectPixels, dW, dH);
+    const detectPixels = new Uint8ClampedArray(detectCtx.getImageData(0, 0, dW, dH).data);
+    let boundary = await callImageWorker<BoundaryDetectionOutput>(
+      { type: 'detect_boundary', buffer: detectPixels.buffer, width: dW, height: dH },
+      [detectPixels.buffer]
+    );
+    if (!boundary) {
+      // Fallback if worker unavailable or timed out (re-read if detached)
+      const fallbackPixels =
+        detectPixels.byteLength > 0 ? detectPixels : detectCtx.getImageData(0, 0, dW, dH).data;
+      boundary = detectReceiptBoundaryFromRgba(fallbackPixels, dW, dH);
+    }
 
     const invX = workW / dW;
     const invY = workH / dH;
@@ -1493,9 +1784,7 @@ export async function prepareReceiptScanDraft(
       sourcePreviewDataUrl: original.dataUrl,
     };
   } finally {
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-    }
+    decoded.cleanup();
   }
 }
 
@@ -1513,47 +1802,64 @@ export async function renderReceiptScanDraft(
 ): Promise<ReceiptScanProcessResult> {
   const mode: ReceiptScanMode = options?.mode ?? 'enhanced_color';
   const requestedQuad = options && 'quad' in options ? options.quad : draft.detectedQuad;
-  const maxDim = 1280;
 
   try {
-    let outW = draft.workW;
-    let outH = draft.workH;
-    let workPixels: Uint8ClampedArray;
-    let wasCropped = false;
-    let wasDeskewed = false;
-    let usedQuad: ReceiptQuad | null = null;
+    // Copy draft buffer before transferring so draft.srcRgba stays intact across mode/corner edits
+    const srcCopy = new Uint8ClampedArray(draft.srcRgba);
+    let processed = await callImageWorker<{
+      ok: boolean;
+      buffer?: ArrayBuffer;
+      outW: number;
+      outH: number;
+      wasCropped: boolean;
+      wasDeskewed: boolean;
+      usedQuad: ReceiptQuad | null;
+    }>(
+      {
+        type: 'process_scan',
+        buffer: srcCopy.buffer,
+        workW: draft.workW,
+        workH: draft.workH,
+        mode,
+        requestedQuad,
+      },
+      [srcCopy.buffer]
+    );
 
-    if (
-      requestedQuad &&
-      validateReceiptQuad(requestedQuad, draft.workW, draft.workH, { allowFullFrame: true }).valid
-    ) {
-      const topW = dist(requestedQuad.tl, requestedQuad.tr);
-      const botW = dist(requestedQuad.bl, requestedQuad.br);
-      const leftH = dist(requestedQuad.tl, requestedQuad.bl);
-      const rightH = dist(requestedQuad.tr, requestedQuad.br);
-      const rawW = Math.max(topW, botW);
-      const rawH = Math.max(leftH, rightH);
-      const outScale = Math.min(1.2, maxDim / Math.max(rawW, rawH, 1));
-      outW = clamp(Math.round(rawW * outScale), 240, maxDim);
-      outH = clamp(Math.round(rawH * outScale), 240, maxDim);
+    let ok: boolean;
+    let outPixels: Uint8ClampedArray | undefined;
+    let outW: number;
+    let outH: number;
+    let wasCropped: boolean;
+    let wasDeskewed: boolean;
+    let usedQuad: ReceiptQuad | null;
 
-      workPixels = warpPerspectiveRgba(
+    if (processed) {
+      ok = processed.ok;
+      outPixels = processed.buffer ? new Uint8ClampedArray(processed.buffer) : undefined;
+      outW = processed.outW;
+      outH = processed.outH;
+      wasCropped = processed.wasCropped;
+      wasDeskewed = processed.wasDeskewed;
+      usedQuad = processed.usedQuad;
+    } else {
+      const syncResult = processReceiptScanPixels(
         draft.srcRgba,
         draft.workW,
         draft.workH,
-        outW,
-        outH,
+        mode,
         requestedQuad
       );
-      wasCropped = true;
-      wasDeskewed = true;
-      usedQuad = requestedQuad;
-    } else {
-      workPixels = new Uint8ClampedArray(draft.srcRgba);
+      ok = syncResult.ok;
+      outPixels = syncResult.workPixels;
+      outW = syncResult.outW;
+      outH = syncResult.outH;
+      wasCropped = syncResult.wasCropped;
+      wasDeskewed = syncResult.wasDeskewed;
+      usedQuad = syncResult.usedQuad;
     }
 
-    const filterOk = enhanceReceiptRgba(workPixels, outW, outH, mode);
-    if (!filterOk) {
+    if (!ok || !outPixels) {
       return {
         status: 'original_fallback',
         scanMode: mode,
@@ -1579,7 +1885,7 @@ export async function renderReceiptScanDraft(
     outCanvas.height = outH;
     const outCtx = outCanvas.getContext('2d');
     if (!outCtx) throw new Error('Canvas 2D output tidak tersedia.');
-    const imgData = new ImageData(new Uint8ClampedArray(workPixels), outW, outH);
+    const imgData = new ImageData(new Uint8ClampedArray(outPixels), outW, outH);
     outCtx.putImageData(imgData, 0, 0);
 
     const compressed = await compressCanvasToJpegLimit(outCanvas, MAX_STORAGE_IMAGE_BYTES);
@@ -1699,27 +2005,16 @@ export async function createEnhancedProofInspectionDataUrl(dataUrl: string): Pro
     ctx.drawImage(img, 0, 0, w, h);
 
     const imgData = ctx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-    const copy = new Uint8ClampedArray(data);
+    const workerInput = new Uint8ClampedArray(imgData.data);
+    const workerOut = await callImageWorker<ArrayBuffer>(
+      { type: 'enhance_proof', buffer: workerInput.buffer, width: w, height: h },
+      [workerInput.buffer]
+    );
 
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const idx = (y * w + x) * 4;
-        for (let c = 0; c < 3; c++) {
-          const center = copy[idx + c];
-          const avgNeighbor =
-            (copy[((y - 1) * w + x) * 4 + c] +
-              copy[((y + 1) * w + x) * 4 + c] +
-              copy[(y * w + (x - 1)) * 4 + c] +
-              copy[(y * w + (x + 1)) * 4 + c]) *
-            0.25;
-          const contrasted = 128 + (center - 128) * 1.28;
-          const sharpened = contrasted + (center - avgNeighbor) * 0.75;
-          data[idx + c] = clamp(Math.round(sharpened), 0, 255);
-        }
-      }
-    }
-    ctx.putImageData(imgData, 0, 0);
+    const resultPixels = workerOut
+      ? new Uint8ClampedArray(workerOut)
+      : enhanceProofInspectionPixels(imgData.data, w, h);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(resultPixels), w, h), 0, 0);
     return canvas.toDataURL('image/jpeg', 0.9);
   } catch {
     return dataUrl;

@@ -1,12 +1,21 @@
-import { toPng, toBlob } from 'html-to-image';
+import { toBlob } from 'html-to-image';
 
 export interface ExportImageResult {
   dataUrl: string;
   blob: Blob | null;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca PNG hasil ekspor.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
- * Converts a DOM element to a high-resolution PNG Data URL and Blob.
+ * Converts a DOM element to a high-resolution PNG Data URL and Blob with a single DOM capture pass.
  */
 export async function captureElementToPng(
   element: HTMLElement,
@@ -14,7 +23,7 @@ export async function captureElementToPng(
 ): Promise<ExportImageResult> {
   try {
     // Small delay to ensure all canvas/fonts/images in DOM are rendered
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     const exportOptions = {
       pixelRatio,
@@ -24,8 +33,11 @@ export async function captureElementToPng(
       fontEmbedCSS: '',
     };
 
-    const dataUrl = await toPng(element, exportOptions);
     const blob = await toBlob(element, exportOptions);
+    if (!blob) {
+      throw new Error('Gagal merender gambar PNG.');
+    }
+    const dataUrl = await blobToDataUrl(blob);
 
     return { dataUrl, blob };
   } catch (error) {

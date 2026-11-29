@@ -1,4 +1,5 @@
 import { calculateReceiptBill, calculateSessionBill, getReceiptEffectiveCharges } from '../services/calculationEngine';
+import { findTag, parseTLV, SAMPLE_MERCHANT_QRIS } from '../services/qrisEngine';
 import { BillSession, Member, Receipt, ReceiptCharge } from '../types';
 
 function assert(condition: boolean, msg: string) {
@@ -652,6 +653,232 @@ assert(budiBill.finalTotal === 24000, 'TC11: Budi member bill finalTotal is 24.0
 assert(tc11SessionCalc.isReconciled === true, 'TC11: Session is fully reconciled with 0 discrepancy');
 assert(tc11SessionCalc.allocatedGrandTotal === 80000, 'TC11: Allocated grand total matches 80.000');
 
+// TEST CASE 12: Legacy Session without globalDiscount produces identical behavior
+console.log('\n--- Test Case 12: Legacy Session Without globalDiscount ---');
+assert(tc11SessionCalc.preGlobalGrandTotal === 80000, 'TC12: preGlobalGrandTotal matches grandTotal when globalDiscount omitted');
+assert(tc11SessionCalc.receiptDiscountTotal === 20000, 'TC12: receiptDiscountTotal preserves receipt-level discount');
+assert(tc11SessionCalc.globalDiscount === 0, 'TC12: globalDiscount defaults to 0 for legacy sessions');
+assert(tc11SessionCalc.totalDiscount === 20000, 'TC12: totalDiscount equals receiptDiscountTotal');
+assert(adnanBill.preGlobalTotal === 56000 && adnanBill.globalDiscountShare === 0, 'TC12: Adnan preGlobalTotal === finalTotal and globalDiscountShare === 0');
+
+// TEST CASE 13: Global Bill Discount Combined with Receipt Discount + Personal Discount + Dynamic QRIS
+console.log('\n--- Test Case 13: Global Bill Discount + Receipt Discounts + Dynamic QRIS ---');
+const tc13SecondReceipt: Receipt = {
+  id: 'tc13_r2',
+  name: 'Dessert Place',
+  merchantName: 'Gelato House',
+  date: '2026-09-05',
+  currency: 'IDR',
+  subtotal: 25000,
+  tax: 0,
+  serviceCharge: 0,
+  discount: 0,
+  additionalFees: 0,
+  charges: [],
+  grandTotal: 20000,
+  feeDistribution: 'proportional',
+  discountDistribution: 'proportional',
+  memberDiscounts: {
+    m1: 5000, // Personal discount ONLY for Adnan on receipt 2
+  },
+  items: [
+    {
+      id: 'i19',
+      name: 'Gelato Double (Adnan)',
+      quantity: 1,
+      unitPrice: 19000,
+      totalPrice: 19000,
+      allocations: [{ memberId: 'm1', portions: 1 }],
+    },
+    {
+      id: 'i20',
+      name: 'Espresso (Budi)',
+      quantity: 1,
+      unitPrice: 6000,
+      totalPrice: 6000,
+      allocations: [{ memberId: 'm2', portions: 1 }],
+    },
+  ],
+};
+
+// Verify per-receipt calculation untouched
+const tc13R1Direct = calculateReceiptBill(tc11Receipt, [members[0], members[1]]);
+const tc13R2Direct = calculateReceiptBill(tc13SecondReceipt, [members[0], members[1]]);
+assert(tc13R1Direct.breakdowns.get('m1')!.netTotal === 56000, 'TC13: Receipt 1 per-receipt calc untouched (Adnan 56.000)');
+assert(tc13R2Direct.breakdowns.get('m1')!.netTotal === 14000, 'TC13: Receipt 2 personal discount untouched (Adnan 14.000)');
+assert(tc13R2Direct.breakdowns.get('m2')!.netTotal === 6000, 'TC13: Receipt 2 Budi untouched (6.000)');
+
+const tc13Session: BillSession = {
+  id: 'sess_tc13',
+  name: 'Multi-Receipt + Global Discount',
+  currency: 'IDR',
+  date: '2026-09-05',
+  members: [members[0], members[1]],
+  receipts: [tc11Receipt, tc13SecondReceipt],
+  globalDiscount: 10000,
+  merchantQrisPayload: SAMPLE_MERCHANT_QRIS,
+  includeQris: true,
+  paymentStatuses: {},
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+
+const tc13Calc = calculateSessionBill(tc13Session);
+const tc13Adnan = tc13Calc.members.find((m) => m.memberId === 'm1')!;
+const tc13Budi = tc13Calc.members.find((m) => m.memberId === 'm2')!;
+
+assert(tc13Calc.preGlobalGrandTotal === 100000, 'TC13: preGlobalGrandTotal is 100.000 (80k + 20k)');
+assert(tc13Calc.receiptDiscountTotal === 25000, 'TC13: receiptDiscountTotal is 25.000 (20k R1 + 5k R2 personal)');
+assert(tc13Calc.globalDiscount === 10000, 'TC13: globalDiscount is 10.000');
+assert(tc13Calc.totalDiscount === 35000, 'TC13: Combined totalDiscount = 25.000 + 10.000 = 35.000 (no double count)');
+assert(tc13Calc.grandTotal === 90000, 'TC13: grandTotal after global discount is 90.000');
+assert(tc13Adnan.preGlobalTotal === 70000, 'TC13: Adnan preGlobalTotal is 70.000');
+assert(tc13Adnan.globalDiscountShare === 7000, 'TC13: Adnan proportional global discount share is 70% = 7.000');
+assert(tc13Adnan.finalTotal === 63000, 'TC13: Adnan finalTotal after global discount is 63.000');
+assert(tc13Adnan.totalDiscount === 26000, 'TC13: Adnan combined totalDiscount is 14k + 5k + 7k = 26.000');
+assert(tc13Budi.preGlobalTotal === 30000, 'TC13: Budi preGlobalTotal is 30.000');
+assert(tc13Budi.globalDiscountShare === 3000, 'TC13: Budi proportional global discount share is 30% = 3.000');
+assert(tc13Budi.finalTotal === 27000, 'TC13: Budi finalTotal after global discount is 27.000');
+assert(tc13Adnan.receiptBreakdowns[0].netTotal === 56000, 'TC13: Receipt breakdown inside member stays per-receipt netTotal');
+assert(tc13Calc.discrepancy === 0 && tc13Calc.isReconciled === true, 'TC13: Reconciled with 0 discrepancy');
+assert(!!tc13Adnan.qrisPayload && !!tc13Budi.qrisPayload, 'TC13: Dynamic QRIS generated for both members');
+const tc13AdnanTag54 = findTag(parseTLV(tc13Adnan.qrisPayload!), '54');
+const tc13BudiTag54 = findTag(parseTLV(tc13Budi.qrisPayload!), '54');
+assert(tc13AdnanTag54?.value === '63000', 'TC13: Dynamic QRIS Tag 54 embeds post-global-discount finalTotal 63000');
+assert(tc13BudiTag54?.value === '27000', 'TC13: Dynamic QRIS Tag 54 embeds post-global-discount finalTotal 27000');
+
+// TEST CASE 14: Hamilton-Hare Rounding Remainder Consistency for Global Discount
+console.log('\n--- Test Case 14: Hamilton-Hare Rounding Remainder for Global Discount ---');
+const tc14Receipt: Receipt = {
+  id: 'tc14_r1',
+  name: 'Kopi Bertiga',
+  merchantName: 'Kopi Kenangan',
+  date: '2026-09-05',
+  currency: 'IDR',
+  subtotal: 90000,
+  tax: 0,
+  serviceCharge: 0,
+  discount: 0,
+  additionalFees: 0,
+  charges: [],
+  grandTotal: 90000,
+  feeDistribution: 'proportional',
+  discountDistribution: 'proportional',
+  items: [
+    {
+      id: 'i21',
+      name: '3x Kopi Susu',
+      quantity: 3,
+      unitPrice: 30000,
+      totalPrice: 90000,
+      allocations: [
+        { memberId: 'm1', portions: 1 },
+        { memberId: 'm2', portions: 1 },
+        { memberId: 'm3', portions: 1 },
+      ],
+    },
+  ],
+};
+const tc14Session: BillSession = {
+  id: 'sess_tc14',
+  name: 'Rounding Remainder Check',
+  currency: 'IDR',
+  date: '2026-09-05',
+  members: [members[0], members[1], members[2]],
+  receipts: [tc14Receipt],
+  globalDiscount: 10000, // 10.000 / 3 = 3.333,33...
+  paymentStatuses: {},
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+const tc14Calc = calculateSessionBill(tc14Session, { skipQris: true });
+const tc14ShareSum = tc14Calc.members.reduce((s, m) => s + (m.globalDiscountShare || 0), 0);
+assert(tc14ShareSum === 10000, 'TC14: Sum of globalDiscountShare equals exact 10.000');
+assert(tc14Calc.grandTotal === 80000 && tc14Calc.allocatedGrandTotal === 80000, 'TC14: Grand total equals allocated sum 80.000');
+assert(tc14Calc.discrepancy === 0 && tc14Calc.isReconciled === true, 'TC14: Discrepancy is 0 after Hamilton-Hare allocation');
+
+// TEST CASE 15: Clamping When Global Discount Exceeds Bill Total (No Negative Totals)
+console.log('\n--- Test Case 15: Global Discount Clamping >= 0 ---');
+const tc15Session: BillSession = {
+  ...tc14Session,
+  id: 'sess_tc15',
+  globalDiscount: 250000, // Exceeds 90.000 grand total
+};
+const tc15Calc = calculateSessionBill(tc15Session, { skipQris: true });
+assert(tc15Calc.globalDiscount === 90000, 'TC15: Applied globalDiscount clamped to preGlobalGrandTotal (90.000)');
+assert(tc15Calc.grandTotal === 0, 'TC15: grandTotal clamped at 0 (never negative)');
+assert(tc15Calc.allocatedGrandTotal === 0, 'TC15: allocatedGrandTotal clamped at 0');
+assert(tc15Calc.members.every((m) => m.finalTotal === 0 && !Number.isNaN(m.finalTotal)), 'TC15: Every member finalTotal === 0 without NaN');
+assert(tc15Calc.isReconciled === true && tc15Calc.discrepancy === 0, 'TC15: Reconciled cleanly at 0');
+
+// TEST CASE 16: Per-Person All-Bills Discount (memberGlobalDiscounts) Across Multiple Receipts + Dynamic QRIS
+console.log('\n--- Test Case 16: Per-Person All-Bills Discount (memberGlobalDiscounts) + Dynamic QRIS ---');
+const tc16Session: BillSession = {
+  id: 'sess_tc16',
+  name: 'Multi-Receipt + Per-Person All-Bills Discount',
+  currency: 'IDR',
+  date: '2026-09-05',
+  members: [members[0], members[1]],
+  receipts: [tc11Receipt, tc13SecondReceipt],
+  memberGlobalDiscounts: {
+    m1: 15000, // Only Adnan gets a 15.000 discount on his consolidated all-bills total (70.000 -> 55.000)
+    m2: 0,     // Budi gets 0 and must remain completely unaffected (30.000 -> 30.000)
+  },
+  merchantQrisPayload: SAMPLE_MERCHANT_QRIS,
+  includeQris: true,
+  paymentStatuses: {},
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+
+const tc16Calc = calculateSessionBill(tc16Session);
+const tc16Adnan = tc16Calc.members.find((m) => m.memberId === 'm1')!;
+const tc16Budi = tc16Calc.members.find((m) => m.memberId === 'm2')!;
+
+assert(tc16Calc.preGlobalGrandTotal === 100000, 'TC16: preGlobalGrandTotal is 100.000 (80k + 20k)');
+assert(tc16Calc.receiptDiscountTotal === 25000, 'TC16: receiptDiscountTotal preserves 25.000 (20k R1 + 5k R2 personal)');
+assert(tc16Calc.globalDiscount === 15000, 'TC16: Sum of applied per-person all-bills discounts equals 15.000');
+assert(tc16Calc.totalDiscount === 40000, 'TC16: Combined totalDiscount = 25.000 + 15.000 = 40.000 (no double count)');
+assert(tc16Calc.grandTotal === 85000, 'TC16: grandTotal after Adnan personal all-bills discount is 85.000');
+assert(tc16Adnan.preGlobalTotal === 70000, 'TC16: Adnan preGlobalTotal is 70.000');
+assert(tc16Adnan.globalDiscountShare === 15000, 'TC16: Adnan globalDiscountShare is exact 15.000');
+assert(tc16Adnan.finalTotal === 55000, 'TC16: Adnan finalTotal is 55.000 (70k - 15k)');
+assert(tc16Adnan.totalDiscount === 34000, 'TC16: Adnan totalDiscount is 14k + 5k + 15k = 34.000');
+assert(tc16Budi.preGlobalTotal === 30000, 'TC16: Budi preGlobalTotal is 30.000');
+assert(tc16Budi.globalDiscountShare === 0, 'TC16: Budi globalDiscountShare is 0 (unaffected by Adnan discount)');
+assert(tc16Budi.finalTotal === 30000, 'TC16: Budi finalTotal remains 30.000');
+assert(tc16Budi.totalDiscount === 6000, 'TC16: Budi totalDiscount remains 6.000');
+assert(tc16Adnan.receiptBreakdowns[0].netTotal === 56000, 'TC16: Per-receipt breakdown netTotal stays untouched');
+assert(tc16Calc.discrepancy === 0 && tc16Calc.isReconciled === true, 'TC16: Reconciled with 0 discrepancy');
+assert(!!tc16Adnan.qrisPayload && !!tc16Budi.qrisPayload, 'TC16: Dynamic QRIS generated for both members');
+const tc16AdnanTag54 = findTag(parseTLV(tc16Adnan.qrisPayload!), '54');
+const tc16BudiTag54 = findTag(parseTLV(tc16Budi.qrisPayload!), '54');
+assert(tc16AdnanTag54?.value === '55000', 'TC16: Dynamic QRIS Tag 54 embeds Adnan post-discount finalTotal 55000');
+assert(tc16BudiTag54?.value === '30000', 'TC16: Dynamic QRIS Tag 54 embeds Budi unaffected finalTotal 30000');
+
+// TEST CASE 17: Clamping Per-Person All-Bills Discount When One Member Discount Exceeds Their Share
+console.log('\n--- Test Case 17: Per-Person All-Bills Discount Clamping & Member Isolation ---');
+const tc17Session: BillSession = {
+  ...tc14Session,
+  id: 'sess_tc17',
+  globalDiscount: 0,
+  memberGlobalDiscounts: {
+    m1: 999999, // Exceeds Adnan 30.000 share -> clamped to 30.000
+    m2: 10000,  // Budi 30.000 -> 20.000
+    m3: 0,      // Citra unaffected -> 30.000
+  },
+};
+const tc17Calc = calculateSessionBill(tc17Session, { skipQris: true });
+const tc17Adnan = tc17Calc.members.find((m) => m.memberId === 'm1')!;
+const tc17Budi = tc17Calc.members.find((m) => m.memberId === 'm2')!;
+const tc17Citra = tc17Calc.members.find((m) => m.memberId === 'm3')!;
+assert(tc17Adnan.globalDiscountShare === 30000 && tc17Adnan.finalTotal === 0, 'TC17: Adnan discount clamped to 30.000 and finalTotal === 0');
+assert(tc17Budi.globalDiscountShare === 10000 && tc17Budi.finalTotal === 20000, 'TC17: Budi gets exact 10.000 discount -> 20.000');
+assert(tc17Citra.globalDiscountShare === 0 && tc17Citra.finalTotal === 30000, 'TC17: Citra stays completely unaffected at 30.000');
+assert(tc17Calc.globalDiscount === 40000, 'TC17: Sum of clamped per-person discounts equals 40.000');
+assert(tc17Calc.grandTotal === 50000 && tc17Calc.allocatedGrandTotal === 50000, 'TC17: grandTotal equals allocated sum 50.000');
+assert(tc17Calc.isReconciled === true && tc17Calc.discrepancy === 0, 'TC17: Reconciled cleanly with 0 discrepancy');
+
 console.log('\n======================================================');
-console.log('✅ ALL 11 TEST CASES PASSED WITH 100% SUCCESS!');
+console.log('✅ ALL 17 TEST CASES PASSED WITH 100% SUCCESS!');
 console.log('======================================================\n');

@@ -116,6 +116,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     Record<string, { type: 'success' | 'error'; message: string }>
   >({});
   const [, setQueueVersion] = useState(0);
+  const [visibleProofCount, setVisibleProofCount] = useState(15);
   const actionLockRef = React.useRef<boolean>(false);
   const graceTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -579,7 +580,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-auto max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-start justify-between border-b border-slate-100 pb-3">
@@ -907,7 +908,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {proofs.map((proof) => {
+                  {proofs.slice(0, visibleProofCount).map((proof) => {
                     const memberRow = memberBills.find((m) => m.memberId === proof.memberId);
                     const memberPaid = memberRow?.paymentStatus === 'manually_paid' || memberRow?.isPayer;
                     const expectedAmount = memberRow?.finalTotal || 0;
@@ -1673,6 +1674,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       </div>
                     );
                   })}
+                  {proofs.length > visibleProofCount && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleProofCount((c) => c + 15)}
+                      className="w-full py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors"
+                    >
+                      Tampilkan lebih banyak ({proofs.length - visibleProofCount} bukti lagi)
+                    </button>
+                  )}
                 </div>
               )}
             </div>

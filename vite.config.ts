@@ -36,7 +36,9 @@ export default defineConfig(() => {
         output: {
           manualChunks: {
             vendor: ['react', 'react-dom'],
-            firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+            'firebase-core': ['firebase/app', 'firebase/auth'],
+            'firebase-firestore': ['firebase/firestore'],
+            'firebase-rtdb': ['firebase/database'],
             icons: ['lucide-react'],
           },
         },

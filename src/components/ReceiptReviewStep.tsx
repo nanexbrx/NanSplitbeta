@@ -1,9 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText, Calendar } from 'lucide-react';
 import { Receipt, ReceiptItem, FeeDistributionMethod, Member, ReceiptCharge, ChargeCategory, ChargeType } from '../types';
 import { getReceiptEffectiveCharges } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
-import { ReceiptPhotoModal } from './ReceiptPhotoModal';
+
+const ReceiptPhotoModal = lazy(() =>
+  import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
+);
 
 const CHARGE_CATEGORY_CONFIG: Record<
   ChargeCategory,
@@ -1000,7 +1003,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
 
         {/* Fixed Bottom Action Bar */}
-        <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+        <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
           <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
             <button
               type="button"
@@ -1014,7 +1017,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             <button
               id="review-save-continue-btn"
               type="submit"
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-sm rounded-lg shadow-sm transition-all flex items-center gap-2"
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-sm rounded-lg shadow-sm transition-colors flex items-center gap-2"
             >
               <span>Save & Allocate Items</span>
               <ArrowRight className="w-4 h-4" />
@@ -1023,24 +1026,28 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
       </form>
 
-      <ReceiptPhotoModal
-        receipt={{
-          ...initialReceipt,
-          merchantName: merchantName || initialReceipt.merchantName,
-          name: receiptName || initialReceipt.name,
-          hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
-          scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
-        }}
-        isOpen={showReceiptPhotoModal}
-        onClose={() => setShowReceiptPhotoModal(false)}
-        onUpdateReceipt={(updated) => {
-          setReceiptMediaState({
-            hasReceiptImage: updated.hasReceiptImage,
-            scanImageStatus: updated.scanImageStatus,
-          });
-          onUpdateReceipt?.(updated);
-        }}
-      />
+      {showReceiptPhotoModal && (
+        <Suspense fallback={null}>
+          <ReceiptPhotoModal
+            receipt={{
+              ...initialReceipt,
+              merchantName: merchantName || initialReceipt.merchantName,
+              name: receiptName || initialReceipt.name,
+              hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
+              scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
+            }}
+            isOpen={showReceiptPhotoModal}
+            onClose={() => setShowReceiptPhotoModal(false)}
+            onUpdateReceipt={(updated) => {
+              setReceiptMediaState({
+                hasReceiptImage: updated.hasReceiptImage,
+                scanImageStatus: updated.scanImageStatus,
+              });
+              onUpdateReceipt?.(updated);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

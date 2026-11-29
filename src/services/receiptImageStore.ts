@@ -9,6 +9,32 @@ export const MAX_STORAGE_IMAGE_BYTES = 204800; // 200 KB (RTDB Spark payload tar
 
 const memoryFallback = new Map<string, Blob>();
 const verificationMemoryCache = new Map<string, ProofVerificationReport>();
+const MAX_MEMORY_BLOBS = 12;
+const MAX_VERIFICATION_CACHE = 40;
+
+function setLruBlob(key: string, blob: Blob) {
+  if (memoryFallback.has(key)) {
+    memoryFallback.delete(key);
+  }
+  memoryFallback.set(key, blob);
+  while (memoryFallback.size > MAX_MEMORY_BLOBS) {
+    const oldestKey = memoryFallback.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryFallback.delete(oldestKey);
+  }
+}
+
+function setLruVerification(key: string, report: ProofVerificationReport) {
+  if (verificationMemoryCache.has(key)) {
+    verificationMemoryCache.delete(key);
+  }
+  verificationMemoryCache.set(key, report);
+  while (verificationMemoryCache.size > MAX_VERIFICATION_CACHE) {
+    const oldestKey = verificationMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    verificationMemoryCache.delete(oldestKey);
+  }
+}
 
 function openDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
@@ -94,17 +120,72 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+async function decodeDrawableSource(
+  source: File | Blob | string
+): Promise<{
+  drawable: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof source !== 'string' && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(source);
+      return {
+        drawable: bitmap,
+        width: bitmap.width || 960,
+        height: bitmap.height || 1280,
+        cleanup: () => {
+          try {
+            bitmap.close();
+          } catch {}
+        },
+      };
+    } catch {
+      // Fall back to HTMLImageElement below
+    }
+  }
+  let objectUrl: string | null = null;
+  const src = typeof source === 'string' ? source : (objectUrl = URL.createObjectURL(source));
+  try {
+    const img = await loadImageElement(src);
+    return {
+      drawable: img,
+      width: img.naturalWidth || img.width || 960,
+      height: img.naturalHeight || img.height || 1280,
+      cleanup: () => {
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      },
+    };
+  } catch (err) {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+    throw err;
+  }
+}
+
 export async function compressImageToJpegLimit(
   source: File | Blob | string,
   maxBytes: number = MAX_STORAGE_IMAGE_BYTES
 ): Promise<{ blob: Blob; dataUrl: string; sizeBytes: number }> {
-  let objectUrl: string | null = null;
-  try {
-    const src = typeof source === 'string' ? source : (objectUrl = URL.createObjectURL(source));
-    const img = await loadImageElement(src);
+  // Fast passthrough if source is already a small JPEG Blob/File (avoids redundant decode + re-encode)
+  if (
+    typeof source !== 'string' &&
+    source.type === 'image/jpeg' &&
+    source.size > 0 &&
+    source.size <= maxBytes
+  ) {
+    const dataUrl = await blobToDataUrl(source);
+    return { blob: source, dataUrl, sizeBytes: source.size };
+  }
 
-    let width = img.naturalWidth || img.width || 960;
-    let height = img.naturalHeight || img.height || 1280;
+  const decoded = await decodeDrawableSource(source);
+  try {
+    let width = decoded.width;
+    let height = decoded.height;
     const maxDim = 1280;
     if (width > maxDim || height > maxDim) {
       const ratio = Math.min(maxDim / width, maxDim / height);
@@ -118,10 +199,10 @@ export async function compressImageToJpegLimit(
       throw new Error('Canvas 2D tidak tersedia pada browser ini.');
     }
 
-    const scales = [1, 0.85, 0.7, 0.55, 0.42];
-    const qualities = [0.8, 0.68, 0.56, 0.44, 0.34, 0.25];
+    const scales = [1, 0.82, 0.66, 0.5, 0.38];
+    const qHigh = 0.8;
+    const qLow = 0.25;
 
-    let bestBlob: Blob | null = null;
     for (const scale of scales) {
       const targetW = Math.max(120, Math.round(width * scale));
       const targetH = Math.max(120, Math.round(height * scale));
@@ -129,27 +210,42 @@ export async function compressImageToJpegLimit(
       canvas.height = targetH;
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
+      ctx.drawImage(decoded.drawable, 0, 0, targetW, targetH);
 
-      for (const q of qualities) {
-        const candidate = await canvasToJpegBlob(canvas, q);
-        bestBlob = candidate;
+      // 1) Try high quality first (1 encode fast path)
+      const highBlob = await canvasToJpegBlob(canvas, qHigh);
+      if (highBlob.size <= maxBytes) {
+        const dataUrl = await blobToDataUrl(highBlob);
+        return { blob: highBlob, dataUrl, sizeBytes: highBlob.size };
+      }
+
+      // 2) Check lowest acceptable quality at this scale before binary searching
+      const lowBlob = await canvasToJpegBlob(canvas, qLow);
+      if (lowBlob.size > maxBytes) {
+        continue;
+      }
+
+      // 3) Binary search between [qLow..qHigh] for optimal visual quality within maxBytes (3 iterations)
+      let lo = qLow;
+      let hi = qHigh;
+      let bestFitting = lowBlob;
+      for (let iter = 0; iter < 3; iter++) {
+        const mid = (lo + hi) * 0.5;
+        const candidate = await canvasToJpegBlob(canvas, mid);
         if (candidate.size <= maxBytes) {
-          const dataUrl = await blobToDataUrl(candidate);
-          return { blob: candidate, dataUrl, sizeBytes: candidate.size };
+          bestFitting = candidate;
+          lo = mid;
+        } else {
+          hi = mid;
         }
       }
+      const dataUrl = await blobToDataUrl(bestFitting);
+      return { blob: bestFitting, dataUrl, sizeBytes: bestFitting.size };
     }
 
-    if (bestBlob && bestBlob.size <= maxBytes) {
-      const dataUrl = await blobToDataUrl(bestBlob);
-      return { blob: bestBlob, dataUrl, sizeBytes: bestBlob.size };
-    }
     throw new Error('Ukuran gambar tetap melebihi 200 KB setelah dikompresi. Gunakan foto yang lebih kecil.');
   } finally {
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-    }
+    decoded.cleanup();
   }
 }
 
@@ -166,7 +262,7 @@ async function normalizeToStorableJpegBlob(source: Blob | string): Promise<Blob>
 }
 
 async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
-  memoryFallback.set(key, blob);
+  setLruBlob(key, blob);
   const db = await openDb();
   if (!db) return;
 
@@ -194,7 +290,10 @@ async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
 async function getBlobAtKey(key: string): Promise<Blob | null> {
   if (!key) return null;
   const mem = memoryFallback.get(key);
-  if (mem) return mem;
+  if (mem) {
+    setLruBlob(key, mem);
+    return mem;
+  }
 
   const db = await openDb();
   if (!db) return null;
@@ -214,7 +313,7 @@ async function getBlobAtKey(key: string): Promise<Blob | null> {
       req.onsuccess = () => {
         const res = req.result;
         if (res instanceof Blob) {
-          memoryFallback.set(key, res);
+          setLruBlob(key, res);
           done(res);
         } else {
           done(null);
@@ -314,33 +413,40 @@ export const ReceiptImageStore = {
   ): Promise<void> {
     if (!ownerUid || !shareToken || !proofId) return;
     const key = `${ownerUid}:${shareToken}:${proofId}`;
-    verificationMemoryCache.set(key, report);
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(`${VERIFY_LS_PREFIX}${key}`, JSON.stringify(report));
-      }
-    } catch {}
+    setLruVerification(key, report);
+
     const db = await openDb();
-    if (!db) return;
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(done, 2500);
+    let storedInIdb = false;
+    if (db) {
+      storedInIdb = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const done = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => done(false), 2500);
+        try {
+          const tx = db.transaction(VERIFY_STORE_NAME, 'readwrite');
+          tx.objectStore(VERIFY_STORE_NAME).put(report, key);
+          tx.oncomplete = () => done(true);
+          tx.onerror = () => done(false);
+          tx.onabort = () => done(false);
+        } catch {
+          done(false);
+        }
+      });
+    }
+
+    // Only write synchronous localStorage fallback if IndexedDB is unavailable/failed
+    if (!storedInIdb) {
       try {
-        const tx = db.transaction(VERIFY_STORE_NAME, 'readwrite');
-        tx.objectStore(VERIFY_STORE_NAME).put(report, key);
-        tx.oncomplete = done;
-        tx.onerror = done;
-        tx.onabort = done;
-      } catch {
-        done();
-      }
-    });
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`${VERIFY_LS_PREFIX}${key}`, JSON.stringify(report));
+        }
+      } catch {}
+    }
   },
 
   async getProofVerificationReport(
@@ -351,7 +457,10 @@ export const ReceiptImageStore = {
     if (!ownerUid || !shareToken || !proofId) return null;
     const key = `${ownerUid}:${shareToken}:${proofId}`;
     const mem = verificationMemoryCache.get(key);
-    if (mem) return mem;
+    if (mem) {
+      setLruVerification(key, mem);
+      return mem;
+    }
 
     const db = await openDb();
     if (db) {
@@ -375,7 +484,7 @@ export const ReceiptImageStore = {
         }
       });
       if (fromIdb) {
-        verificationMemoryCache.set(key, fromIdb);
+        setLruVerification(key, fromIdb);
         return fromIdb;
       }
     }
@@ -385,7 +494,7 @@ export const ReceiptImageStore = {
         const raw = localStorage.getItem(`${VERIFY_LS_PREFIX}${key}`);
         if (raw) {
           const parsed = JSON.parse(raw) as ProofVerificationReport;
-          verificationMemoryCache.set(key, parsed);
+          setLruVerification(key, parsed);
           return parsed;
         }
       }

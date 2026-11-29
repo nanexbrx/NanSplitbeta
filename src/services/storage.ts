@@ -177,15 +177,96 @@ function ensureNamespaceMigration(): void {
 
 ensureNamespaceMigration();
 
+const jsonParseCache = new Map<string, { raw: string; parsed: unknown }>();
+const stringReadCache = new Map<string, string | null>();
+const cleanSessionsCheckedRaw = new Map<string, string>();
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e) => {
+    if (!e.key) {
+      jsonParseCache.clear();
+      stringReadCache.clear();
+      cleanSessionsCheckedRaw.clear();
+      return;
+    }
+    jsonParseCache.delete(e.key);
+    stringReadCache.delete(e.key);
+    cleanSessionsCheckedRaw.delete(e.key);
+  });
+}
+
+function readCachedString(fullKey: string): string | null {
+  try {
+    const raw = localStorage.getItem(fullKey);
+    stringReadCache.set(fullKey, raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedString(fullKey: string, value: string): void {
+  localStorage.setItem(fullKey, value);
+  stringReadCache.set(fullKey, value);
+}
+
+function removeCachedKey(fullKey: string): void {
+  localStorage.removeItem(fullKey);
+  stringReadCache.delete(fullKey);
+  jsonParseCache.delete(fullKey);
+  cleanSessionsCheckedRaw.delete(fullKey);
+}
+
+function readCachedJson<T>(fullKey: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(fullKey);
+    if (!raw) {
+      jsonParseCache.delete(fullKey);
+      return fallback;
+    }
+    const cached = jsonParseCache.get(fullKey);
+    if (cached && cached.raw === raw) {
+      return cached.parsed as T;
+    }
+    const parsed = JSON.parse(raw) as T;
+    jsonParseCache.set(fullKey, { raw, parsed });
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCachedJson<T>(fullKey: string, value: T): void {
+  const raw = JSON.stringify(value);
+  localStorage.setItem(fullKey, raw);
+  jsonParseCache.set(fullKey, { raw, parsed: value });
+  stringReadCache.set(fullKey, raw);
+}
+
 function readSessionsForIdentity(googleUid: string | null): BillSession[] {
   try {
-    const data = localStorage.getItem(nsKey(BASE_KEYS.SESSIONS, googleUid));
-    if (!data) return [];
+    const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
+    const data = localStorage.getItem(fullKey);
+    if (!data) {
+      jsonParseCache.delete(fullKey);
+      cleanSessionsCheckedRaw.delete(fullKey);
+      return [];
+    }
+    const cached = jsonParseCache.get(fullKey);
+    if (cached && cached.raw === data && cleanSessionsCheckedRaw.get(fullKey) === data) {
+      return cached.parsed as BillSession[];
+    }
     const parsed = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
     const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed));
     if (cleaned !== parsed) {
-      localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, googleUid), JSON.stringify(cleaned));
+      const cleanedRaw = JSON.stringify(cleaned);
+      localStorage.setItem(fullKey, cleanedRaw);
+      jsonParseCache.set(fullKey, { raw: cleanedRaw, parsed: cleaned });
+      cleanSessionsCheckedRaw.set(fullKey, cleanedRaw);
+    } else {
+      jsonParseCache.set(fullKey, { raw: data, parsed: cleaned });
+      cleanSessionsCheckedRaw.set(fullKey, data);
     }
     return cleaned;
   } catch {
@@ -195,8 +276,12 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
 
 function writeSessionsForIdentity(sessions: BillSession[], googleUid: string | null): void {
   try {
+    const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
     const cleaned = offloadLegacyReceiptImages(filterOutDemos(sessions));
-    localStorage.setItem(nsKey(BASE_KEYS.SESSIONS, googleUid), JSON.stringify(cleaned));
+    const raw = JSON.stringify(cleaned);
+    localStorage.setItem(fullKey, raw);
+    jsonParseCache.set(fullKey, { raw, parsed: cleaned });
+    cleanSessionsCheckedRaw.set(fullKey, raw);
   } catch (e) {
     console.error('Failed to persist sessions locally:', e);
   }
@@ -343,7 +428,7 @@ export const StorageService = {
     session: BillSession,
     options?: { skipCloudSync?: boolean; syncState?: BillSession['syncState'] }
   ): void {
-    const sessions = this.getSessions();
+    const sessions = [...this.getSessions()];
     const index = sessions.findIndex((s) => s.id === session.id);
     const updated: BillSession = {
       ...session,
@@ -375,7 +460,7 @@ export const StorageService = {
     memberId: string,
     status: PaymentStatus
   ): BillSession | null {
-    const sessions = this.getSessions();
+    const sessions = [...this.getSessions()];
     const idx = sessions.findIndex((s) => s.id === sessionId);
     if (idx === -1) return null;
     const current = sessions[idx];
@@ -403,7 +488,7 @@ export const StorageService = {
     this.saveSessions(sessions);
     const active = this.getActiveSession();
     if (active?.id === sessionId) {
-      localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+      removeCachedKey(nsKey(BASE_KEYS.ACTIVE_SESSION));
     }
   },
 
@@ -470,11 +555,11 @@ export const StorageService = {
   // Get active session
   getActiveSession(): BillSession | null {
     try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
-      if (!data) return null;
-      const parsed = JSON.parse(data);
+      const key = nsKey(BASE_KEYS.ACTIVE_SESSION);
+      const parsed = readCachedJson<BillSession | null>(key, null);
+      if (!parsed) return null;
       if (parsed.id?.startsWith('session_demo_') || parsed.id?.startsWith('sample_session_')) {
-        localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+        removeCachedKey(key);
         return null;
       }
       return parsed;
@@ -486,10 +571,11 @@ export const StorageService = {
   // Set active session
   setActiveSession(session: BillSession | null): void {
     try {
+      const key = nsKey(BASE_KEYS.ACTIVE_SESSION);
       if (session) {
-        localStorage.setItem(nsKey(BASE_KEYS.ACTIVE_SESSION), JSON.stringify(session));
+        writeCachedJson(key, session);
       } else {
-        localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION));
+        removeCachedKey(key);
       }
     } catch (e) {
       console.error('Failed to set active session:', e);
@@ -498,7 +584,7 @@ export const StorageService = {
 
   getDefaultQris(): string {
     try {
-      const direct = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      const direct = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS));
       if (direct) return direct;
       const defAcc = this.getDefaultQrisAccount();
       return defAcc ? defAcc.payload : '';
@@ -509,7 +595,7 @@ export const StorageService = {
 
   getDefaultQrisMerchant(): string {
     try {
-      const direct = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+      const direct = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
       if (direct) return direct;
       const defAcc = this.getDefaultQrisAccount();
       return defAcc ? defAcc.merchantName : '';
@@ -520,9 +606,9 @@ export const StorageService = {
 
   saveDefaultQris(payload: string, merchantName?: string): void {
     try {
-      localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), payload);
+      writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), payload);
       if (merchantName) {
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), merchantName);
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), merchantName);
       }
       const accounts = this.getQrisAccounts();
       const existing = accounts.find((a) => a.payload === payload);
@@ -543,32 +629,20 @@ export const StorageService = {
   },
 
   getQrisAccountsForIdentity(googleUid: string | null): SavedQrisAccount[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS, googleUid));
-      if (data) {
-        const parsed = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<SavedQrisAccount[]>(nsKey(BASE_KEYS.QRIS_ACCOUNTS, googleUid), []);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [];
   },
 
   getQrisAccounts(): SavedQrisAccount[] {
     try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS));
-      if (data) {
-        const parsed = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
+      const key = nsKey(BASE_KEYS.QRIS_ACCOUNTS);
+      const parsed = readCachedJson<SavedQrisAccount[]>(key, []);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
       }
-      const legacyPayload = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      const legacyPayload = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS));
       if (legacyPayload) {
-        const legacyMerchant = localStorage.getItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT)) || 'QRIS Utama';
+        const legacyMerchant = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT)) || 'QRIS Utama';
         const migrated: SavedQrisAccount = {
           id: `qris_${Date.now()}`,
           name: legacyMerchant,
@@ -577,8 +651,8 @@ export const StorageService = {
           isDefault: true,
           createdAt: Date.now(),
         };
-        localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify([migrated]));
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), migrated.id);
+        writeCachedJson(key, [migrated]);
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), migrated.id);
         return [migrated];
       }
       return [];
@@ -589,16 +663,16 @@ export const StorageService = {
 
   saveQrisAccounts(accounts: SavedQrisAccount[]): void {
     try {
-      localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify(accounts));
+      writeCachedJson(nsKey(BASE_KEYS.QRIS_ACCOUNTS), accounts);
       const defaultAcc = accounts.find((a) => a.isDefault) || accounts[0];
       if (defaultAcc) {
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), defaultAcc.payload);
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defaultAcc.merchantName);
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defaultAcc.id);
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), defaultAcc.payload);
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defaultAcc.merchantName);
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defaultAcc.id);
       } else {
-        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS));
-        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
-        localStorage.removeItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
+        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS));
+        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
       }
       this.syncUserSettingsToCloud();
     } catch (e) {
@@ -639,17 +713,19 @@ export const StorageService = {
     const accounts = this.getQrisAccounts();
     const index = accounts.findIndex((a) => a.id === id);
     if (index === -1) return;
-    if (updates.isDefault) {
-      accounts.forEach((a) => (a.isDefault = false));
-    }
-    accounts[index] = { ...accounts[index], ...updates };
-    this.saveQrisAccounts(accounts);
+    const updated = accounts.map((a, idx) => {
+      if (idx === index) {
+        return { ...a, ...updates };
+      }
+      return updates.isDefault ? { ...a, isDefault: false } : a;
+    });
+    this.saveQrisAccounts(updated);
   },
 
   deleteQrisAccount(id: string): void {
     const accounts = this.getQrisAccounts();
     const deleted = accounts.find((a) => a.id === id);
-    const updated = accounts.filter((a) => a.id !== id);
+    const updated = accounts.filter((a) => a.id !== id).map((a) => ({ ...a }));
     if (deleted?.isDefault && updated.length > 0) {
       updated[0].isDefault = true;
     }
@@ -669,12 +745,8 @@ export const StorageService = {
   },
 
   getBankAccountsForIdentity(googleUid: string | null): BankAccount[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.BANK_ACCOUNTS, googleUid));
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<BankAccount[]>(nsKey(BASE_KEYS.BANK_ACCOUNTS, googleUid), []);
+    return Array.isArray(parsed) ? parsed : [];
   },
 
   getBankAccounts(): BankAccount[] {
@@ -683,7 +755,7 @@ export const StorageService = {
 
   saveBankAccounts(accounts: BankAccount[]): void {
     try {
-      localStorage.setItem(nsKey(BASE_KEYS.BANK_ACCOUNTS), JSON.stringify(accounts));
+      writeCachedJson(nsKey(BASE_KEYS.BANK_ACCOUNTS), accounts);
       this.updateFormattedPaymentInfo();
       this.syncUserSettingsToCloud();
     } catch (e) {
@@ -692,12 +764,8 @@ export const StorageService = {
   },
 
   getEWalletsForIdentity(googleUid: string | null): EWalletAccount[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.E_WALLETS, googleUid));
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<EWalletAccount[]>(nsKey(BASE_KEYS.E_WALLETS, googleUid), []);
+    return Array.isArray(parsed) ? parsed : [];
   },
 
   getEWallets(): EWalletAccount[] {
@@ -706,7 +774,7 @@ export const StorageService = {
 
   saveEWallets(wallets: EWalletAccount[]): void {
     try {
-      localStorage.setItem(nsKey(BASE_KEYS.E_WALLETS), JSON.stringify(wallets));
+      writeCachedJson(nsKey(BASE_KEYS.E_WALLETS), wallets);
       this.updateFormattedPaymentInfo();
       this.syncUserSettingsToCloud();
     } catch (e) {
@@ -821,14 +889,14 @@ export const StorageService = {
   updateFormattedPaymentInfo(): string {
     const formatted = this.formatPaymentSummary();
     if (formatted) {
-      localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), formatted);
+      writeCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), formatted);
     }
     return formatted;
   },
 
   getBankPaymentInfo(): string {
     try {
-      const direct = localStorage.getItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO));
+      const direct = readCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO));
       if (direct) return direct;
       return this.updateFormattedPaymentInfo();
     } catch {
@@ -838,7 +906,7 @@ export const StorageService = {
 
   saveBankPaymentInfo(info: string): void {
     try {
-      localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), info);
+      writeCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), info);
       this.syncUserSettingsToCloud();
     } catch (e) {
       console.error('Failed to save bank info:', e);
@@ -846,17 +914,13 @@ export const StorageService = {
   },
 
   getSavedPersons(): SavedPerson[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.SAVED_PERSONS));
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<SavedPerson[]>(nsKey(BASE_KEYS.SAVED_PERSONS), []);
+    return Array.isArray(parsed) ? parsed : [];
   },
 
   savePerson(person: SavedPerson): void {
     try {
-      const current = this.getSavedPersons();
+      const current = [...this.getSavedPersons()];
       const index = current.findIndex(
         (p) => p.id === person.id || p.name.toLowerCase() === person.name.toLowerCase()
       );
@@ -865,7 +929,7 @@ export const StorageService = {
       } else {
         current.unshift(person);
       }
-      localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(current));
+      writeCachedJson(nsKey(BASE_KEYS.SAVED_PERSONS), current);
       this.addRecentMember(person.name);
       this.syncUserSettingsToCloud();
     } catch (e) {
@@ -876,7 +940,7 @@ export const StorageService = {
   deletePerson(personId: string): void {
     try {
       const current = this.getSavedPersons().filter((p) => p.id !== personId);
-      localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(current));
+      writeCachedJson(nsKey(BASE_KEYS.SAVED_PERSONS), current);
       this.syncUserSettingsToCloud();
     } catch (e) {
       console.error('Failed to delete person:', e);
@@ -884,24 +948,20 @@ export const StorageService = {
   },
 
   getSavedCircles(): SavedCircle[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.SAVED_CIRCLES));
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<SavedCircle[]>(nsKey(BASE_KEYS.SAVED_CIRCLES), []);
+    return Array.isArray(parsed) ? parsed : [];
   },
 
   saveCircle(circle: SavedCircle): void {
     try {
-      const current = this.getSavedCircles();
+      const current = [...this.getSavedCircles()];
       const index = current.findIndex((c) => c.id === circle.id);
       if (index >= 0) {
         current[index] = circle;
       } else {
         current.unshift(circle);
       }
-      localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(current));
+      writeCachedJson(nsKey(BASE_KEYS.SAVED_CIRCLES), current);
       this.syncUserSettingsToCloud();
     } catch (e) {
       console.error('Failed to save circle:', e);
@@ -911,7 +971,7 @@ export const StorageService = {
   deleteCircle(circleId: string): void {
     try {
       const current = this.getSavedCircles().filter((c) => c.id !== circleId);
-      localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(current));
+      writeCachedJson(nsKey(BASE_KEYS.SAVED_CIRCLES), current);
       this.syncUserSettingsToCloud();
     } catch (e) {
       console.error('Failed to delete circle:', e);
@@ -919,12 +979,8 @@ export const StorageService = {
   },
 
   getRecentMembers(): string[] {
-    try {
-      const data = localStorage.getItem(nsKey(BASE_KEYS.RECENT_MEMBERS));
-      return data ? JSON.parse(data) : [];
-    } catch {
-      return [];
-    }
+    const parsed = readCachedJson<string[]>(nsKey(BASE_KEYS.RECENT_MEMBERS), []);
+    return Array.isArray(parsed) ? parsed : [];
   },
 
   addRecentMember(name: string): void {
@@ -933,7 +989,7 @@ export const StorageService = {
       const trimmed = name.trim();
       if (trimmed && !current.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
         const updated = [trimmed, ...current].slice(0, 20);
-        localStorage.setItem(nsKey(BASE_KEYS.RECENT_MEMBERS), JSON.stringify(updated));
+        writeCachedJson(nsKey(BASE_KEYS.RECENT_MEMBERS), updated);
         this.syncUserSettingsToCloud();
       }
     } catch (e) {

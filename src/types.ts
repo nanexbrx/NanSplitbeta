@@ -136,6 +136,10 @@ export interface PublicPaymentHubSummary {
   location?: string | null;
   date: string;
   currency: string;
+  preGlobalGrandTotal?: number;
+  receiptDiscountTotal?: number;
+  globalDiscount?: number;
+  totalDiscount?: number;
   grandTotal: number;
   isActive: boolean;
   payerMemberId?: string | null;
@@ -158,6 +162,8 @@ export interface PublicMemberPaymentDetail {
   memberName: string;
   color: string;
   isPayer: boolean;
+  preGlobalTotal?: number;
+  globalDiscountShare?: number;
   finalTotal: number;
   paymentStatus: PaymentStatus;
   qrisPayload?: string | null;
@@ -168,6 +174,14 @@ export interface PublicMemberPaymentDetail {
   totalDiscount: number;
   totalFees: number;
   updatedAt: number;
+}
+
+export interface PublicProofRef {
+  proofId: string;
+  visitorUid: string;
+  slotId: string;
+  status: ProofReviewStatus;
+  submittedAt: number;
 }
 
 export interface TransferProofAiHint {
@@ -391,6 +405,8 @@ export interface BillSession {
   currency: string;
   members: Member[];
   receipts: Receipt[];
+  memberGlobalDiscounts?: Record<string, number>; // Per-person nominal discount applied to consolidated total across all bills
+  globalDiscount?: number; // Legacy bill-level discount fallback (or computed sum)
   payerMemberId?: string; // Member who fronted/paid the bill (auto lunas)
   merchantQrisPayload?: string;
   merchantQrisInfo?: MerchantQrisInfo;
@@ -476,6 +492,9 @@ export interface MemberConsolidatedBill {
   totalTax: number;
   totalService: number;
   totalDiscount: number;
+  receiptDiscountTotal?: number;
+  globalDiscountShare?: number;
+  preGlobalTotal?: number;
   totalPersonalDiscount?: number;
   totalFees: number;
   finalTotal: number;
@@ -496,6 +515,10 @@ export interface ReceiptCalculationResult {
 
 export interface SessionCalculationResult {
   totalReceipts: number;
+  preGlobalGrandTotal?: number;
+  receiptDiscountTotal?: number;
+  globalDiscount?: number;
+  totalDiscount?: number;
   grandTotal: number;
   allocatedGrandTotal: number;
   isReconciled: boolean;

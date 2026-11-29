@@ -38,53 +38,89 @@ function tryDecode(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, wid
 /**
  * Decodes a QR code from an image File or Blob with multi-scale support.
  */
-export async function decodeQrFromImage(file: File | Blob): Promise<string | null> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          resolve(null);
-          return;
-        }
-
-        const originalWidth = img.width;
-        const originalHeight = img.height;
-
-        // Candidate maximum dimensions for scanning
-        const candidateMaxSizes = [900, 1400, 600, Math.max(originalWidth, originalHeight)];
-
-        for (const maxSize of candidateMaxSizes) {
-          let targetW = originalWidth;
-          let targetH = originalHeight;
-
-          if (originalWidth > maxSize || originalHeight > maxSize) {
-            const ratio = Math.min(maxSize / originalWidth, maxSize / originalHeight);
-            targetW = Math.round(originalWidth * ratio);
-            targetH = Math.round(originalHeight * ratio);
-          }
-
-          canvas.width = targetW;
-          canvas.height = targetH;
-          ctx.clearRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-
-          const result = tryDecode(canvas, ctx, targetW, targetH);
-          if (result) {
-            resolve(result);
-            return;
-          }
-        }
-
-        resolve(null);
+async function loadDrawableForQr(
+  file: File | Blob
+): Promise<{ drawable: CanvasImageSource; width: number; height: number; cleanup: () => void } | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        drawable: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => {
+          try {
+            bitmap.close();
+          } catch {}
+        },
       };
-      img.onerror = () => resolve(null);
-      img.src = reader.result as string;
+    } catch {
+      // Fall back to object URL + Image
+    }
+  }
+  const objectUrl = URL.createObjectURL(file);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        drawable: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        cleanup: () => URL.revokeObjectURL(objectUrl),
+      });
     };
-    reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(null);
+    };
+    img.src = objectUrl;
   });
+}
+
+export async function decodeQrFromImage(file: File | Blob): Promise<string | null> {
+  const loaded = await loadDrawableForQr(file);
+  if (!loaded) return null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    const originalWidth = loaded.width;
+    const originalHeight = loaded.height;
+    const maxOrig = Math.max(originalWidth, originalHeight);
+
+    // Deduplicate candidate dimensions so small images don't run identical passes twice
+    const seenDims = new Set<string>();
+    const candidateMaxSizes = [900, 1400, 600, maxOrig];
+
+    for (const maxSize of candidateMaxSizes) {
+      let targetW = originalWidth;
+      let targetH = originalHeight;
+
+      if (originalWidth > maxSize || originalHeight > maxSize) {
+        const ratio = Math.min(maxSize / originalWidth, maxSize / originalHeight);
+        targetW = Math.round(originalWidth * ratio);
+        targetH = Math.round(originalHeight * ratio);
+      }
+
+      const dimKey = `${targetW}x${targetH}`;
+      if (seenDims.has(dimKey)) continue;
+      seenDims.add(dimKey);
+
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(loaded.drawable, 0, 0, targetW, targetH);
+
+      const result = tryDecode(canvas, ctx, targetW, targetH);
+      if (result) {
+        return result;
+      }
+    }
+
+    return null;
+  } finally {
+    loaded.cleanup();
+  }
 }

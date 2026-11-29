@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import {
   QrCode,
   Share2,
@@ -31,7 +31,11 @@ import {
   X,
 } from 'lucide-react';
 import { BillSession, MemberConsolidatedBill, Receipt, TransferProofSubmission } from '../types';
-import { calculateSessionBill, formatMemberQuantity } from '../services/calculationEngine';
+import {
+  calculateSessionBill,
+  formatMemberQuantity,
+  getReceiptEffectiveCharges,
+} from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
 import {
@@ -42,13 +46,22 @@ import {
   resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
-import { QrisModal } from './QrisModal';
-import { ShareBillModal } from './ShareBillModal';
-import { TotalSummaryModal } from './TotalSummaryModal';
-import { SessionPaymentMethodsModal } from './SessionPaymentMethodsModal';
-import { MemberDiscountModal } from './MemberDiscountModal';
-import { PaymentHubManageModal } from './PaymentHubManageModal';
-import { ReceiptPhotoModal } from './ReceiptPhotoModal';
+
+const QrisModal = lazy(() => import('./QrisModal').then((m) => ({ default: m.QrisModal })));
+const ShareBillModal = lazy(() => import('./ShareBillModal').then((m) => ({ default: m.ShareBillModal })));
+const TotalSummaryModal = lazy(() => import('./TotalSummaryModal').then((m) => ({ default: m.TotalSummaryModal })));
+const SessionPaymentMethodsModal = lazy(() =>
+  import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
+);
+const MemberDiscountModal = lazy(() =>
+  import('./MemberDiscountModal').then((m) => ({ default: m.MemberDiscountModal }))
+);
+const PaymentHubManageModal = lazy(() =>
+  import('./PaymentHubManageModal').then((m) => ({ default: m.PaymentHubManageModal }))
+);
+const ReceiptPhotoModal = lazy(() =>
+  import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
+);
 
 interface ConsolidatedBillingStepProps {
   session: BillSession;
@@ -89,7 +102,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     return u && !u.isAnonymous ? u.uid : null;
   });
   const [hubProofs, setHubProofs] = useState<TransferProofSubmission[]>([]);
-  const [, setQueueVersion] = useState(0);
+  const [queueVersion, setQueueVersion] = useState(0);
+  const [visibleMemberCount, setVisibleMemberCount] = useState(20);
   const latestSessionRef = React.useRef<BillSession>(session);
   const latestOnUpdateSessionRef = React.useRef(onUpdateSession);
   latestSessionRef.current = session;
@@ -242,46 +256,107 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     }
   };
 
-  // Run calculation engine with Hamilton-Hare deterministic rounding
-  const sessionCalculation = calculateSessionBill(session);
-  const { members: memberBills, grandTotal, discrepancy, isReconciled } = sessionCalculation;
+  // Run calculation engine with Hamilton-Hare deterministic rounding (memoized per session)
+  const sessionCalculation = useMemo(() => calculateSessionBill(session), [session]);
+  const {
+    members: memberBills,
+    grandTotal,
+    preGlobalGrandTotal,
+    receiptDiscountTotal,
+    globalDiscount,
+    totalDiscount,
+    discrepancy,
+    isReconciled,
+  } = sessionCalculation;
 
-  const totalPersonalDiscountInSession = memberBills.reduce(
-    (sum, m) => sum + (m.totalPersonalDiscount || 0),
-    0
-  );
-  const totalDiscountInSession = memberBills.reduce(
-    (sum, m) => sum + (m.totalDiscount || 0),
-    0
-  );
+  const { totalDiscountInSession, payerMember, paidCount, totalMembers, paidTotal } = useMemo(() => {
+    let paidCnt = 0;
+    let paidSum = 0;
+    let foundPayer: MemberConsolidatedBill | undefined;
+    for (const m of memberBills) {
+      if (m.memberId === session.payerMemberId) {
+        foundPayer = m;
+      }
+      if (m.paymentStatus === 'manually_paid') {
+        paidCnt += 1;
+        paidSum += m.finalTotal;
+      }
+    }
+    return {
+      totalDiscountInSession: totalDiscount,
+      payerMember: foundPayer,
+      paidCount: paidCnt,
+      totalMembers: memberBills.length,
+      paidTotal: paidSum,
+    };
+  }, [memberBills, session.payerMemberId, totalDiscount]);
 
-  const handleOpenDiscountModal = (memberId?: string) => {
+  const [discountModalInitialScope, setDiscountModalInitialScope] = useState<'all_bills' | 'per_receipt'>('all_bills');
+
+  const handleOpenDiscountModal = (memberId?: string, scope: 'all_bills' | 'per_receipt' = 'all_bills') => {
     setSelectedMemberForDiscount(memberId);
+    setDiscountModalInitialScope(scope);
     setShowDiscountModal(true);
   };
 
-  const handleSaveMemberDiscounts = (receiptId: string, updatedDiscounts: Record<string, number>) => {
-    const updatedReceipts = session.receipts.map((r) => {
-      if (r.id !== receiptId) return r;
-      const totalPersonalDisc = Object.values(updatedDiscounts).reduce(
-        (sum, v) => sum + (Number(v) || 0),
-        0
-      );
-      const newGrandTotal = Math.max(
-        0,
-        r.subtotal +
-          (r.tax || 0) +
-          (r.serviceCharge || 0) +
-          (r.additionalFees || 0) -
-          (r.discount || 0) -
-          totalPersonalDisc
-      );
-      return {
-        ...r,
-        memberDiscounts: updatedDiscounts,
-        grandTotal: newGrandTotal,
-      };
+  const applyMemberDiscountsToReceipt = (
+    r: Receipt,
+    rawDiscounts: Record<string, number>
+  ): Receipt => {
+    const cleanedDiscounts: Record<string, number> = {};
+    for (const [mId, val] of Object.entries(rawDiscounts || {})) {
+      const num = Math.max(0, Number(val) || 0);
+      if (num > 0) cleanedDiscounts[mId] = num;
+    }
+
+    const totalPersonalDisc = Object.values(cleanedDiscounts).reduce(
+      (sum, v) => sum + (Number(v) || 0),
+      0
+    );
+
+    const baseSubtotal =
+      (Number(r.subtotal) || 0) > 0
+        ? Number(r.subtotal)
+        : (r.items || []).reduce((sum, item) => sum + (Number(item.totalPrice) || 0), 0);
+
+    const effectiveCharges = getReceiptEffectiveCharges(r);
+    const netAddedCharges = effectiveCharges
+      .filter((c) => !c.isInclusive && c.type === 'charge')
+      .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    const totalReceiptDiscounts = effectiveCharges
+      .filter((c) => c.type === 'discount' || c.category === 'discount')
+      .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+
+    const newGrandTotal = Math.max(
+      0,
+      baseSubtotal + netAddedCharges - totalReceiptDiscounts - totalPersonalDisc
+    );
+
+    return {
+      ...r,
+      memberDiscounts: cleanedDiscounts,
+      grandTotal: newGrandTotal,
+    };
+  };
+
+  const handleSaveMemberGlobalDiscounts = (updatedMemberDiscounts: Record<string, number>) => {
+    const cleaned: Record<string, number> = {};
+    for (const [mId, val] of Object.entries(updatedMemberDiscounts)) {
+      const num = Math.max(0, Number(val) || 0);
+      if (num > 0) cleaned[mId] = num;
+    }
+    onUpdateSession({
+      ...session,
+      memberGlobalDiscounts: cleaned,
+      globalDiscount: 0,
+      updatedAt: Date.now(),
     });
+  };
+
+  const handleSaveMemberDiscounts = (receiptId: string, updatedDiscounts: Record<string, number>) => {
+    const updatedReceipts = session.receipts.map((r) =>
+      r.id === receiptId ? applyMemberDiscountsToReceipt(r, updatedDiscounts) : r
+    );
 
     onUpdateSession({
       ...session,
@@ -290,14 +365,97 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     });
   };
 
-  const sessionPaymentMethods = StorageService.resolveSessionPaymentMethods(session);
+  const discountMapsEqual = (a?: Record<string, number>, b?: Record<string, number>): boolean => {
+    const cleanA: Record<string, number> = {};
+    for (const [k, v] of Object.entries(a || {})) {
+      const n = Math.max(0, Number(v) || 0);
+      if (n > 0) cleanA[k] = n;
+    }
+    const cleanB: Record<string, number> = {};
+    for (const [k, v] of Object.entries(b || {})) {
+      const n = Math.max(0, Number(v) || 0);
+      if (n > 0) cleanB[k] = n;
+    }
+    const keysA = Object.keys(cleanA);
+    const keysB = Object.keys(cleanB);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k) => cleanA[k] === cleanB[k]);
+  };
 
-  const payerMember = memberBills.find((m) => m.memberId === session.payerMemberId);
-  const paidCount = memberBills.filter((m) => m.paymentStatus === 'manually_paid').length;
-  const totalMembers = memberBills.length;
-  const paidTotal = memberBills
-    .filter((m) => m.paymentStatus === 'manually_paid')
-    .reduce((sum, m) => sum + m.finalTotal, 0);
+  const handleSaveAllDiscounts = ({
+    memberGlobalDiscounts,
+    receiptMemberDiscounts,
+  }: {
+    memberGlobalDiscounts: Record<string, number>;
+    receiptMemberDiscounts: Record<string, Record<string, number>>;
+  }) => {
+    const cleanedGlobal: Record<string, number> = {};
+    for (const [mId, val] of Object.entries(memberGlobalDiscounts || {})) {
+      const num = Math.max(0, Number(val) || 0);
+      if (num > 0) cleanedGlobal[mId] = num;
+    }
+
+    const updatedReceipts = session.receipts.map((r) => {
+      const nextMap = receiptMemberDiscounts[r.id];
+      if (nextMap === undefined || discountMapsEqual(r.memberDiscounts, nextMap)) {
+        return r;
+      }
+      return applyMemberDiscountsToReceipt(r, nextMap);
+    });
+
+    onUpdateSession({
+      ...session,
+      memberGlobalDiscounts: cleanedGlobal,
+      globalDiscount: 0,
+      receipts: updatedReceipts,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const sessionPaymentMethods = useMemo(
+    () => StorageService.resolveSessionPaymentMethods(session),
+    [session]
+  );
+
+  const receiptPhotosToInspect = useMemo(
+    () => session.receipts.filter((r) => Boolean(r.hasReceiptImage || r.imageUrl)),
+    [session.receipts]
+  );
+
+  const proofStats = useMemo(() => {
+    if (!activeShareToken || hubProofs.length === 0) return null;
+    let analyzingCount = 0;
+    let autoApprovedCount = 0;
+    let pendingReviewCount = 0;
+    let failedAiCount = 0;
+
+    for (const p of hubProofs) {
+      const isQueueAnalyzing = ownerAuthUid
+        ? defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, p.proofId)
+        : false;
+      const lifecycle = resolveProofVerificationLifecycle({
+        proof: p,
+        memberPaymentStatus: session.paymentStatuses?.[p.memberId] || 'unpaid',
+        isPayer: session.payerMemberId === p.memberId,
+        isQueueAnalyzing,
+      });
+      if (lifecycle.status === 'ANALYZING') {
+        analyzingCount += 1;
+      } else if (lifecycle.status === 'AUTO_PAID' && p.verificationReport) {
+        autoApprovedCount += 1;
+      } else if (lifecycle.status === 'PENDING_OWNER_REVIEW' && p.status !== 'rejected') {
+        pendingReviewCount += 1;
+      } else if (lifecycle.status === 'FAILED') {
+        failedAiCount += 1;
+      }
+    }
+    return { analyzingCount, autoApprovedCount, pendingReviewCount, failedAiCount };
+  }, [activeShareToken, hubProofs, ownerAuthUid, session.paymentStatuses, session.payerMemberId, queueVersion]);
+
+  const visibleMemberBills = useMemo(
+    () => (memberBills.length > visibleMemberCount ? memberBills.slice(0, visibleMemberCount) : memberBills),
+    [memberBills, visibleMemberCount]
+  );
 
   const handleSavePaymentMethods = (
     selectedBankAccountIds: string[],
@@ -454,9 +612,19 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             <span className="text-[10px] font-bold tracking-wider text-slate-400 block uppercase">
               Total Seluruhnya
             </span>
+            {globalDiscount > 0 && preGlobalGrandTotal > grandTotal && (
+              <span className="text-xs text-slate-400 line-through block">
+                {formatCurrency(preGlobalGrandTotal, session.currency)}
+              </span>
+            )}
             <span className="text-2xl sm:text-3xl font-black text-slate-900">
               {formatCurrency(grandTotal, session.currency)}
             </span>
+            {globalDiscount > 0 && (
+              <span className="text-[11px] font-bold text-rose-600 block">
+                Diskon Total Bill: -{formatCurrency(globalDiscount, session.currency)}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -697,6 +865,38 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           </span>
         </div>
 
+        {(totalDiscount > 0 || globalDiscount > 0) && (
+          <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3 space-y-1 text-xs">
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Diskon Per Struk</span>
+              <span className="font-semibold text-emerald-300">
+                -{formatCurrency(receiptDiscountTotal, session.currency)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <span>Diskon Total Semua Bill (Per Orang)</span>
+                <button
+                  type="button"
+                  onClick={() => handleOpenDiscountModal(undefined, 'all_bills')}
+                  className="text-[10px] font-bold text-indigo-300 hover:text-indigo-200 underline"
+                >
+                  Ubah
+                </button>
+              </span>
+              <span className="font-semibold text-rose-300">
+                -{formatCurrency(globalDiscount, session.currency)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between pt-1 border-t border-slate-700 text-white font-bold">
+              <span>Total Diskon Gabungan</span>
+              <span className="text-emerald-300">
+                -{formatCurrency(totalDiscount, session.currency)}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Progress: Paid vs Remaining */}
         <div className="space-y-1.5 pt-1 border-t border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-300">
@@ -750,63 +950,35 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
         </div>
 
         {/* Live AI Proof Verification Activity Banner */}
-        {activeShareToken && hubProofs.length > 0 && (() => {
-          let analyzingCount = 0;
-          let autoApprovedCount = 0;
-          let pendingReviewCount = 0;
-          let failedAiCount = 0;
-
-          for (const p of hubProofs) {
-            const isQueueAnalyzing = ownerAuthUid
-              ? defaultAutoVerificationQueue.isAnalyzing(ownerAuthUid, activeShareToken, p.proofId)
-              : false;
-            const lifecycle = resolveProofVerificationLifecycle({
-              proof: p,
-              memberPaymentStatus: session.paymentStatuses?.[p.memberId] || 'unpaid',
-              isPayer: session.payerMemberId === p.memberId,
-              isQueueAnalyzing,
-            });
-            if (lifecycle.status === 'ANALYZING') {
-              analyzingCount += 1;
-            } else if (lifecycle.status === 'AUTO_PAID' && p.verificationReport) {
-              autoApprovedCount += 1;
-            } else if (lifecycle.status === 'PENDING_OWNER_REVIEW' && p.status !== 'rejected') {
-              pendingReviewCount += 1;
-            } else if (lifecycle.status === 'FAILED') {
-              failedAiCount += 1;
-            }
-          }
-
-          return (
-            <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-              <div className="flex items-center gap-2 flex-wrap text-slate-300">
-                {analyzingCount > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 text-sky-300 font-bold">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>AI memverifikasi {analyzingCount} bukti baru secara otomatis...</span>
+        {proofStats && (
+          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+            <div className="flex items-center gap-2 flex-wrap text-slate-300">
+              {proofStats.analyzingCount > 0 ? (
+                <span className="inline-flex items-center gap-1.5 text-sky-300 font-bold">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>AI memverifikasi {proofStats.analyzingCount} bukti baru secara otomatis...</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>
+                    {hubProofs.length} bukti masuk
+                    {proofStats.autoApprovedCount > 0 ? ` • ${proofStats.autoApprovedCount} otomatis LUNAS` : ''}
+                    {proofStats.pendingReviewCount > 0 ? ` • ${proofStats.pendingReviewCount} menunggu review` : ''}
+                    {proofStats.failedAiCount > 0 ? ` • ${proofStats.failedAiCount} gagal analisa AI` : ''}
                   </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">
-                    <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>
-                      {hubProofs.length} bukti masuk
-                      {autoApprovedCount > 0 ? ` • ${autoApprovedCount} otomatis LUNAS` : ''}
-                      {pendingReviewCount > 0 ? ` • ${pendingReviewCount} menunggu review` : ''}
-                      {failedAiCount > 0 ? ` • ${failedAiCount} gagal analisa AI` : ''}
-                    </span>
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPaymentHubModal(true)}
-                className="text-sky-300 hover:text-sky-200 font-bold underline shrink-0"
-              >
-                Lihat Hasil Analisis AI
-              </button>
+                </span>
+              )}
             </div>
-          );
-        })()}
+            <button
+              type="button"
+              onClick={() => setShowPaymentHubModal(true)}
+              className="text-sky-300 hover:text-sky-200 font-bold underline shrink-0"
+            >
+              Lihat Hasil Analisis AI
+            </button>
+          </div>
+        )}
 
         {/* Bill Lifecycle: Close / Reopen without deleting history */}
         <div className="pt-2 border-t border-slate-800 flex flex-col gap-2">
@@ -881,7 +1053,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
       </div>
 
       {/* Prominent Receipt Inspection Strip (distinct from emerald approval & indigo billing actions) */}
-      {session.receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl)) && (
+      {receiptPhotosToInspect.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-2xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
@@ -890,31 +1062,29 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             </span>
           </div>
           <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
-            {session.receipts
-              .filter((r) => Boolean(r.hasReceiptImage || r.imageUrl))
-              .map((rec) => (
-                <div
-                  key={rec.id}
-                  className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex-1 min-w-[230px]"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 truncate">
-                      {rec.merchantName || rec.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      {formatCurrency(rec.grandTotal, session.currency)}
-                    </div>
+            {receiptPhotosToInspect.map((rec) => (
+              <div
+                key={rec.id}
+                className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex-1 min-w-[230px]"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 truncate">
+                    {rec.merchantName || rec.name}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setViewingReceiptPhoto(rec)}
-                    className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0"
-                  >
-                    <FileText className="w-4 h-4 text-sky-700 shrink-0" />
-                    <span>Lihat Struk</span>
-                  </button>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    {formatCurrency(rec.grandTotal, session.currency)}
+                  </div>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setViewingReceiptPhoto(rec)}
+                  className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0"
+                >
+                  <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span>Lihat Struk</span>
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -925,7 +1095,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           Rincian Tagihan Tiap Orang ({memberBills.length})
         </div>
 
-        {memberBills.map((member) => {
+        {visibleMemberBills.map((member) => {
           const isPayer = member.isPayer || session.payerMemberId === member.memberId;
           const isPaid = member.paymentStatus === 'manually_paid' || isPayer;
           const isExpanded = !!expandedMembers[member.memberId];
@@ -933,7 +1103,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           return (
             <div
               key={member.memberId}
-              className={`bg-white rounded-2xl border transition-all p-4 space-y-3 shadow-xs ${
+              className={`bg-white rounded-2xl border transition-colors p-4 space-y-3 shadow-xs ${
                 isPayer
                   ? 'border-amber-300 bg-amber-50/25 ring-1 ring-amber-200'
                   : isPaid
@@ -1005,11 +1175,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                           type="button"
                           onClick={() => handleOpenDiscountModal(member.memberId)}
                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold transition-colors cursor-pointer"
-                          title={`Diskon didapat: -${formatCurrency(member.totalDiscount, session.currency)} (${
-                            member.totalPersonalDiscount && member.totalPersonalDiscount > 0
-                              ? 'Diskon Struk + Diskon Khusus'
-                              : 'Dipotong dari Diskon Struk secara adil/proporsional'
-                          })`}
+                          title={`Total diskon: -${formatCurrency(member.totalDiscount, session.currency)}${
+                            (member.globalDiscountShare || 0) > 0
+                              ? ` (termasuk diskon total semua bill -${formatCurrency(member.globalDiscountShare || 0, session.currency)})`
+                              : ''
+                          }`}
                         >
                           <Tag className="w-2.5 h-2.5 text-emerald-600" />
                           <span>Diskon: -{formatCurrency(member.totalDiscount, session.currency)}</span>
@@ -1145,99 +1315,151 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       </div>
                     </div>
                   ))}
+                  {(member.globalDiscountShare || 0) > 0 && (
+                    <div className="pt-2 border-t border-slate-200 space-y-1 text-xs">
+                      {member.preGlobalTotal !== undefined && (
+                        <div className="flex justify-between text-slate-500">
+                          <span>Subtotal Sebelum Diskon Total</span>
+                          <span className="font-semibold">
+                            {formatCurrency(member.preGlobalTotal, session.currency)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center text-rose-700 bg-rose-50/80 border border-rose-200/70 px-2.5 py-1 rounded-lg">
+                        <span className="font-semibold">
+                          Diskon Total Semua Bill ({member.memberName})
+                        </span>
+                        <span className="font-bold">
+                          -{formatCurrency(member.globalDiscountShare || 0, session.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           );
         })}
+      {memberBills.length > visibleMemberCount && (
+        <button
+          type="button"
+          onClick={() => setVisibleMemberCount((c) => c + 20)}
+          className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors shadow-2xs"
+        >
+          Tampilkan lebih banyak ({memberBills.length - visibleMemberCount} anggota lagi)
+        </button>
+      )}
       </div>
 
       {/* Floating Modal for QRIS */}
       {selectedMemberForQris && (
-        <QrisModal
-          member={selectedMemberForQris}
-          merchantName={sessionPaymentMethods.qrisName || session.merchantQrisName || session.name || 'NanSplit Host'}
-          currency={session.currency}
-          onClose={() => setSelectedMemberForQris(null)}
-          onMarkPaid={(id) => handleTogglePaidStatus(id)}
-        />
+        <Suspense fallback={null}>
+          <QrisModal
+            member={selectedMemberForQris}
+            merchantName={sessionPaymentMethods.qrisName || session.merchantQrisName || session.name || 'NanSplit Host'}
+            currency={session.currency}
+            onClose={() => setSelectedMemberForQris(null)}
+            onMarkPaid={(id) => handleTogglePaidStatus(id)}
+          />
+        </Suspense>
       )}
 
       {/* Floating Modal for Sharing Personal Bill (PNG / WA) */}
       {selectedMemberForShare && (
-        <ShareBillModal
-          member={selectedMemberForShare}
-          session={session}
-          currency={session.currency}
-          onClose={() => setSelectedMemberForShare(null)}
-        />
+        <Suspense fallback={null}>
+          <ShareBillModal
+            member={selectedMemberForShare}
+            session={session}
+            currency={session.currency}
+            onClose={() => setSelectedMemberForShare(null)}
+          />
+        </Suspense>
       )}
 
       {/* Floating Modal for Total Summary PNG */}
       {showTotalSummaryModal && (
-        <TotalSummaryModal
-          session={session}
-          grandTotal={grandTotal}
-          memberBills={memberBills}
-          currency={session.currency}
-          onClose={() => setShowTotalSummaryModal(false)}
-        />
+        <Suspense fallback={null}>
+          <TotalSummaryModal
+            session={session}
+            grandTotal={grandTotal}
+            preGlobalGrandTotal={preGlobalGrandTotal}
+            receiptDiscountTotal={receiptDiscountTotal}
+            globalDiscount={globalDiscount}
+            totalDiscount={totalDiscount}
+            memberBills={memberBills}
+            currency={session.currency}
+            onClose={() => setShowTotalSummaryModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Modal for selecting active payment methods for this session */}
       {showPaymentMethodsModal && (
-        <SessionPaymentMethodsModal
-          isOpen={showPaymentMethodsModal}
-          session={session}
-          onClose={() => setShowPaymentMethodsModal(false)}
-          onSave={handleSavePaymentMethods}
-          onOpenPaymentSettings={onOpenQrisSettings}
-        />
+        <Suspense fallback={null}>
+          <SessionPaymentMethodsModal
+            isOpen={showPaymentMethodsModal}
+            session={session}
+            onClose={() => setShowPaymentMethodsModal(false)}
+            onSave={handleSavePaymentMethods}
+            onOpenPaymentSettings={onOpenQrisSettings}
+          />
+        </Suspense>
       )}
 
-      {/* Modal for setting per-person discount */}
+      {/* Modal for setting per-person discount (per-receipt & total all bills) */}
       {showDiscountModal && (
-        <MemberDiscountModal
-          isOpen={showDiscountModal}
-          session={session}
-          initialMemberId={selectedMemberForDiscount}
-          onClose={() => {
-            setShowDiscountModal(false);
-            setSelectedMemberForDiscount(undefined);
-          }}
-          onSaveDiscounts={handleSaveMemberDiscounts}
-        />
+        <Suspense fallback={null}>
+          <MemberDiscountModal
+            isOpen={showDiscountModal}
+            session={session}
+            initialMemberId={selectedMemberForDiscount}
+            initialScope={discountModalInitialScope}
+            onClose={() => {
+              setShowDiscountModal(false);
+              setSelectedMemberForDiscount(undefined);
+            }}
+            onSaveDiscounts={handleSaveMemberDiscounts}
+            onSaveMemberGlobalDiscounts={handleSaveMemberGlobalDiscounts}
+            onSaveAllDiscounts={handleSaveAllDiscounts}
+          />
+        </Suspense>
       )}
 
       {/* Modal for Payment Hub Management */}
       {showPaymentHubModal && (
-        <PaymentHubManageModal
-          isOpen={showPaymentHubModal}
-          session={session}
-          memberBills={memberBills}
-          onClose={() => setShowPaymentHubModal(false)}
-          onUpdateSession={onUpdateSession}
-          onRequestGoogleLogin={() => onRequestGoogleLogin?.()}
-          onPreviewPublicHub={(token) => onPreviewPublicHub?.(token)}
-        />
+        <Suspense fallback={null}>
+          <PaymentHubManageModal
+            isOpen={showPaymentHubModal}
+            session={session}
+            memberBills={memberBills}
+            onClose={() => setShowPaymentHubModal(false)}
+            onUpdateSession={onUpdateSession}
+            onRequestGoogleLogin={() => onRequestGoogleLogin?.()}
+            onPreviewPublicHub={(token) => onPreviewPublicHub?.(token)}
+          />
+        </Suspense>
       )}
 
-      <ReceiptPhotoModal
-        receipt={viewingReceiptPhoto}
-        isOpen={Boolean(viewingReceiptPhoto)}
-        onClose={() => setViewingReceiptPhoto(null)}
-        onUpdateReceipt={(updatedRec) => {
-          setViewingReceiptPhoto(updatedRec);
-          onUpdateSession({
-            ...session,
-            receipts: session.receipts.map((r) => (r.id === updatedRec.id ? updatedRec : r)),
-            updatedAt: Date.now(),
-          });
-        }}
-      />
+      {viewingReceiptPhoto && (
+        <Suspense fallback={null}>
+          <ReceiptPhotoModal
+            receipt={viewingReceiptPhoto}
+            isOpen={Boolean(viewingReceiptPhoto)}
+            onClose={() => setViewingReceiptPhoto(null)}
+            onUpdateReceipt={(updatedRec) => {
+              setViewingReceiptPhoto(updatedRec);
+              onUpdateSession({
+                ...session,
+                receipts: session.receipts.map((r) => (r.id === updatedRec.id ? updatedRec : r)),
+                updatedAt: Date.now(),
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Sticky Bottom Actions */}
-      <div className="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+      <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
           <button
             type="button"

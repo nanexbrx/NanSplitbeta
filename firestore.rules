@@ -236,7 +236,7 @@ service cloud.firestore {
       return data is map &&
         data.keys().hasAll(['id', 'name', 'members', 'receipts', 'userId', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'name', 'location', 'date', 'currency', 'members', 'receipts',
+          'id', 'name', 'location', 'date', 'currency', 'members', 'receipts', 'memberGlobalDiscounts', 'globalDiscount',
           'payerMemberId', 'merchantQrisPayload', 'merchantQrisInfo', 'merchantQrisName',
           'selectedQrisId', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
           'bankAccounts', 'eWallets', 'selectedBankAccountIds', 'selectedEWalletIds',
@@ -250,6 +250,8 @@ service cloud.firestore {
         isOptionalString(data, 'currency', 12) &&
         data.members is list && data.members.size() <= 20 &&
         data.receipts is list && data.receipts.size() <= 15 &&
+        isOptionalMap(data, 'memberGlobalDiscounts') &&
+        (!('globalDiscount' in data) || data.globalDiscount == null || data.globalDiscount >= 0) &&
         isOptionalString(data, 'payerMemberId', 80) &&
         isOptionalString(data, 'merchantQrisPayload', 1024) &&
         isOptionalMap(data, 'merchantQrisInfo') &&
@@ -300,6 +302,7 @@ service cloud.firestore {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'location', 'date', 'currency',
+          'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
           'grandTotal', 'isActive', 'payerMemberId', 'payerName',
           'membersSummary', 'receiptsMeta', 'bankAccounts', 'eWallets',
           'hasQris', 'qrisMerchantName', 'createdAt', 'updatedAt'
@@ -312,6 +315,10 @@ service cloud.firestore {
         (!('location' in data) || data.location == null || data.location is string) &&
         data.date is string && data.date.size() <= 40 &&
         data.currency is string && data.currency != '' &&
+        (!('preGlobalGrandTotal' in data) || data.preGlobalGrandTotal == null || data.preGlobalGrandTotal >= 0) &&
+        (!('receiptDiscountTotal' in data) || data.receiptDiscountTotal == null || data.receiptDiscountTotal >= 0) &&
+        (!('globalDiscount' in data) || data.globalDiscount == null || data.globalDiscount >= 0) &&
+        (!('totalDiscount' in data) || data.totalDiscount == null || data.totalDiscount >= 0) &&
         data.grandTotal >= 0 &&
         data.isActive is bool &&
         (!('payerMemberId' in data) || data.payerMemberId == null || data.payerMemberId is string) &&
@@ -330,7 +337,7 @@ service cloud.firestore {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
-          'color', 'isPayer', 'finalTotal', 'paymentStatus', 'qrisPayload',
+          'color', 'isPayer', 'preGlobalTotal', 'globalDiscountShare', 'finalTotal', 'paymentStatus', 'qrisPayload',
           'receiptBreakdowns', 'totalItemSubtotal', 'totalTax', 'totalService',
           'totalDiscount', 'totalFees', 'updatedAt'
         ]) &&
@@ -342,6 +349,8 @@ service cloud.firestore {
         data.memberName is string && data.memberName != '' && data.memberName.size() <= 100 &&
         data.color is string && data.color != '' && data.color.size() <= 32 &&
         data.isPayer is bool &&
+        (!('preGlobalTotal' in data) || data.preGlobalTotal == null || data.preGlobalTotal >= 0) &&
+        (!('globalDiscountShare' in data) || data.globalDiscountShare == null || data.globalDiscountShare >= 0) &&
         data.finalTotal >= 0 &&
         data.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
         (!('qrisPayload' in data) || data.qrisPayload == null || (data.qrisPayload is string && data.qrisPayload.size() <= 1024)) &&
@@ -367,7 +376,7 @@ service cloud.firestore {
         request.resource.data.id == resource.data.id &&
         request.resource.data.createdAt == resource.data.createdAt &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'location', 'date', 'currency', 'members', 'receipts',
+          'name', 'location', 'date', 'currency', 'members', 'receipts', 'memberGlobalDiscounts', 'globalDiscount',
           'payerMemberId', 'merchantQrisPayload', 'merchantQrisInfo', 'merchantQrisName',
           'selectedQrisId', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
           'bankAccounts', 'eWallets', 'selectedBankAccountIds', 'selectedEWalletIds',
@@ -410,7 +419,9 @@ service cloud.firestore {
         request.resource.data.ownerUid == resource.data.ownerUid &&
         request.resource.data.createdAt == resource.data.createdAt &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'sessionName', 'location', 'date', 'currency', 'grandTotal', 'isActive',
+          'sessionName', 'location', 'date', 'currency',
+          'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
+          'grandTotal', 'isActive',
           'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
           'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'updatedAt'
         ]) &&

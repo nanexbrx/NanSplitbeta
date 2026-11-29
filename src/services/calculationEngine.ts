@@ -339,6 +339,9 @@ export function calculateSessionBill(
       totalTax: 0,
       totalService: 0,
       totalDiscount: 0,
+      receiptDiscountTotal: 0,
+      globalDiscountShare: 0,
+      preGlobalTotal: 0,
       totalPersonalDiscount: 0,
       totalFees: 0,
       finalTotal: 0,
@@ -346,12 +349,12 @@ export function calculateSessionBill(
     });
   }
 
-  let grandTotal = 0;
+  let preGlobalGrandTotal = 0;
   let unallocatedItemsTotal = 0;
 
-  // Process each receipt independently
+  // Process each receipt independently (preserving per-receipt calculations untouched)
   for (const receipt of receipts) {
-    grandTotal += receipt.grandTotal || 0;
+    preGlobalGrandTotal += receipt.grandTotal || 0;
 
     const receiptResult = calculateReceiptBill(receipt, members);
     unallocatedItemsTotal += receiptResult.unallocatedItemsCount;
@@ -381,19 +384,101 @@ export function calculateSessionBill(
         consolidated.totalItemSubtotal += breakdown.itemSubtotal;
         consolidated.totalTax += breakdown.taxShare;
         consolidated.totalService += breakdown.serviceShare;
-        consolidated.totalDiscount += breakdown.totalDiscount;
+        consolidated.receiptDiscountTotal =
+          (consolidated.receiptDiscountTotal || 0) + breakdown.totalDiscount;
         consolidated.totalPersonalDiscount =
           (consolidated.totalPersonalDiscount || 0) + (breakdown.personalDiscount || 0);
         consolidated.totalFees += breakdown.feeShare;
-        consolidated.finalTotal += breakdown.netTotal;
+        consolidated.preGlobalTotal = (consolidated.preGlobalTotal || 0) + breakdown.netTotal;
       }
     }
   }
 
   const consolidatedMembersList = Array.from(memberConsolidatedMap.values());
+  const preGlobalAllocatedTotal = consolidatedMembersList.reduce(
+    (acc, m) => acc + (m.preGlobalTotal || 0),
+    0
+  );
+  const receiptDiscountTotal = consolidatedMembersList.reduce(
+    (acc, m) => acc + (m.receiptDiscountTotal || 0),
+    0
+  );
+
+  const perMemberGlobalMap = session.memberGlobalDiscounts || {};
+  const hasPerMemberGlobalEntries = Object.values(perMemberGlobalMap).some(
+    (v) => Number.isFinite(Number(v)) && Number(v) > 0
+  );
+
+  const requestedLegacyGlobalDiscount = Math.max(0, Number(session.globalDiscount) || 0);
+  const roundedPreGlobalGrandTotal = Math.max(0, Math.round(preGlobalGrandTotal));
+  const roundedPreGlobalAllocatedTotal = Math.max(0, Math.round(preGlobalAllocatedTotal));
+
+  let appliedGlobalDiscountSession = 0;
+
+  if (hasPerMemberGlobalEntries) {
+    // Primary mode: per-person discount applied to each member's consolidated total across ALL bills
+    let sumAppliedMemberDiscounts = 0;
+    for (const m of consolidatedMembersList) {
+      const preTotal = m.preGlobalTotal || 0;
+      const requestedMemberDisc = Math.max(0, Math.round(Number(perMemberGlobalMap[m.memberId]) || 0));
+      const clampedShare = Math.min(preTotal, requestedMemberDisc);
+      m.globalDiscountShare = clampedShare;
+      m.totalDiscount = (m.receiptDiscountTotal || 0) + clampedShare;
+      m.finalTotal = Math.max(0, preTotal - clampedShare);
+      sumAppliedMemberDiscounts += clampedShare;
+    }
+    appliedGlobalDiscountSession = Math.min(sumAppliedMemberDiscounts, roundedPreGlobalGrandTotal);
+  } else if (requestedLegacyGlobalDiscount > 0) {
+    // Legacy scalar fallback: distribute proportionally across members with preGlobalTotal > 0
+    appliedGlobalDiscountSession = Math.min(
+      Math.round(requestedLegacyGlobalDiscount),
+      roundedPreGlobalGrandTotal
+    );
+    const appliedGlobalDiscountMembers = Math.min(
+      Math.round(requestedLegacyGlobalDiscount),
+      roundedPreGlobalAllocatedTotal
+    );
+
+    if (appliedGlobalDiscountMembers > 0 && roundedPreGlobalAllocatedTotal > 0) {
+      const positiveMembers = consolidatedMembersList.filter((m) => (m.preGlobalTotal || 0) > 0);
+      const rawGlobalShares = positiveMembers.map((m) => ({
+        id: m.memberId,
+        raw: ((m.preGlobalTotal || 0) / roundedPreGlobalAllocatedTotal) * appliedGlobalDiscountMembers,
+      }));
+      const globalShareMap = distributeRoundingRemainder(
+        rawGlobalShares,
+        appliedGlobalDiscountMembers
+      );
+
+      for (const m of consolidatedMembersList) {
+        const preTotal = m.preGlobalTotal || 0;
+        const rawShare = globalShareMap.get(m.memberId) || 0;
+        const clampedShare = Math.min(preTotal, Math.max(0, rawShare));
+        m.globalDiscountShare = clampedShare;
+        m.totalDiscount = (m.receiptDiscountTotal || 0) + clampedShare;
+        m.finalTotal = Math.max(0, preTotal - clampedShare);
+      }
+    } else {
+      for (const m of consolidatedMembersList) {
+        const preTotal = m.preGlobalTotal || 0;
+        m.globalDiscountShare = 0;
+        m.totalDiscount = m.receiptDiscountTotal || 0;
+        m.finalTotal = preTotal;
+      }
+    }
+  } else {
+    for (const m of consolidatedMembersList) {
+      const preTotal = m.preGlobalTotal || 0;
+      m.globalDiscountShare = 0;
+      m.totalDiscount = m.receiptDiscountTotal || 0;
+      m.finalTotal = preTotal;
+    }
+  }
+
+  const grandTotal = Math.max(0, preGlobalGrandTotal - appliedGlobalDiscountSession);
   const allocatedGrandTotal = consolidatedMembersList.reduce((acc, m) => acc + m.finalTotal, 0);
 
-  // Generate dynamic QRIS for each member if host QRIS is available and enabled
+  // Generate dynamic QRIS for each member using finalTotal AFTER global discount
   if (!options?.skipQris && session.merchantQrisPayload && session.includeQris !== false) {
     for (const m of consolidatedMembersList) {
       if (m.finalTotal > 0) {
@@ -409,9 +494,14 @@ export function calculateSessionBill(
 
   const discrepancy = grandTotal - allocatedGrandTotal;
   const isReconciled = unallocatedItemsTotal === 0 && discrepancy === 0;
+  const totalDiscount = receiptDiscountTotal + appliedGlobalDiscountSession;
 
   return {
     totalReceipts: receipts.length,
+    preGlobalGrandTotal,
+    receiptDiscountTotal,
+    globalDiscount: appliedGlobalDiscountSession,
+    totalDiscount,
     grandTotal,
     allocatedGrandTotal,
     isReconciled,

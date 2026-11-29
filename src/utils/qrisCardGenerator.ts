@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { findTag, parseTLV } from '../services/qrisEngine';
 import { formatCurrency } from './currency';
@@ -283,6 +282,7 @@ export async function createFramedQrisPngBlob(params: {
   ctx.strokeStyle = '#E2E8F0';
   ctx.stroke();
 
+  const { default: QRCode } = await import('qrcode');
   const qrCanvas = document.createElement('canvas');
   await QRCode.toCanvas(qrCanvas, payload, {
     width: qrBoxSize,

@@ -1,5 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -16,31 +15,264 @@ import {
   Share2,
   ShieldCheck,
   ChevronRight,
-  Link2,
-  ArrowRight,
   X,
   FileText,
   ScanLine,
   Lock,
   Camera,
   Eye,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 import {
   PublicMemberPaymentDetail,
   PublicPaymentHubSummary,
+  PublicProofRef,
   TransferProofSubmission,
 } from '../types';
 import {
   PaymentHubService,
   buildPublicHubUrl,
   resolveProofVerificationLifecycle,
+  type PublicHubConnectionState,
+  type ResilientPublicHubHandle,
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
 import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
-import { extractShareTokenFromInput } from '../utils/hubRoute';
-import { createFramedQrisPngBlob } from '../utils/qrisCardGenerator';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
+
+// Isolated copy button so copy feedback state never re-renders the entire PaymentHubPage
+const CopyTextButton: React.FC<{
+  text: string;
+  label?: string;
+  copiedLabel?: string;
+  compactIconOnly?: boolean;
+  className?: string;
+  title?: string;
+}> = React.memo(({ text, label = 'Salin', copiedLabel = 'Tersalin', compactIconOnly = false, className, title }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = () => {
+    if (!text) return;
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1800);
+  };
+
+  if (compactIconOnly) {
+    return (
+      <button
+        type="button"
+        onClick={handleCopy}
+        className={className || 'p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors'}
+        title={title || label}
+      >
+        {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      className={
+        className ||
+        'px-2.5 py-2 min-h-[38px] bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1 shrink-0 transition-colors'
+      }
+      title={title}
+    >
+      {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+      <span>{copied ? copiedLabel : label}</span>
+    </button>
+  );
+});
+
+// Isolated proof upload composer so typing senderNote or previewing image never re-renders PaymentHubPage
+interface ProofUploadComposerProps {
+  shareToken: string;
+  ownerUid: string;
+  sessionId: string;
+  memberId: string;
+  memberName: string;
+  onProofSubmitted: (proof: TransferProofSubmission) => void;
+}
+
+const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
+  shareToken,
+  ownerUid,
+  sessionId,
+  memberId,
+  memberName,
+  onProofSubmitted,
+}) => {
+  const proofInputRef = useRef<HTMLInputElement>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
+  const [senderNote, setSenderNote] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedFile(null);
+    setSenderNote('');
+    setUploadError(null);
+    setPreviewObjectUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, [shareToken, memberId]);
+
+  useEffect(() => {
+    return () => {
+      if (previewObjectUrl) {
+        URL.revokeObjectURL(previewObjectUrl);
+      }
+    };
+  }, [previewObjectUrl]);
+
+  const handleProofFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSelectedFile(file);
+    setUploadError(null);
+    const nextUrl = URL.createObjectURL(file);
+    setPreviewObjectUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
+  };
+
+  const handleUploadProof = async () => {
+    if (!selectedFile) {
+      setUploadError('Pilih foto bukti transfer terlebih dahulu.');
+      return;
+    }
+
+    setUploadingProof(true);
+    setUploadError(null);
+    try {
+      const proof = await PaymentHubService.submitProofToRtdb({
+        shareToken,
+        ownerUid,
+        sessionId,
+        memberId,
+        memberName,
+        file: selectedFile,
+        senderNote,
+      });
+      setSelectedFile(null);
+      setSenderNote('');
+      setPreviewObjectUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      onProofSubmitted(proof);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Gagal mengunggah bukti transfer.');
+    } finally {
+      setUploadingProof(false);
+    }
+  };
+
+  return (
+    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+      <input
+        ref={proofInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleProofFileSelected}
+        className="hidden"
+      />
+
+      {previewObjectUrl ? (
+        <div className="flex items-center gap-3">
+          <img
+            src={previewObjectUrl}
+            alt="Preview bukti transfer"
+            className="w-16 h-20 object-cover rounded-xl border border-slate-200 shadow-2xs"
+          />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="text-xs font-bold text-slate-900 truncate">
+              {selectedFile?.name || 'Bukti Transfer'}
+            </div>
+            <button
+              type="button"
+              onClick={() => proofInputRef.current?.click()}
+              className="text-xs font-semibold text-indigo-600 hover:underline"
+            >
+              Ganti gambar
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => proofInputRef.current?.click()}
+          className="w-full min-h-[104px] py-5 px-4 border-2 border-dashed border-indigo-300 hover:border-indigo-500 hover:bg-white rounded-xl flex flex-col items-center justify-center gap-1.5 text-slate-600 transition-colors"
+        >
+          <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center">
+            <Camera className="w-5 h-5" />
+          </div>
+          <span className="text-xs font-extrabold text-slate-900">
+            Pilih / Ambil Foto Bukti Transfer
+          </span>
+          <span className="text-[11px] text-slate-500">
+            Otomatis dikonversi ke JPEG &le; 200 KB &amp; diverifikasi
+          </span>
+        </button>
+      )}
+
+      <input
+        type="text"
+        maxLength={200}
+        value={senderNote}
+        onChange={(e) => setSenderNote(e.target.value)}
+        placeholder="Catatan opsional (misal: transfer dari BCA a.n. Dika)"
+        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+      />
+
+      {uploadError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
+          <span className="break-words">{uploadError}</span>
+        </div>
+      )}
+
+      <button
+        type="button"
+        disabled={uploadingProof || !selectedFile}
+        onClick={handleUploadProof}
+        className={`w-full min-h-[44px] py-2.5 px-4 text-xs font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 border ${
+          uploadingProof || !selectedFile
+            ? 'bg-slate-200 text-slate-500 border-slate-300 shadow-none cursor-not-allowed'
+            : 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs cursor-pointer'
+        }`}
+      >
+        {uploadingProof ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Mengunggah &amp; Menyimpan...</span>
+          </>
+        ) : (
+          <>
+            <Upload className="w-4 h-4" />
+            <span>Kirim Bukti Transfer</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+});
 
 interface PaymentHubPageProps {
   shareToken: string;
@@ -57,19 +289,22 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 }) => {
   const [hub, setHub] = useState<PublicPaymentHubSummary | null>(null);
   const [hubStatus, setHubStatus] = useState<'loading' | 'active' | 'invalid' | 'unavailable' | 'error'>('loading');
+  const [connectionState, setConnectionState] = useState<PublicHubConnectionState>('connecting');
+  const hubHandleRef = useRef<ResilientPublicHubHandle | null>(null);
   const [isHubClosed, setIsHubClosed] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(initialMemberId);
   const [memberDetail, setMemberDetail] = useState<PublicMemberPaymentDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
 
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedHubLink, setCopiedHubLink] = useState(false);
   const [qrisVerified, setQrisVerified] = useState(false);
   const [qrisError, setQrisError] = useState<string | null>(null);
   const [sharingQris, setSharingQris] = useState(false);
   const qrisCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Receipt photo viewer modal (one-shot cached RTDB read; enhanced scan primary + original fallback)
+  // Receipt photo viewer modal (primary loads first, original fetched lazily in background)
   const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
   const [receiptImgDataUrl, setReceiptImgDataUrl] = useState<string | null>(null);
   const [receiptOrigDataUrl, setReceiptOrigDataUrl] = useState<string | null>(null);
@@ -77,44 +312,79 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [loadingReceiptImg, setLoadingReceiptImg] = useState(false);
   const [receiptImgError, setReceiptImgError] = useState<string | null>(null);
 
+  // Progressive list slices for large sessions on mobile
+  const [visibleMemberCount, setVisibleMemberCount] = useState(20);
+  const [visibleReceiptBreakdownCount, setVisibleReceiptBreakdownCount] = useState(12);
+
   // Proof upload + automatic AI verification state
-  const proofInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
-  const [senderNote, setSenderNote] = useState('');
-  const [uploadingProof, setUploadingProof] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
   const [submittedProof, setSubmittedProof] = useState<TransferProofSubmission | null>(null);
   const [verifyingProofAi, setVerifyingProofAi] = useState(false);
   const [previewingSubmittedProof, setPreviewingSubmittedProof] = useState(false);
 
-  // Subscribe to public Payment Hub summary document (no login required)
+  // Public proof refs (lightweight RTDB pointers; imageDataUrl fetched ONLY on click)
+  const [publicProofRefs, setPublicProofRefs] = useState<Record<string, PublicProofRef>>({});
+  const [viewingProofModal, setViewingProofModal] = useState<{
+    memberId: string;
+    memberName: string;
+    proofRef?: PublicProofRef;
+    directImageDataUrl?: string | null;
+  } | null>(null);
+  const [proofViewerImageDataUrl, setProofViewerImageDataUrl] = useState<string | null>(null);
+  const [loadingProofViewer, setLoadingProofViewer] = useState(false);
+  const [proofViewerError, setProofViewerError] = useState<string | null>(null);
+  const [proofViewerZoomIdx, setProofViewerZoomIdx] = useState(0);
+  const savedScrollYRef = useRef<number>(0);
+  const proofViewerRequestRef = useRef<string | null>(null);
+
+  // Subscribe to public Payment Hub summary document with resilient reconnect (no login required)
   useEffect(() => {
     if (!shareToken || !/^[A-Za-z0-9_-]{32,64}$/.test(shareToken)) {
+      hubHandleRef.current = null;
       setHub(null);
       setIsHubClosed(false);
+      setConnectionState('live');
       setHubStatus('invalid');
       return;
     }
 
     setHubStatus('loading');
-    const unsubscribe = PaymentHubService.subscribePublicHub(shareToken, (data, errCode) => {
-      if (errCode === 'inactive_or_missing') {
+    setConnectionState('connecting');
+    const handle = PaymentHubService.subscribeResilientPublicHub(shareToken, (state) => {
+      setConnectionState(state.connectionState);
+      if (state.status === 'invalid') {
+        setHub(null);
+        setIsHubClosed(false);
+        setHubStatus('invalid');
+        return;
+      }
+      if (state.status === 'unavailable') {
         setHub(null);
         setIsHubClosed(false);
         setHubStatus('unavailable');
         return;
       }
-      if (errCode === 'network') {
-        setHubStatus((prev) => (prev === 'active' ? 'active' : 'error'));
+      if (state.status === 'error') {
+        setHub(null);
+        setIsHubClosed(false);
+        setHubStatus('error');
         return;
       }
-      if (data) {
-        setHub(data);
+      if (state.status === 'loading') {
+        setHubStatus('loading');
+        return;
+      }
+      if (state.hub) {
+        setHub(state.hub);
         setHubStatus('active');
       }
     });
-    return () => unsubscribe();
+    hubHandleRef.current = handle;
+    return () => {
+      if (hubHandleRef.current === handle) {
+        hubHandleRef.current = null;
+      }
+      handle.unsubscribe();
+    };
   }, [shareToken]);
 
   // Subscribe to RTDB closed flag while hub is active
@@ -131,15 +401,40 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => unsubClosed();
   }, [hub?.ownerUid, shareToken, hubStatus]);
 
-  // Reset upload/AI state ONLY when switching member or shareToken (not when hub.updatedAt ticks)
+  // Lightweight one-shot fetch of public proof pointers (never downloads images eagerly)
+  useEffect(() => {
+    if (!hub?.ownerUid || hubStatus !== 'active') {
+      setPublicProofRefs({});
+      return;
+    }
+    let cancelled = false;
+    PaymentHubService.fetchPublicProofRefsForHub(hub.ownerUid, shareToken)
+      .then((refs) => {
+        if (!cancelled) {
+          setPublicProofRefs(refs);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hub?.ownerUid, shareToken, hubStatus, hub?.updatedAt]);
+
+  useEffect(() => {
+    proofViewerRequestRef.current = null;
+    setViewingProofModal(null);
+    setProofViewerImageDataUrl(null);
+    setProofViewerError(null);
+    setLoadingProofViewer(false);
+    setProofViewerZoomIdx(0);
+  }, [shareToken]);
+
+  // Reset proof preview & breakdown pagination ONLY when switching member or shareToken (not when hub.updatedAt ticks)
   useEffect(() => {
     setSubmittedProof(null);
     setVerifyingProofAi(false);
     setPreviewingSubmittedProof(false);
-    setUploadError(null);
-    setSelectedFile(null);
-    setPreviewDataUrl(null);
-    setSenderNote('');
+    setVisibleReceiptBreakdownCount(12);
   }, [shareToken, selectedMemberId]);
 
   // Silently hydrate visitor's previously uploaded proof for this member ONLY if already authenticated
@@ -168,34 +463,58 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     };
   }, [hub?.ownerUid, shareToken, selectedMemberId, hub?.updatedAt]);
 
+  // Automatically re-sync selected member detail when hub connection transitions back to live
+  useEffect(() => {
+    if (
+      hub &&
+      hubStatus === 'active' &&
+      connectionState === 'live' &&
+      selectedMemberId &&
+      (detailError || !memberDetail || memberDetail.memberId !== selectedMemberId)
+    ) {
+      setDetailRetryNonce((n) => n + 1);
+    }
+  }, [connectionState, hubStatus]);
+
   // Lazy load personal breakdown & QRIS only when a member is selected (re-fetches silently on hub.updatedAt)
   useEffect(() => {
     if (!hub || !selectedMemberId) {
       setMemberDetail(null);
+      setDetailError(null);
       return;
     }
 
     let cancelled = false;
-    setLoadingDetail((prev) => (memberDetail?.memberId === selectedMemberId ? prev : true));
+    const isSameMember = memberDetail?.memberId === selectedMemberId;
+    if (!isSameMember) {
+      setMemberDetail(null);
+    }
+    setLoadingDetail(!isSameMember);
     setDetailError(null);
 
     PaymentHubService.fetchMemberPaymentDetail(shareToken, selectedMemberId)
       .then((detail) => {
         if (cancelled) return;
         if (!detail) {
-          setDetailError('Rincian pembayaran anggota tidak ditemukan.');
+          if (!isSameMember) {
+            setDetailError('Rincian pembayaran anggota tidak ditemukan.');
+          }
         } else {
+          setDetailError(null);
           setMemberDetail(detail);
         }
       })
       .catch((err: any) => {
         if (!cancelled) {
           if (err?.code === 'permission-denied') {
-            setHub(null);
-            setHubStatus('unavailable');
-          } else {
-            setDetailError('Gagal memuat rincian tagihan anggota. Coba muat ulang.');
+            // Never destroy active hub blindly on member detail permission-denied; ask hub verifier to confirm server state
+            hubHandleRef.current?.retryNow();
           }
+          setDetailError(
+            isSameMember
+              ? 'Sedang menyinkronkan pembaruan rincian tagihan...'
+              : 'Gagal memuat rincian tagihan anggota. Coba muat ulang.'
+          );
         }
       })
       .finally(() => {
@@ -205,16 +524,19 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [shareToken, selectedMemberId, hub?.updatedAt]);
+  }, [shareToken, selectedMemberId, hub?.updatedAt, detailRetryNonce]);
 
-  // Render high-resolution scannable dynamic QRIS canvas when selected member detail includes qrisPayload
+  // Render scannable dynamic QRIS canvas when selected member's QRIS payload or amount changes (dynamic qrcode import)
   useEffect(() => {
+    let cancelled = false;
     setQrisVerified(false);
     setQrisError(null);
     const payload = memberDetail?.qrisPayload;
-    if (!payload || !memberDetail || memberDetail.finalTotal <= 0 || memberDetail.isPayer) return;
+    const total = memberDetail?.finalTotal ?? 0;
+    const isPayer = Boolean(memberDetail?.isPayer);
+    if (!payload || total <= 0 || isPayer) return;
 
-    const finalAmount = Math.round(memberDetail.finalTotal);
+    const finalAmount = Math.round(total);
     try {
       const nodes = parseTLV(payload);
       const tag54 = findTag(nodes, '54');
@@ -224,35 +546,48 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         return;
       }
       setQrisVerified(true);
-      if (qrisCanvasRef.current) {
-        const canvas = qrisCanvasRef.current;
-        QRCode.toCanvas(
-          canvas,
-          payload,
-          {
-            width: 640,
-            margin: 3,
-            errorCorrectionLevel: 'M',
-            color: { dark: '#0F172A', light: '#FFFFFF' },
-          },
-          () => {
-            canvas.style.width = '100%';
-            canvas.style.height = '100%';
+
+      import('qrcode')
+        .then(({ default: QRCode }) => {
+          if (cancelled || !qrisCanvasRef.current) return;
+          const canvas = qrisCanvasRef.current;
+          QRCode.toCanvas(
+            canvas,
+            payload,
+            {
+              width: 480,
+              margin: 3,
+              errorCorrectionLevel: 'M',
+              color: { dark: '#0F172A', light: '#FFFFFF' },
+            },
+            () => {
+              if (cancelled) return;
+              canvas.style.width = '100%';
+              canvas.style.height = '100%';
+            }
+          );
+          canvas.style.width = '100%';
+          canvas.style.height = '100%';
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setQrisError('Payload QRIS tidak dapat dirender.');
           }
-        );
-        canvas.style.width = '100%';
-        canvas.style.height = '100%';
-      }
+        });
     } catch {
       setQrisError('Payload QRIS tidak dapat dirender.');
     }
-  }, [memberDetail]);
 
-  const handleCopy = (key: string, text: string) => {
-    if (!text) return;
-    navigator.clipboard.writeText(text).catch(() => {});
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
+    return () => {
+      cancelled = true;
+    };
+  }, [memberDetail?.qrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
+
+  const handleCopyHubLink = () => {
+    const url = buildPublicHubUrl(shareToken);
+    navigator.clipboard.writeText(url).catch(() => {});
+    setCopiedHubLink(true);
+    setTimeout(() => setCopiedHubLink(false), 1800);
   };
 
   const handleDownloadQrisPng = async () => {
@@ -283,6 +618,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     setSharingQris(true);
     try {
+      const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
       const blob = await createFramedQrisPngBlob({
         payload: memberDetail.qrisPayload,
         memberName: memberDetail.memberName,
@@ -333,8 +669,12 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     }
   };
 
+  const viewingReceiptRequestRef = useRef<string | null>(null);
+
   const handleOpenReceiptPhoto = async (receiptId: string) => {
     if (!hub) return;
+    const reqKey = `${receiptId}:${Date.now()}`;
+    viewingReceiptRequestRef.current = reqKey;
     setViewingReceiptId(receiptId);
     setReceiptImgDataUrl(null);
     setReceiptOrigDataUrl(null);
@@ -342,43 +682,40 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setReceiptImgError(null);
     setLoadingReceiptImg(true);
     try {
-      const [primaryUrl, origUrl] = await Promise.all([
-        PaymentHubService.fetchPublicReceiptImageDataUrl(
-          hub.ownerUid,
-          shareToken,
-          receiptId,
-          hub.updatedAt,
-          'primary'
-        ),
-        PaymentHubService.fetchPublicReceiptImageDataUrl(
-          hub.ownerUid,
-          shareToken,
-          receiptId,
-          hub.updatedAt,
-          'original'
-        ).catch(() => null),
-      ]);
-      setReceiptImgDataUrl(primaryUrl);
-      if (origUrl && origUrl !== primaryUrl) {
-        setReceiptOrigDataUrl(origUrl);
-      }
-    } catch (err: any) {
-      setReceiptImgError(
-        err?.message || 'Foto struk tidak tersedia atau akses link telah dicabut.'
+      // Load primary enhanced receipt first so modal opens immediately without waiting for secondary original
+      const primaryUrl = await PaymentHubService.fetchPublicReceiptImageDataUrl(
+        hub.ownerUid,
+        shareToken,
+        receiptId,
+        hub.updatedAt,
+        'primary'
       );
-    } finally {
+      if (viewingReceiptRequestRef.current !== reqKey) return;
+      setReceiptImgDataUrl(primaryUrl);
       setLoadingReceiptImg(false);
-    }
-  };
 
-  const handleProofFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setSelectedFile(file);
-    setUploadError(null);
-    const reader = new FileReader();
-    reader.onload = () => setPreviewDataUrl(String(reader.result || ''));
-    reader.readAsDataURL(file);
+      // Quietly check original backup image after primary paints
+      PaymentHubService.fetchPublicReceiptImageDataUrl(
+        hub.ownerUid,
+        shareToken,
+        receiptId,
+        hub.updatedAt,
+        'original'
+      )
+        .then((origUrl) => {
+          if (viewingReceiptRequestRef.current === reqKey && origUrl && origUrl !== primaryUrl) {
+            setReceiptOrigDataUrl(origUrl);
+          }
+        })
+        .catch(() => {});
+    } catch (err: any) {
+      if (viewingReceiptRequestRef.current === reqKey) {
+        setReceiptImgError(
+          err?.message || 'Foto struk tidak tersedia atau akses link telah dicabut.'
+        );
+        setLoadingReceiptImg(false);
+      }
+    }
   };
 
   const runAutomaticVisitorAiCheck = async (
@@ -414,35 +751,92 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     }
   };
 
-  const handleUploadProof = async () => {
-    if (!hub || !selectedMemberId || !memberDetail) return;
-    if (!selectedFile) {
-      setUploadError('Pilih foto bukti transfer terlebih dahulu.');
+  const handleProofSubmittedFromComposer = (proof: TransferProofSubmission) => {
+    setSubmittedProof(proof);
+    setPublicProofRefs((prev) => ({
+      ...prev,
+      [proof.memberId]: {
+        proofId: proof.proofId,
+        visitorUid: proof.visitorUid,
+        slotId: proof.slotId,
+        status: proof.status,
+        submittedAt: proof.submittedAt,
+      },
+    }));
+    if (hub && memberDetail) {
+      void runAutomaticVisitorAiCheck(proof, hub, memberDetail);
+    }
+  };
+
+  const loadPublicProofImageForModal = async (params: {
+    memberId: string;
+    proofRef?: PublicProofRef;
+    directImageDataUrl?: string | null;
+  }) => {
+    const { memberId, proofRef, directImageDataUrl } = params;
+    const reqKey = `${memberId}:${proofRef?.proofId || 'direct'}:${Date.now()}`;
+    proofViewerRequestRef.current = reqKey;
+
+    if (directImageDataUrl && directImageDataUrl.startsWith('data:image/jpeg;base64,')) {
+      setProofViewerImageDataUrl(directImageDataUrl);
+      setProofViewerError(null);
+      setLoadingProofViewer(false);
       return;
     }
 
-    setUploadingProof(true);
-    setUploadError(null);
+    if (!hub || !proofRef) {
+      setProofViewerImageDataUrl(null);
+      setProofViewerError('Bukti pembayaran belum tersedia untuk anggota ini.');
+      setLoadingProofViewer(false);
+      return;
+    }
+
+    setProofViewerImageDataUrl(null);
+    setProofViewerError(null);
+    setLoadingProofViewer(true);
     try {
-      const proof = await PaymentHubService.submitProofToRtdb({
+      const dataUrl = await PaymentHubService.fetchPublicMemberProofImageDataUrl(
+        hub.ownerUid,
         shareToken,
-        ownerUid: hub.ownerUid,
-        sessionId: hub.sessionId,
-        memberId: selectedMemberId,
-        memberName: memberDetail.memberName,
-        file: selectedFile,
-        senderNote,
-      });
-      setSubmittedProof(proof);
-      setSelectedFile(null);
-      setPreviewDataUrl(null);
-      setSenderNote('');
-      // Run single unified AI verification pipeline and persist result to RTDB for NanSplit
-      void runAutomaticVisitorAiCheck(proof, hub, memberDetail);
+        memberId,
+        proofRef
+      );
+      if (proofViewerRequestRef.current !== reqKey) return;
+      setProofViewerImageDataUrl(dataUrl);
+      setLoadingProofViewer(false);
     } catch (err: any) {
-      setUploadError(err?.message || 'Gagal mengunggah bukti transfer.');
-    } finally {
-      setUploadingProof(false);
+      if (proofViewerRequestRef.current !== reqKey) return;
+      setProofViewerError(err?.message || 'Gagal memuat foto bukti pembayaran.');
+      setLoadingProofViewer(false);
+    }
+  };
+
+  const handleOpenPublicProofViewer = (
+    memberId: string,
+    memberName: string,
+    proofRef?: PublicProofRef,
+    directImageDataUrl?: string | null
+  ) => {
+    if (typeof window !== 'undefined') {
+      savedScrollYRef.current = window.scrollY;
+    }
+    setProofViewerZoomIdx(0);
+    setViewingProofModal({ memberId, memberName, proofRef, directImageDataUrl });
+    void loadPublicProofImageForModal({ memberId, proofRef, directImageDataUrl });
+  };
+
+  const handleClosePublicProofViewer = () => {
+    proofViewerRequestRef.current = null;
+    setViewingProofModal(null);
+    setProofViewerImageDataUrl(null);
+    setProofViewerError(null);
+    setLoadingProofViewer(false);
+    setProofViewerZoomIdx(0);
+    if (typeof window !== 'undefined') {
+      const targetY = savedScrollYRef.current;
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
+      });
     }
   };
 
@@ -477,18 +871,24 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               {hubStatus === 'invalid'
                 ? 'Token tautan Payment Hub tidak lengkap atau formatnya tidak valid. Minta link terbaru dari pemilik tagihan.'
                 : hubStatus === 'error'
-                  ? 'Koneksi internet atau layanan sedang terkendala. Silakan muat ulang halaman.'
+                  ? 'Koneksi internet atau layanan sedang terkendala. Halaman akan otomatis menghubungkan kembali saat koneksi pulih.'
                   : 'Tagihan ini sudah dihapus atau tidak lagi tersedia.'}
             </p>
           </div>
           <div className="flex items-center justify-center gap-2 pt-2">
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                if (hubStatus === 'error' && hubHandleRef.current) {
+                  hubHandleRef.current.retryNow();
+                } else {
+                  window.location.reload();
+                }
+              }}
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Muat Ulang</span>
+              <span>{hubStatus === 'error' ? 'Coba Sekarang' : 'Muat Ulang'}</span>
             </button>
             {onExitToApp && (
               <button
@@ -514,12 +914,17 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     );
   }
 
-  const submittedProofLifecycle = resolveProofVerificationLifecycle({
-    proof: submittedProof,
-    memberPaymentStatus: memberDetail?.paymentStatus || 'unpaid',
-    isPayer: Boolean(memberDetail?.isPayer),
-    isQueueAnalyzing: verifyingProofAi,
-  });
+  const submittedProofLifecycle = useMemo(
+    () =>
+      resolveProofVerificationLifecycle({
+        proof: submittedProof,
+        memberPaymentStatus: memberDetail?.paymentStatus || 'unpaid',
+        isPayer: Boolean(memberDetail?.isPayer),
+        isQueueAnalyzing: verifyingProofAi,
+      }),
+    [submittedProof, memberDetail?.paymentStatus, memberDetail?.isPayer, verifyingProofAi]
+  );
+
   const isProofAutoLunas = Boolean(
     submittedProof &&
       submittedProofLifecycle.status === 'AUTO_PAID' &&
@@ -527,21 +932,30 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         !submittedProof.verificationReport?.analyzedAt ||
         submittedProof.verificationReport.analyzedAt >= hub.updatedAt - 5000)
   );
-  const paidMembersCount = hub.membersSummary.filter(
-    (m) =>
-      m.paymentStatus === 'manually_paid' ||
-      m.isPayer ||
-      (isProofAutoLunas && selectedMemberId === m.memberId)
-  ).length;
-  const totalMembersCount = hub.membersSummary.length;
-  const paidAmount = hub.membersSummary
-    .filter(
-      (m) =>
+
+  const { paidMembersCount, totalMembersCount, paidAmount, visibleMembers } = useMemo(() => {
+    let paidCnt = 0;
+    let paidSum = 0;
+    for (const m of hub.membersSummary) {
+      if (
         m.paymentStatus === 'manually_paid' ||
         m.isPayer ||
         (isProofAutoLunas && selectedMemberId === m.memberId)
-    )
-    .reduce((sum, m) => sum + m.finalTotal, 0);
+      ) {
+        paidCnt += 1;
+        paidSum += m.finalTotal;
+      }
+    }
+    return {
+      paidMembersCount: paidCnt,
+      totalMembersCount: hub.membersSummary.length,
+      paidAmount: paidSum,
+      visibleMembers:
+        hub.membersSummary.length > visibleMemberCount
+          ? hub.membersSummary.slice(0, visibleMemberCount)
+          : hub.membersSummary,
+    };
+  }, [hub.membersSummary, isProofAutoLunas, selectedMemberId, visibleMemberCount]);
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-16">
@@ -566,20 +980,42 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
           <button
             type="button"
-            onClick={() => handleCopy('hubLink', buildPublicHubUrl(shareToken))}
+            onClick={handleCopyHubLink}
             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 shrink-0"
           >
-            {copiedKey === 'hubLink' ? (
+            {copiedHubLink ? (
               <Check className="w-3.5 h-3.5 text-emerald-600" />
             ) : (
               <Share2 className="w-3.5 h-3.5 text-indigo-600" />
             )}
-            <span>{copiedKey === 'hubLink' ? 'Link Tersalin' : 'Salin Link'}</span>
+            <span>{copiedHubLink ? 'Link Tersalin' : 'Salin Link'}</span>
           </button>
         </div>
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-6 space-y-5">
+        {connectionState === 'reconnecting' && (
+          <div
+            role="status"
+            className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-amber-950 shadow-2xs"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+              <span className="text-xs font-semibold truncate">
+                Menghubungkan kembali... Menampilkan data terakhir yang tersimpan.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => hubHandleRef.current?.retryNow()}
+              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold rounded-lg transition-colors shrink-0 flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Coba Sekarang</span>
+            </button>
+          </div>
+        )}
+
         {/* Session Summary Hero Card */}
         <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
           <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -609,11 +1045,41 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                 Total Tagihan Sesi
               </span>
+              {(hub.globalDiscount || 0) > 0 &&
+                hub.preGlobalGrandTotal &&
+                hub.preGlobalGrandTotal > hub.grandTotal && (
+                  <span className="text-xs text-slate-400 line-through block">
+                    {formatCurrency(hub.preGlobalGrandTotal, hub.currency)}
+                  </span>
+                )}
               <span className="text-2xl font-black text-indigo-300">
                 {formatCurrency(hub.grandTotal, hub.currency)}
               </span>
             </div>
           </div>
+
+          {((hub.globalDiscount || 0) > 0 || (hub.totalDiscount || 0) > 0) && (
+            <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-[11px] text-slate-300">
+              <span>
+                Diskon Per Struk:{' '}
+                <strong className="text-emerald-300">
+                  -{formatCurrency(hub.receiptDiscountTotal || 0, hub.currency)}
+                </strong>
+              </span>
+              <span>
+                Diskon Total Bill:{' '}
+                <strong className="text-rose-300">
+                  -{formatCurrency(hub.globalDiscount || 0, hub.currency)}
+                </strong>
+              </span>
+              <span>
+                Total Diskon:{' '}
+                <strong className="text-white">
+                  -{formatCurrency(hub.totalDiscount || 0, hub.currency)}
+                </strong>
+              </span>
+            </div>
+          )}
 
           <div className="space-y-1.5 pt-3 border-t border-slate-800">
             <div className="flex items-center justify-between text-xs text-slate-300">
@@ -719,87 +1185,170 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {hub.membersSummary.map((m) => {
+            {visibleMembers.map((m) => {
               const isSelected = selectedMemberId === m.memberId;
               const isPaid =
                 m.paymentStatus === 'manually_paid' ||
                 m.isPayer ||
                 (isProofAutoLunas && isSelected);
+              const sameBrowserProof =
+                isSelected && submittedProof && submittedProof.memberId === m.memberId
+                  ? submittedProof
+                  : null;
+              const effectiveProofRef: PublicProofRef | undefined =
+                publicProofRefs[m.memberId] ||
+                (sameBrowserProof
+                  ? {
+                      proofId: sameBrowserProof.proofId,
+                      visitorUid: sameBrowserProof.visitorUid,
+                      slotId: sameBrowserProof.slotId,
+                      status: sameBrowserProof.status,
+                      submittedAt: sameBrowserProof.submittedAt,
+                    }
+                  : undefined);
+              const hasProof = Boolean(effectiveProofRef || sameBrowserProof?.imageDataUrl);
 
               return (
-                <button
+                <div
                   key={m.memberId}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedMemberId(m.memberId)}
-                  className={`text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedMemberId(m.memberId);
+                    }
+                  }}
+                  className={`text-left p-3.5 rounded-2xl border transition-colors flex flex-col gap-2.5 cursor-pointer ${
                     isSelected
                       ? 'bg-indigo-50/70 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs'
                       : 'bg-white border-slate-200 hover:border-slate-300 shadow-2xs'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: m.color || '#4F46E5' }}
-                    >
-                      {m.name.charAt(0).toUpperCase()}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: m.color || '#4F46E5' }}
+                      >
+                        {m.name.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 text-sm truncate flex items-center gap-1.5">
+                          <span className="truncate">{m.name}</span>
+                          {m.isPayer && (
+                            <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="mt-0.5">
+                          {m.isPayer ? (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                              Payer • Lunas
+                            </span>
+                          ) : isPaid ? (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                              Lunas
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                              Belum Bayar
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 text-sm truncate flex items-center gap-1.5">
-                        <span className="truncate">{m.name}</span>
-                        {m.isPayer && (
-                          <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
-                        )}
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="text-right">
+                        <div className="text-sm font-black text-slate-900">
+                          {formatCurrency(m.finalTotal, hub.currency)}
+                        </div>
                       </div>
-                      <div className="mt-0.5">
-                        {m.isPayer ? (
-                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                            Payer • Lunas
-                          </span>
-                        ) : isPaid ? (
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
-                            Lunas
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
-                            Belum Bayar
-                          </span>
-                        )}
-                      </div>
+                      <ChevronRight
+                        className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-300'}`}
+                      />
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="text-right">
-                      <div className="text-sm font-black text-slate-900">
-                        {formatCurrency(m.finalTotal, hub.currency)}
-                      </div>
+                  {!m.isPayer && (
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                      {hasProof ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenPublicProofViewer(
+                              m.memberId,
+                              m.name,
+                              effectiveProofRef,
+                              sameBrowserProof?.imageDataUrl || null
+                            );
+                          }}
+                          className="w-full py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 active:scale-[0.99] text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1.5"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>Lihat Bukti Pembayaran</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">
+                          Belum ada bukti pembayaran
+                        </span>
+                      )}
                     </div>
-                    <ChevronRight
-                      className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-300'}`}
-                    />
-                  </div>
-                </button>
+                  )}
+                </div>
               );
             })}
           </div>
+          {hub.membersSummary.length > visibleMemberCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleMemberCount((c) => c + 20)}
+              className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors shadow-2xs"
+            >
+              Tampilkan lebih banyak ({hub.membersSummary.length - visibleMemberCount} anggota lagi)
+            </button>
+          )}
         </section>
 
         {/* Step 2: Lazy-Loaded Selected Member Detail + Payment Methods + Proof Upload */}
         {selectedMemberId && (
           <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
-            {loadingDetail ? (
+            {loadingDetail && (!memberDetail || memberDetail.memberId !== selectedMemberId) ? (
               <div className="py-10 text-center space-y-2">
                 <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
                 <p className="text-xs font-medium text-slate-500">Memuat rincian tagihan & QRIS...</p>
               </div>
-            ) : detailError || !memberDetail ? (
-              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{detailError || 'Rincian tidak tersedia.'}</span>
+            ) : !memberDetail || memberDetail.memberId !== selectedMemberId ? (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{detailError || 'Rincian tidak tersedia.'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailRetryNonce((n) => n + 1)}
+                  className="px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Coba Lagi</span>
+                </button>
               </div>
             ) : (
               <>
+                {detailError && (
+                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center justify-between gap-2">
+                    <span>{detailError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDetailRetryNonce((n) => n + 1)}
+                      className="font-bold underline shrink-0"
+                    >
+                      Sinkronkan
+                    </button>
+                  </div>
+                )}
                 {/* Personal Header & Copy Amount */}
                 <div className="flex items-start justify-between gap-3 flex-wrap border-b border-slate-100 pb-4">
                   <div className="space-y-1">
@@ -839,20 +1388,60 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         {formatCurrency(memberDetail.finalTotal, hub.currency)}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy('nominal', String(Math.round(memberDetail.finalTotal)))}
-                      className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                    <CopyTextButton
+                      text={String(Math.round(memberDetail.finalTotal))}
+                      compactIconOnly
                       title="Salin angka nominal"
-                    >
-                      {copiedKey === 'nominal' ? (
-                        <Check className="w-4 h-4 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </button>
+                    />
                   </div>
                 </div>
+
+                {/* Selected member proof status & on-demand viewer action */}
+                {!memberDetail.isPayer && (() => {
+                  const selectedProofRef =
+                    publicProofRefs[memberDetail.memberId] ||
+                    (submittedProof && submittedProof.memberId === memberDetail.memberId
+                      ? {
+                          proofId: submittedProof.proofId,
+                          visitorUid: submittedProof.visitorUid,
+                          slotId: submittedProof.slotId,
+                          status: submittedProof.status,
+                          submittedAt: submittedProof.submittedAt,
+                        }
+                      : undefined);
+                  const selectedDirectUrl =
+                    submittedProof && submittedProof.memberId === memberDetail.memberId
+                      ? submittedProof.imageDataUrl
+                      : null;
+                  const selectedHasProof = Boolean(selectedProofRef || selectedDirectUrl);
+
+                  return (
+                    <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5 text-xs">
+                      <span className="font-semibold text-slate-700">
+                        {selectedHasProof
+                          ? 'Bukti pembayaran tersedia untuk anggota ini'
+                          : 'Belum ada bukti pembayaran'}
+                      </span>
+                      {selectedHasProof && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenPublicProofViewer(
+                              memberDetail.memberId,
+                              memberDetail.memberName,
+                              selectedProofRef,
+                              selectedDirectUrl
+                            )
+                          }
+                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 shrink-0"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Lihat Bukti Pembayaran</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Personal Receipt Breakdown */}
                 <div className="space-y-3">
@@ -863,7 +1452,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <p className="text-xs text-slate-500 italic">Tidak ada item pesanan untuk anggota ini.</p>
                   ) : (
                     <div className="space-y-3">
-                      {memberDetail.receiptBreakdowns.map((b) => (
+                      {memberDetail.receiptBreakdowns
+                        .slice(0, visibleReceiptBreakdownCount)
+                        .map((b) => (
                         <div
                           key={b.receiptId}
                           className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-2 text-xs"
@@ -920,6 +1511,41 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           </div>
                         </div>
                       ))}
+                      {memberDetail.receiptBreakdowns.length > visibleReceiptBreakdownCount && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleReceiptBreakdownCount((c) => c + 12)}
+                          className="w-full py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors"
+                        >
+                          Tampilkan lebih banyak ({memberDetail.receiptBreakdowns.length - visibleReceiptBreakdownCount} struk lagi)
+                        </button>
+                      )}
+                      {(memberDetail.globalDiscountShare || 0) > 0 && (
+                        <div className="bg-rose-50/70 border border-rose-200/80 rounded-xl p-3 space-y-1 text-xs">
+                          {memberDetail.preGlobalTotal !== undefined && (
+                            <div className="flex justify-between text-slate-600">
+                              <span>Subtotal Sebelum Diskon Total</span>
+                              <span className="font-semibold">
+                                {formatCurrency(memberDetail.preGlobalTotal, hub.currency)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between text-rose-700 font-bold">
+                            <span>Diskon Total Semua Bill ({memberDetail.memberName})</span>
+                            <span>
+                              -{formatCurrency(memberDetail.globalDiscountShare || 0, hub.currency)}
+                            </span>
+                          </div>
+                          {(memberDetail.totalDiscount || 0) > 0 && (
+                            <div className="flex justify-between text-emerald-700 font-bold pt-1 border-t border-rose-200/60">
+                              <span>Total Diskon Anda</span>
+                              <span>
+                                -{formatCurrency(memberDetail.totalDiscount || 0, hub.currency)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1030,18 +1656,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   a.n. {b.accountHolder}
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(`bank_${b.id}`, b.accountNumber)}
-                                className="px-2.5 py-2 min-h-[38px] bg-white border border-slate-200 hover:bg-slate-100 active:scale-[0.97] rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1 shrink-0 transition-all"
-                              >
-                                {copiedKey === `bank_${b.id}` ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                                <span>{copiedKey === `bank_${b.id}` ? 'Tersalin' : 'Salin'}</span>
-                              </button>
+                              <CopyTextButton text={b.accountNumber} />
                             </div>
                           ))}
 
@@ -1064,18 +1679,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   a.n. {w.accountHolder}
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(`wallet_${w.id}`, w.accountNumber)}
-                                className="px-2.5 py-2 min-h-[38px] bg-white border border-slate-200 hover:bg-slate-100 active:scale-[0.97] rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1 shrink-0 transition-all"
-                              >
-                                {copiedKey === `wallet_${w.id}` ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                                <span>{copiedKey === `wallet_${w.id}` ? 'Tersalin' : 'Salin'}</span>
-                              </button>
+                              <CopyTextButton text={w.accountNumber} />
                             </div>
                           ))}
                         </div>
@@ -1112,14 +1716,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         </p>
                       </div>
 
-                      <input
-                        ref={proofInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleProofFileSelected}
-                        className="hidden"
-                      />
-
                       {submittedProof ? (
                         <div className="p-4 rounded-2xl bg-emerald-50/90 border border-emerald-200 space-y-3">
                           <div className="flex items-start justify-between gap-3">
@@ -1154,7 +1750,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setPreviewingSubmittedProof(true)}
-                                className="group relative w-14 h-16 rounded-xl overflow-hidden border border-emerald-300 bg-white shrink-0 shadow-2xs active:scale-95 transition-transform"
+                                className="group relative w-14 h-16 rounded-xl overflow-hidden border border-emerald-300 bg-white shrink-0 shadow-2xs"
                                 title="Lihat foto bukti transfer yang diunggah"
                               >
                                 <img
@@ -1195,83 +1791,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                          {previewDataUrl ? (
-                            <div className="flex items-center gap-3">
-                              <img
-                                src={previewDataUrl}
-                                alt="Preview bukti transfer"
-                                className="w-16 h-20 object-cover rounded-xl border border-slate-200 shadow-2xs"
-                              />
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="text-xs font-bold text-slate-900 truncate">
-                                  {selectedFile?.name || 'Bukti Transfer'}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => proofInputRef.current?.click()}
-                                  className="text-xs font-semibold text-indigo-600 hover:underline"
-                                >
-                                  Ganti gambar
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => proofInputRef.current?.click()}
-                              className="w-full min-h-[104px] py-5 px-4 border-2 border-dashed border-indigo-300 hover:border-indigo-500 hover:bg-white active:scale-[0.99] rounded-xl flex flex-col items-center justify-center gap-1.5 text-slate-600 transition-all"
-                            >
-                              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center">
-                                <Camera className="w-5 h-5" />
-                              </div>
-                              <span className="text-xs font-extrabold text-slate-900">
-                                Pilih / Ambil Foto Bukti Transfer
-                              </span>
-                              <span className="text-[11px] text-slate-500">
-                                Otomatis dikonversi ke JPEG &le; 200 KB &amp; diverifikasi
-                              </span>
-                            </button>
-                          )}
-
-                          <input
-                            type="text"
-                            maxLength={200}
-                            value={senderNote}
-                            onChange={(e) => setSenderNote(e.target.value)}
-                            placeholder="Catatan opsional (misal: transfer dari BCA a.n. Dika)"
-                            className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                          />
-
-                          {uploadError && (
-                            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
-                              <span className="break-words">{uploadError}</span>
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={uploadingProof || !selectedFile}
-                            onClick={handleUploadProof}
-                            className={`w-full min-h-[44px] py-2.5 px-4 text-xs font-extrabold rounded-xl transition-all flex items-center justify-center gap-2 border ${
-                              uploadingProof || !selectedFile
-                                ? 'bg-slate-200 text-slate-500 border-slate-300 shadow-none cursor-not-allowed'
-                                : 'bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white border-indigo-600 shadow-xs cursor-pointer'
-                            }`}
-                          >
-                            {uploadingProof ? (
-                              <>
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                                <span>Mengunggah &amp; Menyimpan...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Upload className="w-4 h-4" />
-                                <span>Kirim Bukti Transfer</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
+                        <ProofUploadComposer
+                          shareToken={shareToken}
+                          ownerUid={hub.ownerUid}
+                          sessionId={hub.sessionId}
+                          memberId={selectedMemberId}
+                          memberName={memberDetail.memberName}
+                          onProofSubmitted={handleProofSubmittedFromComposer}
+                        />
                       )}
                     </div>
                   ))}
@@ -1313,7 +1840,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             ? receiptOrigDataUrl
             : receiptImgDataUrl;
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
               <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div className="min-w-0">
@@ -1335,6 +1862,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    viewingReceiptRequestRef.current = null;
                     setViewingReceiptId(null);
                     setReceiptImgDataUrl(null);
                     setReceiptOrigDataUrl(null);
@@ -1400,7 +1928,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
       {/* Uploaded Proof Preview Modal (Visitor view of their own just-submitted proof) */}
       {previewingSubmittedProof && submittedProof?.imageDataUrl && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
               <div className="flex items-center gap-2 min-w-0">
@@ -1427,109 +1955,135 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           </div>
         </div>
       )}
-    </div>
-  );
-};
 
-interface PublicHubPortalProps {
-  onOpenToken: (token: string) => void;
-}
+      {/* Public On-Demand Proof Image Modal (Privacy-safe, Zoomable 1x-3x, Scroll-preserving) */}
+      {viewingProofModal && (() => {
+        const ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3] as const;
+        const ZOOM_WIDTH_CLASSES = [
+          'w-full max-w-full',
+          'w-[150%] max-w-none',
+          'w-[200%] max-w-none',
+          'w-[250%] max-w-none',
+          'w-[300%] max-w-none',
+        ] as const;
+        const zoomPct = Math.round((ZOOM_LEVELS[proofViewerZoomIdx] || 1) * 100);
+        const widthClass = ZOOM_WIDTH_CLASSES[proofViewerZoomIdx] || ZOOM_WIDTH_CLASSES[0];
+        const statusLabel =
+          viewingProofModal.proofRef?.status === 'approved'
+            ? 'Terverifikasi'
+            : viewingProofModal.proofRef?.status === 'rejected'
+              ? 'Ditolak'
+              : 'Menunggu Verifikasi';
 
-export const PublicHubPortal: React.FC<PublicHubPortalProps> = ({ onOpenToken }) => {
-  const [rawInput, setRawInput] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const token = extractShareTokenFromInput(rawInput);
-    if (!token) {
-      setErrorMsg('Tempel link Payment Hub atau kode token tagihan dari pemilik sesi.');
-      return;
-    }
-    if (!/^[A-Za-z0-9_-]{32,64}$/.test(token)) {
-      setErrorMsg('Format link atau token Payment Hub tidak valid. Pastikan seluruh link tersalin dengan benar.');
-      return;
-    }
-    setErrorMsg(null);
-    onOpenToken(token);
-  };
-
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white">
-              <ReceiptIcon className="w-4 h-4" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-bold text-sm tracking-tight text-slate-900">
-                Nan<span className="text-indigo-600">Split</span>
-              </span>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
-                Payment Hub
-              </span>
-            </div>
-          </div>
-          <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
-            Tanpa Login Google
-          </span>
-        </div>
-      </header>
-
-      <main className="flex-1 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
-          <div className="space-y-1.5">
-            <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-              <Link2 className="w-5 h-5" />
-            </div>
-            <h1 className="text-lg font-extrabold text-slate-900 pt-1">
-              Buka Payment Hub Tagihan
-            </h1>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Halaman ini khusus untuk melihat rincian tagihan, memilih nama Anda, menyalin rekening/QRIS, dan mengirim bukti transfer secara langsung tanpa perlu login Google.
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="space-y-1.5">
-              <label htmlFor="hub-token-input" className="block text-xs font-bold text-slate-700">
-                Link Payment Hub atau Token Tagihan
-              </label>
-              <input
-                id="hub-token-input"
-                type="text"
-                value={rawInput}
-                onChange={(e) => {
-                  setRawInput(e.target.value);
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                placeholder="https://nansplitbeta.vercel.app/?hub=..."
-                className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 text-slate-900"
-              />
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Bukti Pembayaran ${viewingProofModal.memberName}`}
+            className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                handleClosePublicProofViewer();
+              }
+            }}
+          >
+            <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                      Bukti Pembayaran • {viewingProofModal.memberName}
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      {statusLabel}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClosePublicProofViewer}
+                  aria-label="Tutup pratinjau bukti pembayaran"
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            )}
 
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-2"
-            >
-              <span>Buka Rincian Tagihan</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </form>
+              {proofViewerImageDataUrl && !loadingProofViewer && !proofViewerError && (
+                <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs">
+                  <span className="text-slate-500 font-semibold">Zoom: {zoomPct}%</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={proofViewerZoomIdx <= 0}
+                      onClick={() => setProofViewerZoomIdx((i) => Math.max(0, i - 1))}
+                      aria-label="Perkecil gambar"
+                      className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={proofViewerZoomIdx === 0}
+                      onClick={() => setProofViewerZoomIdx(0)}
+                      aria-label="Reset zoom"
+                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-[11px] font-bold text-slate-700 flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>100%</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={proofViewerZoomIdx >= ZOOM_LEVELS.length - 1}
+                      onClick={() =>
+                        setProofViewerZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))
+                      }
+                      aria-label="Perbesar gambar"
+                      className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
-          <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-            Minta tautan <span className="font-mono text-slate-700">/?hub=...</span> dari pembuat SplitBill jika Anda belum memilikinya.
+              {loadingProofViewer ? (
+                <div className="py-12 text-center space-y-2">
+                  <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
+                  <p className="text-xs text-slate-500">Memuat foto bukti pembayaran...</p>
+                </div>
+              ) : proofViewerError ? (
+                <div className="p-5 text-center space-y-3 bg-rose-50 rounded-xl border border-rose-200">
+                  <p className="text-xs text-rose-800 font-medium">{proofViewerError}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void loadPublicProofImageForModal({
+                        memberId: viewingProofModal.memberId,
+                        proofRef: viewingProofModal.proofRef,
+                        directImageDataUrl: viewingProofModal.directImageDataUrl,
+                      })
+                    }
+                    className="px-3.5 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-xs font-bold rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Coba Lagi</span>
+                  </button>
+                </div>
+              ) : proofViewerImageDataUrl ? (
+                <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 p-2">
+                  <img
+                    src={proofViewerImageDataUrl}
+                    alt={`Bukti pembayaran ${viewingProofModal.memberName}`}
+                    className={`${widthClass} h-auto object-contain rounded-lg mx-auto block`}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
-        </div>
-      </main>
+        );
+      })()}
     </div>
   );
 };

@@ -24,31 +24,29 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
   const [enhancingLegacy, setEnhancingLegacy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [loadingOriginal, setLoadingOriginal] = useState(false);
+
   useEffect(() => {
     if (!isOpen || !receipt) return;
     let cancelled = false;
     setLoading(true);
+    setLoadingOriginal(false);
     setErrorMsg(null);
     setPrimaryUrl(null);
     setOriginalUrl(null);
     setViewMode('enhanced');
 
-    Promise.all([
-      ReceiptImageStore.getReceiptImageDataUrl(receipt.id),
-      ReceiptImageStore.getOriginalReceiptImageDataUrl(receipt.id),
-    ])
-      .then(([primary, orig]) => {
+    ReceiptImageStore.getReceiptImageDataUrl(receipt.id)
+      .then((primary) => {
         if (cancelled) return;
         const resolvedPrimary =
           primary || (receipt.imageUrl?.startsWith('data:') ? receipt.imageUrl : null);
-        const resolvedOrig = orig && orig !== resolvedPrimary ? orig : null;
-        if (!resolvedPrimary && !resolvedOrig) {
+        if (!resolvedPrimary) {
           setErrorMsg(
             'Foto struk belum tersimpan di perangkat ini. Jika dibuat dari perangkat lain, aktifkan Payment Hub untuk menyinkronkan foto.'
           );
         } else {
-          setPrimaryUrl(resolvedPrimary || resolvedOrig);
-          setOriginalUrl(resolvedOrig);
+          setPrimaryUrl(resolvedPrimary);
         }
       })
       .catch(() => {
@@ -64,6 +62,23 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
       cancelled = true;
     };
   }, [isOpen, receipt?.id]);
+
+  const handleSelectOriginalView = async () => {
+    if (!receipt) return;
+    setViewMode('original');
+    if (originalUrl || loadingOriginal) return;
+    setLoadingOriginal(true);
+    try {
+      const orig = await ReceiptImageStore.getOriginalReceiptImageDataUrl(receipt.id);
+      if (orig && orig !== primaryUrl) {
+        setOriginalUrl(orig);
+      }
+    } catch {
+      // Keep primary view fallback if unavailable
+    } finally {
+      setLoadingOriginal(false);
+    }
+  };
 
   if (!isOpen || !receipt) return null;
 
@@ -108,8 +123,12 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
         ? 'Original Color'
         : 'Enhanced Color';
 
+  const hasOriginalOption =
+    Boolean(originalUrl && primaryUrl && originalUrl !== primaryUrl) ||
+    (receipt.scanImageStatus === 'enhanced' && Boolean(primaryUrl));
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
         <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="min-w-0">
@@ -137,8 +156,8 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
           </button>
         </div>
 
-        {/* Switcher between Enhanced Scan and Immutable Original */}
-        {originalUrl && primaryUrl && originalUrl !== primaryUrl && (
+        {/* Switcher between Enhanced Scan and Immutable Original (lazy-loaded on click) */}
+        {hasOriginalOption && (
           <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-50 p-1.5 rounded-xl border border-slate-200">
             <div className="flex items-center gap-1">
               <button
@@ -155,7 +174,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('original')}
+                onClick={() => void handleSelectOriginalView()}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                   viewMode === 'original'
                     ? 'bg-slate-800 text-white shadow-2xs'
@@ -185,11 +204,15 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
           </div>
         )}
 
-        {loading || enhancingLegacy ? (
+        {loading || enhancingLegacy || (viewMode === 'original' && loadingOriginal) ? (
           <div className="py-12 text-center space-y-2">
             <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
             <p className="text-xs text-slate-500">
-              {enhancingLegacy ? 'Merapikan & memperjelas scan struk...' : 'Memuat gambar struk...'}
+              {enhancingLegacy
+                ? 'Merapikan & memperjelas scan struk...'
+                : viewMode === 'original' && loadingOriginal
+                  ? 'Memuat foto asli...'
+                  : 'Memuat gambar struk...'}
             </p>
           </div>
         ) : errorMsg ? (
