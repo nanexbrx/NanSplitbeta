@@ -4110,6 +4110,90 @@ async function runQrisIosShareCompatibilityTests() {
   console.log('ALL QRIS iOS PURE-IMAGE SHARE COMPATIBILITY TESTS PASSED.');
 }
 
+async function runProofThumbnailAndNewTabUxTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { BlurredProofThumbnailButton } = await import('../components/BlurredProofThumbnailButton');
+
+  // 1. No proof -> renders nothing (no preview or action shown)
+  const noProofHtml = renderToString(
+    React.createElement(BlurredProofThumbnailButton, {
+      ownerUid: 'owner_1',
+      shareToken: 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4',
+      memberId: 'mem_1',
+      memberName: 'Adnan',
+      onOpenViewer: () => {},
+    })
+  );
+  assert.equal(noProofHtml, '');
+
+  // 2. Direct proof image -> renders lazy-loaded blurred thumbnail + overlay + Lihat Bukti Pembayaran
+  const directHtml = renderToString(
+    React.createElement(BlurredProofThumbnailButton, {
+      ownerUid: 'owner_1',
+      shareToken: 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4',
+      memberId: 'mem_2',
+      memberName: 'Budi',
+      directImageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      onOpenViewer: () => {},
+    })
+  );
+  assert.equal(directHtml.includes('Lihat Bukti Pembayaran'), true);
+  assert.equal(directHtml.includes('loading="lazy"'), true);
+  assert.equal(directHtml.includes('blur-[4px]'), true);
+  assert.equal(directHtml.includes('bg-slate-950/50'), true);
+
+  // 3. ProofRef without cached image yet (or thumbnail error fallback) -> renders clickable dark fallback with Eye + label
+  const fallbackHtml = renderToString(
+    React.createElement(BlurredProofThumbnailButton, {
+      ownerUid: 'owner_1',
+      shareToken: 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4',
+      memberId: 'mem_3',
+      memberName: 'Citra',
+      proofRef: {
+        proofId: 'prf_123456789012',
+        visitorUid: 'vis_1',
+        slotId: 'slot_1',
+        status: 'approved',
+        submittedAt: 1795800000000,
+      },
+      onOpenViewer: () => {},
+    })
+  );
+  assert.equal(fallbackHtml.includes('Lihat Bukti Pembayaran'), true);
+  assert.equal(fallbackHtml.includes('<img'), false);
+
+  // 4. Contract checks on PaymentHubPage and PaymentHubManageModal
+  const rootDir = path.resolve(process.cwd());
+  const thumbSrc = fs.readFileSync(
+    path.join(rootDir, 'src/components/BlurredProofThumbnailButton.tsx'),
+    'utf8'
+  );
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  const manageModalSrc = fs.readFileSync(
+    path.join(rootDir, 'src/components/PaymentHubManageModal.tsx'),
+    'utf8'
+  );
+
+  assert.equal(thumbSrc.includes('IntersectionObserver'), true);
+  assert.equal(thumbSrc.includes('fetchPublicMemberProofImageDataUrl'), true);
+  assert.equal(hubPageSrc.includes('<BlurredProofThumbnailButton'), true);
+  assert.equal(hubPageSrc.includes('savedScrollYRef'), true);
+  assert.equal(hubPageSrc.includes('proofViewerZoomIdx'), true);
+
+  // "Buka Tampilan Publik" opens publicUrl in new tab with noopener noreferrer, keeping Kelola Payment Hub intact
+  assert.equal(manageModalSrc.includes('href={publicUrl}'), true);
+  assert.equal(manageModalSrc.includes('target="_blank"'), true);
+  assert.equal(manageModalSrc.includes('rel="noopener noreferrer"'), true);
+  assert.equal(manageModalSrc.includes('Buka Tampilan Publik'), true);
+  assert.equal(manageModalSrc.includes('onPreviewPublicHub(shareToken)'), false);
+  assert.equal(manageModalSrc.includes('Salin URL'), true);
+
+  console.log('ALL PROOF THUMBNAIL PREVIEW & NEW-TAB PUBLIC PREVIEW TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -4122,6 +4206,7 @@ Promise.all([
   runGlobalDiscountAndProofRefTests(),
   runPublicHubRenderAndSafetyTests(),
   runQrisIosShareCompatibilityTests(),
+  runProofThumbnailAndNewTabUxTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

@@ -43,6 +43,7 @@ import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 import { AppErrorBoundary } from './AppErrorBoundary';
+import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import {
   buildPureImageShareData,
   buildQrisShareFileName,
@@ -1420,30 +1421,18 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                   </div>
 
-                  {!m.isPayer && (
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                      {hasProof ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenPublicProofViewer(
-                              m.memberId,
-                              m.name || 'Anggota',
-                              effectiveProofRef,
-                              sameBrowserProof?.imageDataUrl || null
-                            );
-                          }}
-                          className="w-full py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 active:scale-[0.99] text-indigo-800 border border-indigo-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1.5"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                          <span>Lihat Bukti Pembayaran</span>
-                        </button>
-                      ) : (
-                        <span className="text-[11px] font-medium text-slate-400">
-                          Belum ada bukti pembayaran
-                        </span>
-                      )}
+                  {!m.isPayer && hasProof && (
+                    <div className="pt-2 border-t border-slate-100">
+                      <BlurredProofThumbnailButton
+                        ownerUid={hub.ownerUid}
+                        shareToken={shareToken}
+                        memberId={m.memberId}
+                        memberName={m.name || 'Anggota'}
+                        proofRef={effectiveProofRef}
+                        directImageDataUrl={sameBrowserProof?.imageDataUrl || null}
+                        heightClassName="h-24 sm:h-28"
+                        onOpenViewer={handleOpenPublicProofViewer}
+                      />
                     </div>
                   )}
                 </div>
@@ -1552,7 +1541,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   </div>
                 </div>
 
-                {/* Selected member proof status & on-demand viewer action */}
+                {/* Selected member proof preview (shown only when proof exists) */}
                 {!memberDetail.isPayer && (() => {
                   const selectedProofRef =
                     publicProofRefs[memberDetail.memberId] ||
@@ -1570,31 +1559,23 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       ? submittedProof.imageDataUrl
                       : null;
                   const selectedHasProof = Boolean(selectedProofRef || selectedDirectUrl);
+                  if (!selectedHasProof) return null;
 
                   return (
-                    <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5 text-xs">
-                      <span className="font-semibold text-slate-700">
-                        {selectedHasProof
-                          ? 'Bukti pembayaran tersedia untuk anggota ini'
-                          : 'Belum ada bukti pembayaran'}
-                      </span>
-                      {selectedHasProof && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleOpenPublicProofViewer(
-                              memberDetail.memberId,
-                              memberDetail.memberName,
-                              selectedProofRef,
-                              selectedDirectUrl
-                            )
-                          }
-                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 shrink-0"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Lihat Bukti Pembayaran</span>
-                        </button>
-                      )}
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Bukti Pembayaran Terunggah
+                      </div>
+                      <BlurredProofThumbnailButton
+                        ownerUid={hub.ownerUid}
+                        shareToken={shareToken}
+                        memberId={memberDetail.memberId}
+                        memberName={memberDetail.memberName}
+                        proofRef={selectedProofRef}
+                        directImageDataUrl={selectedDirectUrl}
+                        heightClassName="h-32 sm:h-36"
+                        onOpenViewer={handleOpenPublicProofViewer}
+                      />
                     </div>
                   );
                 })()}

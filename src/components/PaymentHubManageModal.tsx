@@ -81,7 +81,7 @@ interface PaymentHubManageModalProps {
   onClose: () => void;
   onUpdateSession: (updated: BillSession) => void;
   onRequestGoogleLogin: () => void;
-  onPreviewPublicHub: (shareToken: string) => void;
+  onPreviewPublicHub?: (shareToken: string) => void;
 }
 
 export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
@@ -100,6 +100,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [openedNewTabHint, setOpenedNewTabHint] = useState(false);
 
   const [proofs, setProofs] = useState<TransferProofSubmission[]>([]);
   const [loadingProofs, setLoadingProofs] = useState(false);
@@ -776,29 +777,57 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleSharePublicUrl}
-                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>Bagikan</span>
-                  </button>
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleSharePublicUrl}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Bagikan</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onPreviewPublicHub(shareToken);
-                    }}
-                    className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl flex items-center gap-1"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Buka Tampilan Publik</span>
-                  </button>
+                    {publicUrl ? (
+                      <a
+                        href={publicUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setOpenedNewTabHint(true)}
+                        className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Buka Tampilan Publik</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-400 text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-not-allowed"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Buka Tampilan Publik</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {openedNewTabHint && publicUrl && (
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+                    <span>
+                      Tampilan publik dibuka di tab baru. Jika tab baru terblokir, salin URL publiknya langsung.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyUrl}
+                      className="font-bold text-indigo-600 hover:underline shrink-0 flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedLink ? 'Tersalin' : 'Salin URL'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
