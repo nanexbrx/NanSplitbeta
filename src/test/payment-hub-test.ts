@@ -4191,6 +4191,19 @@ async function runProofThumbnailAndNewTabUxTests() {
   assert.equal(manageModalSrc.includes('onPreviewPublicHub(shareToken)'), false);
   assert.equal(manageModalSrc.includes('Salin URL'), true);
 
+  // 5. Member card expand/collapse toggle logic (unselected -> open, other -> switch, active -> collapse null)
+  const { getNextSelectedMemberId } = await import('../components/PaymentHubPage');
+  assert.equal(getNextSelectedMemberId(null, 'mem_1'), 'mem_1');
+  assert.equal(getNextSelectedMemberId('mem_1', 'mem_2'), 'mem_2');
+  assert.equal(getNextSelectedMemberId('mem_2', 'mem_2'), null);
+  assert.equal(getNextSelectedMemberId('payer_1', 'payer_1'), null);
+
+  assert.equal(hubPageSrc.includes('handleToggleMemberSelection(m.memberId)'), true);
+  assert.equal(hubPageSrc.includes('aria-expanded={isSelected}'), true);
+  assert.equal(hubPageSrc.includes("targetEl.closest('button, a, input, select, textarea, [data-no-card-toggle]')"), true);
+  assert.equal(hubPageSrc.includes('if (e.target !== e.currentTarget) return;'), true);
+  assert.equal(thumbSrc.includes('e.stopPropagation()'), true);
+
   console.log('ALL PROOF THUMBNAIL PREVIEW & NEW-TAB PUBLIC PREVIEW TESTS PASSED.');
 }
 

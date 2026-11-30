@@ -284,6 +284,13 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
   );
 });
 
+export function getNextSelectedMemberId(
+  currentSelectedMemberId: string | null,
+  clickedMemberId: string
+): string | null {
+  return currentSelectedMemberId === clickedMemberId ? null : clickedMemberId;
+}
+
 interface PaymentHubPageProps {
   shareToken: string;
   initialMemberId?: string | null;
@@ -355,6 +362,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const savedScrollYRef = useRef<number>(0);
   const proofViewerRequestRef = useRef<string | null>(null);
   const viewingReceiptRequestRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setSelectedMemberId(initialMemberId ?? null);
+  }, [shareToken, initialMemberId]);
 
   // Subscribe to public Payment Hub summary document with resilient reconnect (no login required)
   useEffect(() => {
@@ -501,6 +512,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     if (!hub || !selectedMemberId) {
       setMemberDetail(null);
       setDetailError(null);
+      setLoadingDetail(false);
       return;
     }
 
@@ -666,6 +678,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     hub?.sessionName,
     qrisVerified,
   ]);
+
+  const handleToggleMemberSelection = (memberId: string) => {
+    setSelectedMemberId((prev) => getNextSelectedMemberId(prev, memberId));
+  };
 
   const handleCopyHubLink = () => {
     const url = buildPublicHubUrl(shareToken);
@@ -1363,11 +1379,23 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   key={m.memberId}
                   role="button"
                   tabIndex={0}
-                  onClick={() => setSelectedMemberId(m.memberId)}
+                  aria-expanded={isSelected}
+                  onClick={(e) => {
+                    const targetEl = e.target as HTMLElement | null;
+                    if (
+                      targetEl &&
+                      e.currentTarget !== targetEl &&
+                      targetEl.closest('button, a, input, select, textarea, [data-no-card-toggle]')
+                    ) {
+                      return;
+                    }
+                    handleToggleMemberSelection(m.memberId);
+                  }}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedMemberId(m.memberId);
+                      handleToggleMemberSelection(m.memberId);
                     }
                   }}
                   className={`text-left p-3.5 rounded-2xl border transition-colors flex flex-col gap-2.5 cursor-pointer ${
