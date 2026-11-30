@@ -1,10 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { X, QrCode, Download, CheckCircle2, ShieldCheck, AlertCircle, Copy, Check, Maximize2, Minimize2 } from 'lucide-react';
+import {
+  X,
+  QrCode,
+  Download,
+  Share2,
+  Loader2,
+  CheckCircle2,
+  ShieldCheck,
+  AlertCircle,
+  Copy,
+  Check,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { MemberConsolidatedBill } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
+import {
+  buildPureImageShareData,
+  buildQrisShareFileName,
+  createValidPngFile,
+  isLikelyIosDevice,
+  triggerPngBlobDownload,
+  type QrisShareFileResult,
+} from '../utils/qrisShare';
 
 interface QrisModalProps {
   member: MemberConsolidatedBill;
@@ -26,6 +47,13 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [encodedAmountVerified, setEncodedAmountVerified] = useState(false);
+  const [sharingQris, setSharingQris] = useState(false);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const assetCacheRef = useRef<(QrisShareFileResult & { cacheKey: string }) | null>(null);
+  const assetPromiseRef = useRef<{
+    cacheKey: string;
+    promise: Promise<QrisShareFileResult>;
+  } | null>(null);
 
   const payload = member.qrisPayload;
   const finalAmount = Math.round(member.finalTotal);
@@ -68,18 +96,160 @@ export const QrisModal: React.FC<QrisModalProps> = ({
     }
   }, [payload, finalAmount, isFullScreen]);
 
-  const handleDownloadPng = () => {
+  useEffect(() => {
+    setShareNotice(null);
+    if (!payload || finalAmount <= 0 || verificationError) return;
+    const cacheKey = `${payload}|${finalAmount}|${member.memberName}|${currency}|${merchantName}`;
+    if (assetCacheRef.current?.cacheKey === cacheKey || assetPromiseRef.current?.cacheKey === cacheKey) {
+      return;
+    }
+
+    let cancelled = false;
+    const fileName = buildQrisShareFileName(member.memberName, finalAmount);
+    const promise = import('../utils/qrisCardGenerator')
+      .then(({ createFramedQrisPngBlob }) =>
+        createFramedQrisPngBlob({
+          payload,
+          memberName: member.memberName,
+          amount: finalAmount,
+          currency,
+          fallbackMerchantName: merchantName,
+        })
+      )
+      .then((blob) => {
+        const asset = createValidPngFile(blob, fileName);
+        if (!cancelled) {
+          assetCacheRef.current = { ...asset, cacheKey };
+        }
+        return asset;
+      })
+      .finally(() => {
+        if (assetPromiseRef.current?.cacheKey === cacheKey) {
+          assetPromiseRef.current = null;
+        }
+      });
+
+    assetPromiseRef.current = { cacheKey, promise };
+    promise.catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [payload, finalAmount, member.memberName, currency, merchantName, verificationError]);
+
+  const getOrBuildFramedAsset = async (): Promise<QrisShareFileResult | null> => {
+    if (!payload) return null;
+    const cacheKey = `${payload}|${finalAmount}|${member.memberName}|${currency}|${merchantName}`;
+    if (assetCacheRef.current?.cacheKey === cacheKey) {
+      return assetCacheRef.current;
+    }
+    if (assetPromiseRef.current?.cacheKey === cacheKey) {
+      return assetPromiseRef.current.promise.catch(() => null);
+    }
+    try {
+      const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
+      const blob = await createFramedQrisPngBlob({
+        payload,
+        memberName: member.memberName,
+        amount: finalAmount,
+        currency,
+        fallbackMerchantName: merchantName,
+      });
+      const asset = createValidPngFile(blob, buildQrisShareFileName(member.memberName, finalAmount));
+      assetCacheRef.current = { ...asset, cacheKey };
+      return asset;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleShareQris = async () => {
+    if (!payload || sharingQris) return;
+    setShareNotice(null);
+    const cacheKey = `${payload}|${finalAmount}|${member.memberName}|${currency}|${merchantName}`;
+
+    const attemptShare = async (asset: QrisShareFileResult, fromAsyncPrep: boolean) => {
+      const shareData = buildPureImageShareData(asset.file);
+      let canShareFile = false;
+      try {
+        canShareFile =
+          typeof navigator !== 'undefined' &&
+          typeof navigator.canShare === 'function' &&
+          typeof navigator.share === 'function' &&
+          navigator.canShare(shareData);
+      } catch {
+        canShareFile = false;
+      }
+
+      if (!canShareFile) {
+        triggerPngBlobDownload(asset.blob, asset.fileName);
+        setShareNotice(
+          isLikelyIosDevice()
+            ? 'File QRIS PNG disimpan. Buka Photos / File lalu pilih Share ke app bank atau e-wallet.'
+            : 'Browser tidak mendukung Share file langsung. File QRIS PNG berhasil diunduh.'
+        );
+        return;
+      }
+
+      try {
+        await navigator.share(shareData);
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        if (err?.name === 'NotAllowedError') {
+          setShareNotice(
+            fromAsyncPrep
+              ? 'Gambar QRIS siap! Ketuk Share QRIS sekali lagi untuk membuka menu Share.'
+              : 'Menu Share memerlukan ketukan langsung. Ketuk Share QRIS sekali lagi.'
+          );
+          return;
+        }
+        triggerPngBlobDownload(asset.blob, asset.fileName);
+        setShareNotice('Gagal membuka Share langsung. File QRIS PNG berhasil diunduh.');
+      }
+    };
+
+    const cached = assetCacheRef.current?.cacheKey === cacheKey ? assetCacheRef.current : null;
+    if (cached) {
+      setSharingQris(true);
+      try {
+        await attemptShare(cached, false);
+      } finally {
+        setSharingQris(false);
+      }
+      return;
+    }
+
+    setSharingQris(true);
+    try {
+      const asset = await getOrBuildFramedAsset();
+      if (!asset) {
+        setShareNotice('Gagal menyiapkan gambar QRIS untuk dibagikan.');
+        return;
+      }
+      await attemptShare(asset, true);
+    } finally {
+      setSharingQris(false);
+    }
+  };
+
+  const handleDownloadPng = async () => {
+    const fileName = buildQrisShareFileName(member.memberName, finalAmount);
+    const asset = await getOrBuildFramedAsset();
+    if (asset) {
+      triggerPngBlobDownload(asset.blob, asset.fileName);
+      return;
+    }
     if (!canvasRef.current) return;
-    const url = canvasRef.current.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.download = `qris-${member.memberName.toLowerCase().replace(/\s+/g, '-')}-${finalAmount}.png`;
-    a.href = url;
-    a.click();
+    canvasRef.current.toBlob((blob) => {
+      if (blob && blob.size > 0) {
+        triggerPngBlobDownload(blob, fileName);
+      }
+    }, 'image/png');
   };
 
   const handleCopyPayload = () => {
     if (!payload) return;
-    navigator.clipboard.writeText(payload);
+    navigator.clipboard.writeText(payload).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -184,25 +354,52 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         )}
 
         {/* Action buttons */}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={handleDownloadPng}
-            className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save QR Image</span>
-          </button>
+        {!verificationError && payload && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={handleShareQris}
+              disabled={sharingQris}
+              className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5"
+            >
+              {sharingQris ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              <span>Share QRIS (App Bank / E-Wallet)</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleCopyPayload}
-            className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copied Payload!' : 'Copy String'}</span>
-          </button>
-        </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save QR Image</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyPayload}
+                className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Copied Payload!' : 'Copy String'}</span>
+              </button>
+            </div>
+
+            {shareNotice && (
+              <p
+                role="status"
+                className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 leading-relaxed"
+              >
+                {shareNotice}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Payment confirmation section */}
         <div className="pt-2 border-t border-slate-200 space-y-2">

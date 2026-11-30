@@ -4006,6 +4006,110 @@ async function runPublicHubRenderAndSafetyTests() {
   console.log('ALL PUBLIC HUB RENDER, HOOK-ORDER, ERROR-BOUNDARY & ROUTE TESTS PASSED.');
 }
 
+async function runQrisIosShareCompatibilityTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    buildQrisShareFileName,
+    createValidPngFile,
+    buildPureImageShareData,
+    canNavigatorSharePureFile,
+    shareImageFileNatively,
+    isLikelyIosDevice,
+  } = await import('../utils/qrisShare');
+
+  // 1. Clean ASCII .png filename generation
+  assert.equal(buildQrisShareFileName('Dika 👑', 85000), 'QRIS-NanSplit-Dika-85000.png');
+  assert.equal(buildQrisShareFileName('  Adnan Pratama  ', 120500.4), 'QRIS-NanSplit-Adnan-Pratama-120500.png');
+  assert.equal(buildQrisShareFileName('', 0), 'QRIS-NanSplit.png');
+
+  // 2. Valid non-empty image/png File construction
+  assert.throws(() => createValidPngFile(new Blob([], { type: 'image/png' }), 'QRIS-NanSplit.png'));
+  const rawBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], {
+    type: '',
+  });
+  const built = createValidPngFile(rawBlob, 'QRIS-NanSplit-Dika-85000');
+  assert.equal(built.fileName, 'QRIS-NanSplit-Dika-85000.png');
+  assert.equal(built.blob.type, 'image/png');
+  assert.equal(built.file.type, 'image/png');
+  assert.equal(built.file.name, 'QRIS-NanSplit-Dika-85000.png');
+  assert.equal(built.file.size, 8);
+
+  // 3. Pure single-image ShareData (NO text, NO title, NO url alongside files for iOS Share Extensions)
+  const shareData = buildPureImageShareData(built.file);
+  assert.deepEqual(Object.keys(shareData), ['files']);
+  assert.equal(shareData.files.length, 1);
+  assert.equal(shareData.files[0], built.file);
+  assert.equal('text' in shareData, false);
+  assert.equal('title' in shareData, false);
+  assert.equal('url' in shareData, false);
+
+  // 4. Native share flow classifications across iOS / Android / Desktop mocks
+  let capturedSharePayload: any = null;
+  const iosOkOutcome = await shareImageFileNatively(built.file, {
+    canShare: (data) => Boolean(data?.files?.length === 1 && !data.text && !data.title),
+    share: async (data) => {
+      capturedSharePayload = data;
+    },
+  });
+  assert.equal(iosOkOutcome.status, 'shared');
+  assert.deepEqual(Object.keys(capturedSharePayload), ['files']);
+
+  const abortOutcome = await shareImageFileNatively(built.file, {
+    canShare: () => true,
+    share: async () => {
+      const e = new Error('Share canceled');
+      e.name = 'AbortError';
+      throw e;
+    },
+  });
+  assert.equal(abortOutcome.status, 'aborted');
+
+  const expiredOutcome = await shareImageFileNatively(built.file, {
+    canShare: () => true,
+    share: async () => {
+      const e = new Error('Not allowed without user gesture');
+      e.name = 'NotAllowedError';
+      throw e;
+    },
+  });
+  assert.equal(expiredOutcome.status, 'activation_expired');
+
+  assert.equal(canNavigatorSharePureFile(built.file, { canShare: () => false, share: async () => {} }), false);
+  const unsupportedOutcome = await shareImageFileNatively(built.file, {
+    canShare: () => false,
+    share: async () => {},
+  });
+  assert.equal(unsupportedOutcome.status, 'unsupported');
+
+  // 5. Device detection heuristics (iPhone Safari + iPadOS desktop-mode + Android/Desktop)
+  assert.equal(
+    isLikelyIosDevice(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
+      'iPhone',
+      5
+    ),
+    true
+  );
+  assert.equal(isLikelyIosDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X)', 'MacIntel', 5), true);
+  assert.equal(isLikelyIosDevice('Mozilla/5.0 (Linux; Android 15)', 'Linux armv8l', 5), false);
+
+  // 6. Contract audit on PaymentHubPage, QrisModal, and imageExporter:
+  //    Pure { files } sharing + background pre-caching for synchronous user gesture
+  const rootDir = path.resolve(process.cwd());
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  const qrisModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/QrisModal.tsx'), 'utf8');
+  const imageExporterSrc = fs.readFileSync(path.join(rootDir, 'src/services/imageExporter.ts'), 'utf8');
+
+  assert.equal(hubPageSrc.includes('buildPureImageShareData'), true);
+  assert.equal(hubPageSrc.includes('qrisAssetCacheRef'), true);
+  assert.equal(qrisModalSrc.includes('buildPureImageShareData'), true);
+  assert.equal(qrisModalSrc.includes('assetCacheRef'), true);
+  assert.equal(imageExporterSrc.includes('buildPureImageShareData'), true);
+
+  console.log('ALL QRIS iOS PURE-IMAGE SHARE COMPATIBILITY TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -4017,6 +4121,7 @@ Promise.all([
   runPublicHubConnectionLifecycleTests(),
   runGlobalDiscountAndProofRefTests(),
   runPublicHubRenderAndSafetyTests(),
+  runQrisIosShareCompatibilityTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

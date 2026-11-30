@@ -43,6 +43,14 @@ import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 import { AppErrorBoundary } from './AppErrorBoundary';
+import {
+  buildPureImageShareData,
+  buildQrisShareFileName,
+  createValidPngFile,
+  isLikelyIosDevice,
+  triggerPngBlobDownload,
+  type QrisShareFileResult,
+} from '../utils/qrisShare';
 
 // Isolated copy button so copy feedback state never re-renders the entire PaymentHubPage
 const CopyTextButton: React.FC<{
@@ -303,7 +311,16 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [qrisVerified, setQrisVerified] = useState(false);
   const [qrisError, setQrisError] = useState<string | null>(null);
   const [sharingQris, setSharingQris] = useState(false);
+  const [qrisShareNotice, setQrisShareNotice] = useState<{
+    tone: 'info' | 'warning';
+    message: string;
+  } | null>(null);
   const qrisCanvasRef = useRef<HTMLCanvasElement>(null);
+  const qrisAssetCacheRef = useRef<(QrisShareFileResult & { cacheKey: string }) | null>(null);
+  const qrisAssetPromiseRef = useRef<{
+    cacheKey: string;
+    promise: Promise<QrisShareFileResult>;
+  } | null>(null);
 
   // Receipt photo viewer modal (primary loads first, original fetched lazily in background)
   const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
@@ -585,6 +602,70 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     };
   }, [memberDetail?.qrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
 
+  // Pre-build framed QRIS PNG File in the background so iOS navigator.share({ files }) runs synchronously inside user gesture
+  useEffect(() => {
+    setQrisShareNotice(null);
+    const payload = memberDetail?.qrisPayload;
+    const total = memberDetail?.finalTotal ?? 0;
+    const isPayer = Boolean(memberDetail?.isPayer);
+    if (!payload || total <= 0 || isPayer || !qrisVerified) {
+      return;
+    }
+
+    const memberName = memberDetail?.memberName || 'Anggota';
+    const currency = hub?.currency || 'IDR';
+    const fallbackMerchantName = hub?.qrisMerchantName || hub?.sessionName || '';
+    const cacheKey = `${payload}|${Math.round(total)}|${memberName}|${currency}|${fallbackMerchantName}`;
+
+    if (
+      qrisAssetCacheRef.current?.cacheKey === cacheKey ||
+      qrisAssetPromiseRef.current?.cacheKey === cacheKey
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const fileName = buildQrisShareFileName(memberName, total);
+    const promise = import('../utils/qrisCardGenerator')
+      .then(({ createFramedQrisPngBlob }) =>
+        createFramedQrisPngBlob({
+          payload,
+          memberName,
+          amount: total,
+          currency,
+          fallbackMerchantName,
+        })
+      )
+      .then((blob) => {
+        const asset = createValidPngFile(blob, fileName);
+        if (!cancelled) {
+          qrisAssetCacheRef.current = { ...asset, cacheKey };
+        }
+        return asset;
+      })
+      .finally(() => {
+        if (qrisAssetPromiseRef.current?.cacheKey === cacheKey) {
+          qrisAssetPromiseRef.current = null;
+        }
+      });
+
+    qrisAssetPromiseRef.current = { cacheKey, promise };
+    promise.catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    memberDetail?.qrisPayload,
+    memberDetail?.finalTotal,
+    memberDetail?.memberName,
+    memberDetail?.isPayer,
+    hub?.currency,
+    hub?.qrisMerchantName,
+    hub?.sessionName,
+    qrisVerified,
+  ]);
+
   const handleCopyHubLink = () => {
     const url = buildPublicHubUrl(shareToken);
     navigator.clipboard.writeText(url).catch(() => {});
@@ -594,77 +675,126 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
   const handleDownloadQrisPng = async () => {
     if (!memberDetail?.qrisPayload || sharingQris) return;
-    const safeNameSlug = (memberDetail.memberName || 'anggota').toLowerCase().replace(/\s+/g, '-');
-    const fileName = `qris-${safeNameSlug}-${Math.round(memberDetail.finalTotal ?? 0)}.png`;
+    setQrisShareNotice(null);
 
-    const triggerBlobDownload = (blob: Blob) => {
-      const objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objectUrl;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    const memberName = memberDetail.memberName || 'Anggota';
+    const total = memberDetail.finalTotal ?? 0;
+    const currency = hub?.currency || 'IDR';
+    const fallbackMerchantName = hub?.qrisMerchantName || hub?.sessionName || '';
+    const fileName = buildQrisShareFileName(memberName, total);
+    const cacheKey = `${memberDetail.qrisPayload}|${Math.round(total)}|${memberName}|${currency}|${fallbackMerchantName}`;
+
+    const deliverFallbackDownload = (blob: Blob, targetFileName: string) => {
+      triggerPngBlobDownload(blob, targetFileName);
+      setQrisShareNotice({
+        tone: 'info',
+        message: isLikelyIosDevice()
+          ? 'File QRIS PNG sudah diunduh. Buka app Photos / File, lalu pilih Share untuk membuka aplikasi bank atau e-wallet.'
+          : 'Browser tidak mendukung Share file langsung. File QRIS PNG berhasil diunduh untuk dibayar dari aplikasi bank atau e-wallet.',
+      });
     };
 
-    const triggerRawCanvasFallback = () => {
-      if (!qrisCanvasRef.current) return;
-      const url = qrisCanvasRef.current.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.click();
-    };
-
-    setSharingQris(true);
-    try {
-      const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
-      const blob = await createFramedQrisPngBlob({
-        payload: memberDetail.qrisPayload,
-        memberName: memberDetail.memberName,
-        amount: memberDetail.finalTotal,
-        currency: hub?.currency || 'IDR',
-        fallbackMerchantName: hub?.qrisMerchantName || hub?.sessionName,
-      }).catch(() => null);
-
-      if (!blob) {
-        triggerRawCanvasFallback();
-        return;
-      }
-
-      const qrisFile = new File([blob], fileName, { type: 'image/png' });
+    const attemptNativeImageShare = async (
+      asset: QrisShareFileResult,
+      fromAsyncPrep: boolean
+    ): Promise<void> => {
+      const shareData = buildPureImageShareData(asset.file);
       let canShareFile = false;
       try {
         canShareFile =
           typeof navigator !== 'undefined' &&
           typeof navigator.canShare === 'function' &&
           typeof navigator.share === 'function' &&
-          navigator.canShare({ files: [qrisFile] });
+          navigator.canShare(shareData);
       } catch {
         canShareFile = false;
       }
 
-      if (canShareFile) {
-        try {
-          await navigator.share({
-            files: [qrisFile],
-            title: `QRIS ${hub?.qrisMerchantName || hub?.sessionName || 'NanSplit'}`,
-            text: `QRIS pembayaran ${memberDetail.memberName} sebesar ${formatCurrency(
-              memberDetail.finalTotal,
-              hub?.currency || 'IDR'
-            )}`,
-          });
-          return;
-        } catch (shareErr: any) {
-          if (shareErr?.name === 'AbortError') {
-            return;
-          }
-          // Non-abort error on Web Share falls through cleanly to file download
-        }
+      if (!canShareFile) {
+        deliverFallbackDownload(asset.blob, asset.fileName);
+        return;
       }
 
-      triggerBlobDownload(blob);
+      try {
+        // Send ONLY { files: [asset.file] } so iOS UIActivityViewController recognizes it as a pure single image
+        // matching Photos sharing behavior and allowing banking / e-wallet Share Extensions to appear.
+        await navigator.share(shareData);
+      } catch (shareErr: any) {
+        if (shareErr?.name === 'AbortError') {
+          return;
+        }
+        if (shareErr?.name === 'NotAllowedError') {
+          setQrisShareNotice({
+            tone: 'warning',
+            message: fromAsyncPrep
+              ? 'Gambar QRIS sudah siap! Ketuk "Bayar dengan QRIS" sekali lagi untuk membuka menu Share ke app bank/e-wallet.'
+              : 'Menu Share memerlukan ketukan langsung. Ketuk "Bayar dengan QRIS" sekali lagi.',
+          });
+          return;
+        }
+        deliverFallbackDownload(asset.blob, asset.fileName);
+      }
+    };
+
+    // Fast synchronous path: file already prepared in background -> invoke navigator.share synchronously inside tap gesture
+    const cachedAsset =
+      qrisAssetCacheRef.current?.cacheKey === cacheKey ? qrisAssetCacheRef.current : null;
+    if (cachedAsset) {
+      setSharingQris(true);
+      try {
+        await attemptNativeImageShare(cachedAsset, false);
+      } finally {
+        setSharingQris(false);
+      }
+      return;
+    }
+
+    // Fallback async path if user tapped immediately before background preparation finished
+    setSharingQris(true);
+    try {
+      let asset: QrisShareFileResult | null = null;
+      try {
+        if (qrisAssetPromiseRef.current?.cacheKey === cacheKey) {
+          asset = await qrisAssetPromiseRef.current.promise;
+        } else {
+          const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
+          const blob = await createFramedQrisPngBlob({
+            payload: memberDetail.qrisPayload,
+            memberName,
+            amount: total,
+            currency,
+            fallbackMerchantName,
+          });
+          asset = createValidPngFile(blob, fileName);
+          qrisAssetCacheRef.current = { ...asset, cacheKey };
+        }
+      } catch {
+        asset = null;
+      }
+
+      if (!asset) {
+        // Last-resort export from rendered QR canvas if framed generator failed
+        if (qrisCanvasRef.current) {
+          const fallbackBlob = await new Promise<Blob | null>((resolve) => {
+            try {
+              qrisCanvasRef.current?.toBlob((b) => resolve(b), 'image/png');
+            } catch {
+              resolve(null);
+            }
+          });
+          if (fallbackBlob && fallbackBlob.size > 0) {
+            deliverFallbackDownload(fallbackBlob, fileName);
+            return;
+          }
+        }
+        setQrisShareNotice({
+          tone: 'warning',
+          message: 'Gagal menyiapkan file QRIS. Silakan coba lagi atau scan QR langsung dari layar.',
+        });
+        return;
+      }
+
+      await attemptNativeImageShare(asset, true);
     } finally {
       setSharingQris(false);
     }
@@ -1656,6 +1786,19 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                 )}
                                 <span>Bayar dengan QRIS</span>
                               </button>
+
+                              {qrisShareNotice && (
+                                <p
+                                  role="status"
+                                  className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border ${
+                                    qrisShareNotice.tone === 'warning'
+                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                      : 'bg-white text-slate-700 border-indigo-200'
+                                  }`}
+                                >
+                                  {qrisShareNotice.message}
+                                </p>
+                              )}
                             </div>
                           </>
                         )}

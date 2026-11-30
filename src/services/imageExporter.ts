@@ -1,4 +1,9 @@
 import { toBlob } from 'html-to-image';
+import {
+  buildPureImageShareData,
+  createValidPngFile,
+  triggerPngBlobDownload,
+} from '../utils/qrisShare';
 
 export interface ExportImageResult {
   dataUrl: string;
@@ -59,44 +64,43 @@ export function downloadFile(dataUrl: string, fileName: string): void {
 }
 
 /**
- * Attempts to share the image via Web Share API (native mobile share sheet),
- * falling back to triggering a file download.
+ * Attempts to share the image via Web Share API (native mobile share sheet) as a pure image file,
+ * falling back to triggering a valid PNG file download.
  */
 export async function shareOrDownloadPng(
   element: HTMLElement,
   fileName: string,
-  title: string,
-  textDescription?: string
+  _title: string,
+  _textDescription?: string
 ): Promise<{ shared: boolean; downloaded: boolean }> {
   try {
     const { dataUrl, blob } = await captureElementToPng(element, 2);
 
-    // Check if navigator.share supports sharing files
-    if (
-      blob &&
-      typeof navigator !== 'undefined' &&
-      navigator.canShare &&
-      navigator.canShare({
-        files: [new File([blob], fileName, { type: 'image/png' })],
-      })
-    ) {
-      try {
-        const file = new File([blob], fileName, { type: 'image/png' });
-        await navigator.share({
-          title,
-          text: textDescription || title,
-          files: [file],
-        });
-        return { shared: true, downloaded: false };
-      } catch (shareErr: any) {
-        // User aborted share sheet or cancelled
-        if (shareErr.name !== 'AbortError') {
+    if (blob && blob.size > 0) {
+      const { file, blob: typedBlob, fileName: safeName } = createValidPngFile(blob, fileName);
+      const shareData = buildPureImageShareData(file);
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.canShare === 'function' &&
+        typeof navigator.share === 'function' &&
+        navigator.canShare(shareData)
+      ) {
+        try {
+          await navigator.share(shareData);
+          return { shared: true, downloaded: false };
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') {
+            return { shared: false, downloaded: false };
+          }
           console.warn('Web Share failed, downloading file instead:', shareErr);
-          downloadFile(dataUrl, fileName);
+          triggerPngBlobDownload(typedBlob, safeName);
           return { shared: false, downloaded: true };
         }
-        return { shared: false, downloaded: false };
       }
+
+      triggerPngBlobDownload(typedBlob, safeName);
+      return { shared: false, downloaded: true };
     }
 
     // Fallback: direct download

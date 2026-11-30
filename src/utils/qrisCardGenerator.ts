@@ -332,11 +332,34 @@ export async function createFramedQrisPngBlob(params: {
     '#3730A3'
   );
 
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), 'image/png')
-  );
-  if (!blob) {
+  let blob = await new Promise<Blob | null>((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+
+  if (!blob || blob.size <= 0) {
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      const base64Part = dataUrl.split(',')[1];
+      if (base64Part) {
+        const binary = atob(base64Part);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        blob = new Blob([bytes], { type: 'image/png' });
+      }
+    } catch {
+      blob = null;
+    }
+  }
+
+  if (!blob || blob.size <= 0) {
     throw new Error('Gagal membuat gambar PNG QRIS.');
   }
-  return blob;
+
+  return blob.type === 'image/png' ? blob : new Blob([blob], { type: 'image/png' });
 }
