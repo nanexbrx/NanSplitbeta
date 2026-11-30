@@ -3856,6 +3856,156 @@ async function runGlobalDiscountAndProofRefTests() {
   console.log('ALL GLOBAL DISCOUNT & PUBLIC PROOF REF TESTS PASSED.');
 }
 
+async function runPublicHubRenderAndSafetyTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const ts = await import('typescript');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { formatCurrency } = await import('../utils/currency');
+  const { AppErrorBoundary } = await import('../components/AppErrorBoundary');
+  const { PublicHubPortal } = await import('../components/PublicHubPortal');
+  const { PaymentHubPage } = await import('../components/PaymentHubPage');
+
+  // 1. AST Rules-of-Hooks audit across PaymentHubPage, PublicHubPortal, and App.tsx
+  for (const relPath of [
+    'src/components/PaymentHubPage.tsx',
+    'src/components/PublicHubPortal.tsx',
+    'src/App.tsx',
+  ]) {
+    const absPath = path.resolve(process.cwd(), relPath);
+    const src = fs.readFileSync(absPath, 'utf8');
+    const sf = ts.createSourceFile(absPath, src, ts.ScriptTarget.Latest, true);
+    const inspectBlock = (node: any, fnName: string) => {
+      if (!node.body || !ts.isBlock(node.body)) return;
+      let seenEarlyReturn = false;
+      for (const stmt of node.body.statements) {
+        if (ts.isIfStatement(stmt)) {
+          const hasReturn =
+            ts.isReturnStatement(stmt.thenStatement) ||
+            (ts.isBlock(stmt.thenStatement) &&
+              stmt.thenStatement.statements.some((s: any) => ts.isReturnStatement(s)));
+          if (hasReturn) seenEarlyReturn = true;
+        }
+        if (seenEarlyReturn) {
+          const text = stmt.getText(sf);
+          const match = text.match(/\b(useState|useEffect|useMemo|useCallback|useRef|useContext|useReducer)\s*\(/);
+          assert.equal(
+            match,
+            null,
+            `Hook ${match?.[1]} called after early return in ${relPath} (${fnName})`
+          );
+        }
+      }
+    };
+    const walk = (node: any) => {
+      if (ts.isFunctionDeclaration(node) && node.name) inspectBlock(node, node.name.text);
+      if (ts.isVariableDeclaration(node) && node.initializer && ts.isArrowFunction(node.initializer)) {
+        inspectBlock(node.initializer, node.name.getText(sf));
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(sf);
+  }
+
+  // 2. formatCurrency must never throw on null, undefined, or NaN across IDR & USD
+  assert.equal(formatCurrency(undefined as any, 'IDR'), 'Rp0');
+  assert.equal(formatCurrency(null as any, 'IDR'), 'Rp0');
+  assert.equal(formatCurrency(Number.NaN, 'USD'), '$0.00');
+  assert.equal(formatCurrency(12.5, 'USD'), '$12.50');
+
+  // 3. AppErrorBoundary renders children cleanly and catches render errors cleanly
+  const healthyBoundaryHtml = renderToString(
+    React.createElement(
+      AppErrorBoundary,
+      { title: 'ErrTitle' },
+      React.createElement('div', null, 'Payment Hub OK')
+    )
+  );
+  assert.equal(healthyBoundaryHtml.includes('Payment Hub OK'), true);
+
+  const errOrig = console.error;
+  console.error = () => {};
+  let fallbackHtml = '';
+  try {
+    const derived = AppErrorBoundary.getDerivedStateFromError(new Error('Simulated crash in member detail'));
+    assert.equal(derived.hasError, true);
+    assert.equal(derived.errorMessage, 'Simulated crash in member detail');
+    const instance = new AppErrorBoundary({ title: 'Gagal memuat bagian ini', children: null });
+    instance.state = derived;
+    fallbackHtml = renderToString(instance.render());
+  } finally {
+    console.error = errOrig;
+  }
+  assert.equal(fallbackHtml.includes('Gagal memuat bagian ini'), true);
+
+  // 4. PublicHubPortal renders cleanly without Google Login
+  const portalHtml = renderToString(
+    React.createElement(PublicHubPortal, {
+      onOpenHubToken: () => {},
+    })
+  );
+  assert.equal(portalHtml.includes('Nan'), true);
+  assert.equal(portalHtml.includes('Buka Payment Hub'), true);
+
+  // 5. PaymentHubPage SSR render succeeds cleanly for both valid & invalid tokens (no uncaught init error)
+  const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+  const loadingHubHtml = renderToString(
+    React.createElement(PaymentHubPage, { shareToken: validToken })
+  );
+  assert.equal(loadingHubHtml.includes('Memuat Payment Hub...'), true);
+
+  const invalidHubHtml = renderToString(
+    React.createElement(PaymentHubPage, { shareToken: 'bad' })
+  );
+  assert.equal(invalidHubHtml.length > 0, true);
+
+  // 6. Legacy Bill REST payload without globalDiscount / totalDiscount / optional arrays parses cleanly
+  const legacyHub = parsePublicHubSummaryFromRestFields(
+    {
+      shareToken: { stringValue: validToken },
+      sessionId: { stringValue: 'sess_legacy_no_gd' },
+      ownerUid: { stringValue: 'owner_legacy' },
+      sessionName: { stringValue: 'Legacy Bill 2025' },
+      date: { stringValue: '2025-12-01' },
+      currency: { stringValue: 'IDR' },
+      grandTotal: { integerValue: '250000' },
+      isActive: { booleanValue: true },
+      hasQris: { booleanValue: false },
+      createdAt: { integerValue: '1700000000000' },
+      updatedAt: { integerValue: '1700000000000' },
+    },
+    validToken
+  );
+  assert.ok(legacyHub);
+  assert.equal(legacyHub?.globalDiscount ?? 0, 0);
+  assert.equal(legacyHub?.totalDiscount ?? 0, 0);
+  assert.deepEqual(legacyHub?.membersSummary, []);
+  assert.deepEqual(legacyHub?.receiptsMeta, []);
+  assert.deepEqual(legacyHub?.bankAccounts, []);
+  assert.deepEqual(legacyHub?.eWallets, []);
+
+  // 7. Route detection across /, /?hub=token, /hub/token on Vercel vs Dev
+  assert.equal(isPublicHubOnlyDeployment('nansplitbeta.vercel.app', ''), true);
+  assert.deepEqual(detectPublicHubRoute(`https://nansplitbeta.vercel.app/?hub=${validToken}`), {
+    isPublicHubRoute: true,
+    shareToken: validToken,
+    memberId: null,
+  });
+  assert.deepEqual(detectPublicHubRoute(`https://nansplitbeta.vercel.app/hub/${validToken}`), {
+    isPublicHubRoute: true,
+    shareToken: validToken,
+    memberId: null,
+  });
+  assert.deepEqual(detectPublicHubRoute('https://nansplitbeta.vercel.app/'), {
+    isPublicHubRoute: false,
+    shareToken: '',
+    memberId: null,
+  });
+
+  console.log('ALL PUBLIC HUB RENDER, HOOK-ORDER, ERROR-BOUNDARY & ROUTE TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -3866,6 +4016,7 @@ Promise.all([
   runPaymentHubMultiMemberAndResilienceTests(),
   runPublicHubConnectionLifecycleTests(),
   runGlobalDiscountAndProofRefTests(),
+  runPublicHubRenderAndSafetyTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

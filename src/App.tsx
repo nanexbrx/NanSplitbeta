@@ -3,6 +3,7 @@ import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQris
 import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 
 import {
   detectPublicHubRoute,
@@ -66,53 +67,85 @@ export default function App() {
   if (publicHubOnly) {
     if (hubRoute.isPublicHubRoute) {
       return (
-        <Suspense fallback={<HubLoadingFallback />}>
-          <PaymentHubPage
-            shareToken={hubRoute.shareToken}
-            initialMemberId={hubRoute.memberId}
-            onOpenPortal={() => {
-              window.history.pushState({}, '', '/');
-              setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
-            }}
-          />
-        </Suspense>
+        <AppErrorBoundary
+          resetKey={hubRoute.shareToken}
+          title="Gagal Memuat Payment Hub"
+          description="Terjadi kendala saat menampilkan halaman Payment Hub. Silakan coba lagi atau buka tautan lain."
+          onResetAction={() => {
+            window.history.pushState({}, '', '/');
+            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+          }}
+          resetActionLabel="Buka Portal"
+        >
+          <Suspense fallback={<HubLoadingFallback />}>
+            <PaymentHubPage
+              shareToken={hubRoute.shareToken}
+              initialMemberId={hubRoute.memberId}
+              onOpenPortal={() => {
+                window.history.pushState({}, '', '/');
+                setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+              }}
+            />
+          </Suspense>
+        </AppErrorBoundary>
       );
     }
 
     return (
-      <Suspense fallback={<HubLoadingFallback />}>
-        <PublicHubPortal
-          onOpenToken={(token) => {
-            window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
-            setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
-          }}
-        />
-      </Suspense>
+      <AppErrorBoundary
+        title="Gagal Memuat Portal Payment Hub"
+        description="Terjadi kesalahan sementara saat menampilkan halaman utama portal publik."
+      >
+        <Suspense fallback={<HubLoadingFallback />}>
+          <PublicHubPortal
+            onOpenToken={(token) => {
+              window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
+              setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+            }}
+          />
+        </Suspense>
+      </AppErrorBoundary>
     );
   }
 
   if (hubRoute.isPublicHubRoute) {
     return (
-      <Suspense fallback={<HubLoadingFallback />}>
-        <PaymentHubPage
-          shareToken={hubRoute.shareToken}
-          initialMemberId={hubRoute.memberId}
-          onExitToApp={() => {
-            window.history.pushState({}, '', '/');
-            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
-          }}
-        />
-      </Suspense>
+      <AppErrorBoundary
+        resetKey={hubRoute.shareToken}
+        title="Gagal Memuat Payment Hub"
+        description="Terjadi kendala saat menampilkan halaman Payment Hub. Silakan coba lagi atau kembali ke NanSplit."
+        onResetAction={() => {
+          window.history.pushState({}, '', '/');
+          setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+        }}
+        resetActionLabel="Buka NanSplit"
+      >
+        <Suspense fallback={<HubLoadingFallback />}>
+          <PaymentHubPage
+            shareToken={hubRoute.shareToken}
+            initialMemberId={hubRoute.memberId}
+            onExitToApp={() => {
+              window.history.pushState({}, '', '/');
+              setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+            }}
+          />
+        </Suspense>
+      </AppErrorBoundary>
     );
   }
 
   return (
-    <OwnerSplitBillApp
-      onPreviewPublicHub={(token) => {
-        window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
-        setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
-      }}
-    />
+    <AppErrorBoundary
+      title="Terjadi Gangguan di NanSplit"
+      description="Aplikasi mengalami kendala tampilan sementara. Data tersimpan Anda tetap aman."
+    >
+      <OwnerSplitBillApp
+        onPreviewPublicHub={(token) => {
+          window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
+          setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+        }}
+      />
+    </AppErrorBoundary>
   );
 }
 

@@ -1,5 +1,7 @@
 export function formatCurrency(amount: number, currency: string = 'IDR'): string {
-  const rounded = Math.round(amount);
+  const numericAmount = Number(amount);
+  const safeAmount = Number.isFinite(numericAmount) ? numericAmount : 0;
+  const rounded = Math.round(safeAmount);
   
   if (currency === 'IDR') {
     // Indonesian format: Rp45.000 (no decimals)
@@ -9,15 +11,15 @@ export function formatCurrency(amount: number, currency: string = 'IDR'): string
   }
 
   if (currency === 'USD') {
-    return (amount).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+    return safeAmount.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
   }
 
   if (currency === 'SGD') {
-    return (amount).toLocaleString('en-SG', { style: 'currency', currency: 'SGD' });
+    return safeAmount.toLocaleString('en-SG', { style: 'currency', currency: 'SGD' });
   }
 
   if (currency === 'MYR') {
-    return `RM${(amount).toLocaleString('en-MY', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+    return `RM${safeAmount.toLocaleString('en-MY', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
   }
 
   return `${currency} ${rounded.toLocaleString()}`;
