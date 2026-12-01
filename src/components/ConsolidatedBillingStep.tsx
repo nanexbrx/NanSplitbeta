@@ -71,7 +71,7 @@ interface ConsolidatedBillingStepProps {
   onNewSplit: () => void;
   onOpenQrisSettings: () => void;
   onRequestGoogleLogin?: () => void;
-  onPreviewPublicHub?: (shareToken: string) => void;
+  onPreviewPublicHub?: (shareToken: string, payerKey?: string | null) => void;
 }
 
 export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = ({
@@ -242,6 +242,20 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
       unsub();
     };
   }, [activeShareToken, ownerAuthUid]);
+
+  React.useEffect(() => {
+    if (!activeShareToken || !ownerAuthUid || !session.paymentHub?.isActive) {
+      return;
+    }
+    const unsubReconcile = PaymentHubService.subscribeOwnerHubReconciliation({
+      getLatestSession: () => latestSessionRef.current,
+      onReconciledUpdate: (reconciledSession) => {
+        latestSessionRef.current = reconciledSession;
+        latestOnUpdateSessionRef.current(reconciledSession);
+      },
+    });
+    return () => unsubReconcile();
+  }, [activeShareToken, ownerAuthUid, session.paymentHub?.isActive]);
 
   const handleToggleClosed = async () => {
     setTogglingClosed(true);

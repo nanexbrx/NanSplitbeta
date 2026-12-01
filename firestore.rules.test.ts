@@ -109,11 +109,13 @@ function runStaticRulesAudit(
         String(receiptRule?.['.validate'] || '').includes('data:image/jpeg;base64,'),
     ],
     [
-      'database.rules.json isolates hub_proofs reads to owner or uploading visitor (except public active imageDataUrl leaf) and enforces 3-slot create + immutable visitor AI patch',
+      'database.rules.json isolates hub_proofs (including imageDataUrl leaf) strictly to owner, verified payer, or uploading visitor and enforces 3-slot create + immutable visitor AI patch',
       String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes("sign_in_provider != 'anonymous'") &&
         String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.['.read'] || '').includes('auth.uid === $visitorUid') &&
         !String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes('isActive') &&
-        String(proofSlotRule?.imageDataUrl?.['.read'] || '').includes("isActive').val() === true") &&
+        !String(proofSlotRule?.imageDataUrl?.['.read'] || '').includes('isActive') &&
+        String(proofSlotRule?.imageDataUrl?.['.read'] || '').includes('auth.uid === $visitorUid') &&
+        String(proofSlotRule?.imageDataUrl?.['.read'] || '').includes('hub_payer_sessions') &&
         !proofSlotRule?.senderNote?.['.read'] &&
         !proofSlotRule?.aiHint?.['.read'] &&
         !proofSlotRule?.verificationReportJson?.['.read'] &&
@@ -140,6 +142,24 @@ function runStaticRulesAudit(
         firestoreRules.includes("'receiptDiscountTotal'") &&
         firestoreRules.includes("'preGlobalTotal'") &&
         firestoreRules.includes("'globalDiscountShare'"),
+    ],
+    [
+      'firestore.rules enforces Payer capability secrets, proof-of-possession capabilities, payer_sessions, and payer_config isolation',
+      firestoreRules.includes('match /payer_secret/{secretId}') &&
+        firestoreRules.includes('allow get, list: if false;') &&
+        firestoreRules.includes('match /payer_capabilities/{capId}') &&
+        firestoreRules.includes('match /payer_sessions/{visitorUid}') &&
+        firestoreRules.includes('match /payer_config/{configId}') &&
+        firestoreRules.includes('isHubPayerSession(shareToken)') &&
+        firestoreRules.includes('isMembersSummaryCorePreserved('),
+    ],
+    [
+      'database.rules.json isolates hub_payer_keys, enforces hub_payer_sessions validation, and gates Payer RTDB rights',
+      databaseRules.rules?.hub_payer_keys?.$ownerUid?.$shareToken?.['.read'] === false &&
+        String(databaseRules.rules?.hub_payer_keys?.$ownerUid?.$shareToken?.['.write'] || '').includes("sign_in_provider != 'anonymous'") &&
+        String(databaseRules.rules?.hub_payer_sessions?.$ownerUid?.$shareToken?.$payerKey?.$visitorUid?.['.write'] || '').includes("key').val() === $payerKey") &&
+        String(databaseRules.rules?.hub_registry?.$ownerUid?.$shareToken?.members?.['.write'] || '').includes('hub_payer_sessions') &&
+        String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes('hub_payer_sessions'),
     ],
   ];
 
@@ -390,6 +410,18 @@ function evaluateBatchCommit(
   const isNonAnon = Boolean(auth && auth.provider !== 'anonymous');
   let docAccessLookups = 0;
 
+  const isVerifiedPayer = (shareToken: string): boolean => {
+    if (!auth) return false;
+    const secret = preDb.get(`payment_hubs/${shareToken}/payer_secret/credential`);
+    const sess = preDb.get(`payment_hubs/${shareToken}/payer_sessions/${auth.uid}`);
+    return Boolean(
+      secret &&
+        sess &&
+        typeof secret.payerKey === 'string' &&
+        sess.payerKey === secret.payerKey
+    );
+  };
+
   for (const op of ops) {
     const sessMatch = op.path.match(/^sessions\/([^/]+)$/);
     if (sessMatch) {
@@ -401,22 +433,68 @@ function evaluateBatchCommit(
     const hubMatch = op.path.match(/^payment_hubs\/([^/]+)$/);
     if (hubMatch) {
       const shareToken = hubMatch[1];
-      if (!auth || !isNonAnon) return { allowed: false, reason: 'anonymous or unauthenticated hub write', docAccessLookups };
+      if (!auth) return { allowed: false, reason: 'unauthenticated hub write', docAccessLookups };
       if (op.type === 'create') {
+        if (!isNonAnon) return { allowed: false, reason: 'anonymous hub create', docAccessLookups };
         if (preDb.has(op.path)) return { allowed: false, reason: 'hub already exists', docAccessLookups };
         if (op.data.ownerUid !== auth.uid || !isValidPaymentHubPayload(op.data, shareToken)) {
           return { allowed: false, reason: 'invalid hub payload or ownerUid mismatch', docAccessLookups };
         }
       } else {
         const existing = preDb.get(op.path);
-        if (!existing || existing.ownerUid !== auth.uid || op.data.ownerUid !== existing.ownerUid) {
-          return { allowed: false, reason: 'non-owner hub update', docAccessLookups };
-        }
-        if (op.data.createdAt !== existing.createdAt || op.data.sessionId !== existing.sessionId || op.data.shareToken !== existing.shareToken) {
-          return { allowed: false, reason: 'permission-denied: immutable createdAt/sessionId/shareToken on hub update', docAccessLookups };
+        if (!existing) return { allowed: false, reason: 'missing hub on update', docAccessLookups };
+        if (
+          op.data.ownerUid !== existing.ownerUid ||
+          op.data.createdAt !== existing.createdAt ||
+          op.data.sessionId !== existing.sessionId ||
+          op.data.shareToken !== existing.shareToken
+        ) {
+          return { allowed: false, reason: 'permission-denied: immutable createdAt/sessionId/shareToken/ownerUid on hub update', docAccessLookups };
         }
         if (!isValidPaymentHubPayload(op.data, shareToken)) {
           return { allowed: false, reason: 'permission-denied: invalid hub update payload', docAccessLookups };
+        }
+        const changedKeys = new Set<string>();
+        const allKeys = new Set([...Object.keys(existing), ...Object.keys(op.data)]);
+        for (const k of allKeys) {
+          if (JSON.stringify(existing[k]) !== JSON.stringify(op.data[k])) {
+            changedKeys.add(k);
+          }
+        }
+        const isOwnerUpdater = isNonAnon && existing.ownerUid === auth.uid;
+        if (!isOwnerUpdater) {
+          docAccessLookups += 2;
+          if (!isVerifiedPayer(shareToken) || existing.isActive !== true || op.data.isActive !== true) {
+            return { allowed: false, reason: 'non-owner/non-payer hub update denied', docAccessLookups };
+          }
+          const payerAllowedKeys = new Set([
+            'membersSummary',
+            'bankAccounts',
+            'eWallets',
+            'hasQris',
+            'qrisMerchantName',
+            'updatedAt',
+          ]);
+          for (const k of changedKeys) {
+            if (!payerAllowedKeys.has(k)) {
+              return { allowed: false, reason: `permission-denied: payer cannot modify ${k}`, docAccessLookups };
+            }
+          }
+          const oldMs = Array.isArray(existing.membersSummary) ? existing.membersSummary : [];
+          const newMs = Array.isArray(op.data.membersSummary) ? op.data.membersSummary : [];
+          if (oldMs.length !== newMs.length) {
+            return { allowed: false, reason: 'permission-denied: payer cannot alter member count', docAccessLookups };
+          }
+          for (let i = 0; i < Math.min(4, oldMs.length); i++) {
+            if (
+              oldMs[i].memberId !== newMs[i].memberId ||
+              oldMs[i].name !== newMs[i].name ||
+              oldMs[i].finalTotal !== newMs[i].finalTotal ||
+              oldMs[i].isPayer !== newMs[i].isPayer
+            ) {
+              return { allowed: false, reason: 'permission-denied: payer cannot alter member core total/name', docAccessLookups };
+            }
+          }
         }
       }
       continue;
@@ -425,20 +503,19 @@ function evaluateBatchCommit(
     const detailMatch = op.path.match(/^payment_hubs\/([^/]+)\/member_details\/([^/]+)$/);
     if (detailMatch) {
       const [, shareToken, memberId] = detailMatch;
-      if (!auth || !isNonAnon || !SHARE_TOKEN_RE.test(shareToken)) {
-        return { allowed: false, reason: 'unauthenticated, anonymous, or bad token', docAccessLookups };
+      if (!auth || !SHARE_TOKEN_RE.test(shareToken)) {
+        return { allowed: false, reason: 'unauthenticated or bad token', docAccessLookups };
       }
 
       if (op.type === 'create') {
+        if (!isNonAnon) return { allowed: false, reason: 'anonymous member_details create denied', docAccessLookups };
         const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
         if (hubBefore) {
-          // Matches firestore.rules: isHubOwnerForSession short-circuits -> exists + get = 2 lookups
           docAccessLookups += 2;
           if (hubBefore.ownerUid !== auth.uid || hubBefore.shareToken !== shareToken || op.data.sessionId !== hubBefore.sessionId) {
             return { allowed: false, reason: 'permission-denied: caller is not pre-existing hub owner for session', docAccessLookups };
           }
         } else {
-          // Matches firestore.rules: exists(hub)=false (1) + existsAfter(hub)=true (1) + getAfter(hub) (1) = 3 lookups
           docAccessLookups += 3;
           const hubAfter = postDb.get(`payment_hubs/${shareToken}`);
           if (!hubAfter) {
@@ -458,15 +535,11 @@ function evaluateBatchCommit(
           return { allowed: false, reason: 'permission-denied: invalid member detail schema', docAccessLookups };
         }
       } else {
-        // Matches firestore.rules: isHubOwner -> exists(hub) + get(hub)
         docAccessLookups += 2;
         const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
         const existingDetail = preDb.get(op.path);
-        if (!hubBefore || hubBefore.ownerUid !== auth.uid) {
-          return { allowed: false, reason: 'permission-denied: not pre-existing hub owner', docAccessLookups };
-        }
-        if (!existingDetail || existingDetail.ownerUid !== auth.uid) {
-          return { allowed: false, reason: 'permission-denied: not existing member_detail owner', docAccessLookups };
+        if (!hubBefore || !existingDetail) {
+          return { allowed: false, reason: 'permission-denied: missing hub or member_detail', docAccessLookups };
         }
         if (
           op.data.ownerUid !== existingDetail.ownerUid ||
@@ -477,6 +550,105 @@ function evaluateBatchCommit(
         ) {
           return { allowed: false, reason: 'permission-denied: immutable field or invalid schema on update', docAccessLookups };
         }
+        const isOwnerUpdater = isNonAnon && hubBefore.ownerUid === auth.uid && existingDetail.ownerUid === auth.uid;
+        if (!isOwnerUpdater) {
+          docAccessLookups += 2;
+          if (hubBefore.isActive !== true || !isVerifiedPayer(shareToken)) {
+            return { allowed: false, reason: 'permission-denied: caller is not hub owner or verified payer', docAccessLookups };
+          }
+          const changedKeys = new Set<string>();
+          for (const k of new Set([...Object.keys(existingDetail), ...Object.keys(op.data)])) {
+            if (JSON.stringify(existingDetail[k]) !== JSON.stringify(op.data[k])) {
+              changedKeys.add(k);
+            }
+          }
+          const allowedPayerDetailKeys = new Set(['paymentStatus', 'qrisPayload', 'updatedAt']);
+          for (const k of changedKeys) {
+            if (!allowedPayerDetailKeys.has(k)) {
+              return { allowed: false, reason: `permission-denied: payer cannot update detail field ${k}`, docAccessLookups };
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    const secretMatch = op.path.match(/^payment_hubs\/([^/]+)\/payer_secret\/([^/]+)$/);
+    if (secretMatch) {
+      const [, shareToken, secretId] = secretMatch;
+      const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+      docAccessLookups += 1;
+      if (
+        !auth ||
+        !isNonAnon ||
+        secretId !== 'credential' ||
+        !hubBefore ||
+        hubBefore.ownerUid !== auth.uid ||
+        op.data.ownerUid !== auth.uid ||
+        op.data.shareToken !== shareToken ||
+        !SHARE_TOKEN_RE.test(String(op.data.payerKey || ''))
+      ) {
+        return { allowed: false, reason: 'permission-denied: payer_secret owner-only', docAccessLookups };
+      }
+      continue;
+    }
+
+    const capMatch = op.path.match(/^payment_hubs\/([^/]+)\/payer_capabilities\/([^/]+)$/);
+    if (capMatch) {
+      const [, shareToken, capId] = capMatch;
+      const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+      docAccessLookups += 1;
+      if (
+        !auth ||
+        !isNonAnon ||
+        !SHARE_TOKEN_RE.test(capId) ||
+        !hubBefore ||
+        hubBefore.ownerUid !== auth.uid ||
+        op.data.ownerUid !== auth.uid ||
+        op.data.shareToken !== shareToken ||
+        op.data.payerKey !== capId
+      ) {
+        return { allowed: false, reason: 'permission-denied: payer_capabilities owner-only', docAccessLookups };
+      }
+      continue;
+    }
+
+    const payerSessMatch = op.path.match(/^payment_hubs\/([^/]+)\/payer_sessions\/([^/]+)$/);
+    if (payerSessMatch) {
+      const [, shareToken, visitorUid] = payerSessMatch;
+      const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+      const secret = preDb.get(`payment_hubs/${shareToken}/payer_secret/credential`);
+      docAccessLookups += 2;
+      if (
+        !auth ||
+        auth.uid !== visitorUid ||
+        !hubBefore ||
+        hubBefore.isActive !== true ||
+        !secret ||
+        op.data.shareToken !== shareToken ||
+        op.data.visitorUid !== visitorUid ||
+        op.data.payerKey !== secret.payerKey
+      ) {
+        return { allowed: false, reason: 'permission-denied: invalid or forged payer_sessions write', docAccessLookups };
+      }
+      continue;
+    }
+
+    const payerCfgMatch = op.path.match(/^payment_hubs\/([^/]+)\/payer_config\/([^/]+)$/);
+    if (payerCfgMatch) {
+      const [, shareToken, configId] = payerCfgMatch;
+      const hubBefore = preDb.get(`payment_hubs/${shareToken}`);
+      docAccessLookups += 2;
+      if (!auth || configId !== 'methods' || !hubBefore) {
+        return { allowed: false, reason: 'permission-denied: payer_config invalid context', docAccessLookups };
+      }
+      const isOwnerUpdater = isNonAnon && hubBefore.ownerUid === auth.uid;
+      const isPayerUpdater = hubBefore.isActive === true && isVerifiedPayer(shareToken);
+      if (!isOwnerUpdater && !isPayerUpdater) {
+        return { allowed: false, reason: 'permission-denied: payer_config requires owner or verified payer', docAccessLookups };
+      }
+      if (op.data.shareToken !== shareToken || op.data.ownerUid !== hubBefore.ownerUid) {
+        return { allowed: false, reason: 'permission-denied: payer_config owner/token mismatch', docAccessLookups };
       }
       continue;
     }
@@ -1412,6 +1584,207 @@ async function runPayloadReproductionTests() {
   ]);
   assert.equal(resPerMemberCreate.allowed, true, `Scenario 17 (memberGlobalDiscounts CREATE) failed: ${resPerMemberCreate.reason}`);
   console.log('PASS: Regression 17 - Per-Person All-Bills Discount (memberGlobalDiscounts) hub/member CREATE passes cleanly');
+
+  // Scenario 18: Payer capability proof-of-possession & forged/spoofed token rejection
+  const token = realToken;
+  const ownerUid = realUid;
+  const now = Date.now();
+  const hubWithSummary = structuredClone(builtFull4.hubSummary);
+  const m1Doc = structuredClone(builtFull4.memberDetails[0]);
+  const m2Doc = structuredClone(builtFull4.memberDetails[1]);
+  const validPayerKey = 'PqRsTuVwXyZ0123456789AbCdEfGhIjKl';
+  const forgedPayerKey = 'FakeForGedKey0123456789AbCdEfGhIj';
+  const payerUid = 'uid_anon_payer_session';
+  const payerAuth: AuthContext = { uid: payerUid, provider: 'anonymous' };
+  const memberUid = 'uid_anon_regular_member';
+  const memberAuth: AuthContext = { uid: memberUid, provider: 'anonymous' };
+
+  const preDbForPayerCap = new Map<string, Record<string, any>>([
+    [`payment_hubs/${token}`, hubWithSummary],
+    [`payment_hubs/${token}/member_details/${m1Doc.memberId}`, m1Doc],
+    [`payment_hubs/${token}/member_details/${m2Doc.memberId}`, m2Doc],
+  ]);
+
+  // Owner writes payer_secret, payer_capabilities, payer_config
+  const ownerPayerSetup = evaluateBatchCommit(preDbForPayerCap, ownerAuth, [
+    {
+      type: 'create',
+      path: `payment_hubs/${token}/payer_secret/credential`,
+      data: { ownerUid, shareToken: token, payerKey: validPayerKey, updatedAt: now },
+    },
+    {
+      type: 'create',
+      path: `payment_hubs/${token}/payer_capabilities/${validPayerKey}`,
+      data: { ownerUid, shareToken: token, payerKey: validPayerKey, updatedAt: now },
+    },
+    {
+      type: 'create',
+      path: `payment_hubs/${token}/payer_config/methods`,
+      data: {
+        shareToken: token,
+        ownerUid,
+        staticQrisPayload: null,
+        qrisMerchantName: null,
+        includeQris: false,
+        bankAccounts: [],
+        eWallets: [],
+        updatedAt: now,
+      },
+    },
+  ]);
+  assert.equal(ownerPayerSetup.allowed, true, `Scenario 18 owner setup failed: ${ownerPayerSetup.reason}`);
+
+  const dbWithSecret = new Map(preDbForPayerCap);
+  dbWithSecret.set(`payment_hubs/${token}/payer_secret/credential`, {
+    ownerUid,
+    shareToken: token,
+    payerKey: validPayerKey,
+    updatedAt: now,
+  });
+  dbWithSecret.set(`payment_hubs/${token}/payer_config/methods`, {
+    shareToken: token,
+    ownerUid,
+    staticQrisPayload: null,
+    qrisMerchantName: null,
+    includeQris: false,
+    bankAccounts: [],
+    eWallets: [],
+    updatedAt: now,
+  });
+
+  // Forged payer key CANNOT create payer_sessions
+  assert.equal(
+    evaluateBatchCommit(dbWithSecret, memberAuth, [
+      {
+        type: 'create',
+        path: `payment_hubs/${token}/payer_sessions/${memberUid}`,
+        data: { shareToken: token, payerKey: forgedPayerKey, visitorUid: memberUid, grantedAt: now },
+      },
+    ]).allowed,
+    false
+  );
+
+  // Valid payer key CAN create own payer_sessions
+  assert.equal(
+    evaluateBatchCommit(dbWithSecret, payerAuth, [
+      {
+        type: 'create',
+        path: `payment_hubs/${token}/payer_sessions/${payerUid}`,
+        data: { shareToken: token, payerKey: validPayerKey, visitorUid: payerUid, grantedAt: now },
+      },
+    ]).allowed,
+    true
+  );
+
+  const dbWithVerifiedPayer = new Map(dbWithSecret);
+  dbWithVerifiedPayer.set(`payment_hubs/${token}/payer_sessions/${payerUid}`, {
+    shareToken: token,
+    payerKey: validPayerKey,
+    visitorUid: payerUid,
+    grantedAt: now,
+  });
+
+  // Scenario 19: Verified Payer CAN update payment statuses & payment destinations, while Member CANNOT
+  const updatedSummary19 = hubWithSummary.membersSummary.map((ms: any, idx: number) =>
+    idx === 1 ? { ...ms, paymentStatus: 'manually_paid' } : ms
+  );
+  const payerUpdateAllowed = evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}`,
+      data: {
+        ...hubWithSummary,
+        membersSummary: updatedSummary19,
+        bankAccounts: [
+          { id: 'bank_1', bankName: 'BCA', accountNumber: '12345678', accountHolder: 'Payer Test' },
+        ],
+        updatedAt: now + 5000,
+      },
+    },
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/member_details/${m2Doc.memberId}`,
+      data: { ...m2Doc, paymentStatus: 'manually_paid', updatedAt: now + 5000 },
+    },
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/payer_config/methods`,
+      data: {
+        shareToken: token,
+        ownerUid,
+        staticQrisPayload: null,
+        qrisMerchantName: null,
+        includeQris: false,
+        bankAccounts: [
+          { id: 'bank_1', bankName: 'BCA', accountNumber: '12345678', accountHolder: 'Payer Test' },
+        ],
+        eWallets: [],
+        updatedAt: now + 5000,
+      },
+    },
+  ]);
+  assert.equal(payerUpdateAllowed.allowed, true, `Scenario 19 payer update failed: ${payerUpdateAllowed.reason}`);
+
+  // Unverified member attempting the same status/destination update is DENIED
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, memberAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}/member_details/${m2Doc.memberId}`,
+        data: { ...m2Doc, paymentStatus: 'manually_paid', updatedAt: now + 5000 },
+      },
+    ]).allowed,
+    false
+  );
+
+  // Scenario 20: Verified Payer CANNOT mutate Bill core totals, sessionName, isActive, or member base shares
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}`,
+        data: { ...hubWithSummary, grandTotal: 999000, updatedAt: now + 6000 },
+      },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}`,
+        data: { ...hubWithSummary, isActive: false, updatedAt: now + 6000 },
+      },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}`,
+        data: {
+          ...hubWithSummary,
+          membersSummary: hubWithSummary.membersSummary.map((ms: any, idx: number) =>
+            idx === 1 ? { ...ms, finalTotal: 1000 } : ms
+          ),
+          updatedAt: now + 6000,
+        },
+      },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}/member_details/${m2Doc.memberId}`,
+        data: { ...m2Doc, finalTotal: 1000, updatedAt: now + 6000 },
+      },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 18, 19 & 20 - Payer capability proof, status/destination edits pass while member escalation & bill tampering are denied');
 }
 
 async function runExpressionBudgetAudit(firestoreRules: string) {
@@ -1454,16 +1827,23 @@ async function runExpressionBudgetAudit(firestoreRules: string) {
   }
   walk(parsed.services.tree);
 
-  const hubCreateMax =
-    13 +
-    10 +
-    fns.isValidPaymentHub +
-    fns.isValidShareToken +
+  const hubListsMax =
     (fns.isValidMembersSummaryList + fns.isValidMemberSummary + 3 * fns.isValidMemberSummaryTail) +
-    (fns.isValidReceiptsMetaList + fns.isValidReceiptMeta + 3 * fns.isValidReceiptMetaTail) +
     (fns.isValidBankAccountList + fns.isValidBankAccount + 2 * fns.isValidBankAccountTail) +
     (fns.isValidEWalletList + fns.isValidEWallet + 1 * fns.isValidBankAccountTail);
+  const hubCoreMax =
+    fns.isValidPaymentHubCore +
+    fns.isValidShareToken +
+    (fns.isValidReceiptsMetaList + fns.isValidReceiptMeta + 3 * fns.isValidReceiptMetaTail);
+  const hubCreateMax = 13 + 10 + (fns.isValidPaymentHub || 0) + hubCoreMax + hubListsMax;
   const hubUpdateMax = hubCreateMax + 55;
+  const hubPayerUpdateMax =
+    13 +
+    45 +
+    hubListsMax +
+    (fns.isHubPayerSession || 0) +
+    (fns.isMembersSummaryCorePreserved || 0) +
+    4 * (fns.isMemberSummaryCoreSame || 0);
   const detailCreateMax =
     13 +
     10 +
@@ -1492,10 +1872,11 @@ async function runExpressionBudgetAudit(firestoreRules: string) {
 
   assert.ok(hubCreateMax <= 850, `hubCreateMax (${hubCreateMax}) exceeds 850 safety cap`);
   assert.ok(hubUpdateMax <= 900, `hubUpdateMax (${hubUpdateMax}) exceeds 900 safety cap`);
+  assert.ok(hubPayerUpdateMax <= 750, `hubPayerUpdateMax (${hubPayerUpdateMax}) exceeds 750 safety cap`);
   assert.ok(detailCreateMax <= 750, `detailCreateMax (${detailCreateMax}) exceeds 750 safety cap`);
   assert.ok(sessMax <= 850, `sessMax (${sessMax}) exceeds 850 safety cap`);
   console.log(
-    `PASS: Expression budget audit (hubCreateMax=${hubCreateMax}, hubUpdateMax=${hubUpdateMax}, detailCreateMax=${detailCreateMax}, sessMax=${sessMax})`
+    `PASS: Expression budget audit (hubCreateMax=${hubCreateMax}, hubUpdateMax=${hubUpdateMax}, hubPayerUpdateMax=${hubPayerUpdateMax}, detailCreateMax=${detailCreateMax}, sessMax=${sessMax})`
   );
 }
 

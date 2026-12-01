@@ -21,6 +21,7 @@ import {
   onValue as rtdbOnValue,
   type Database,
 } from 'firebase/database';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   db,
@@ -46,6 +47,7 @@ import {
   MAX_STORAGE_IMAGE_BYTES,
 } from './receiptImageStore';
 import { calculateSessionBill } from './calculationEngine';
+import { generateMemberPaymentQris } from './qrisEngine';
 import { DEFAULT_PUBLIC_HUB_ORIGIN, isAiStudioPreviewHost } from '../utils/hubRoute';
 import {
   createResilientPublicHubSubscription,
@@ -70,11 +72,16 @@ import {
   resolveProofVerificationLifecycle,
   VISITOR_AI_GRACE_WINDOW_MS,
   PROOF_ADVISORY_DISCLAIMER,
+  PAYER_KEY_REGEX,
   type ExistingProofSummaryForCheck,
 } from '../../server/paymentHubHelpers';
 export { resolveProofVerificationLifecycle, VISITOR_AI_GRACE_WINDOW_MS };
 import {
+  BankAccount,
   BillSession,
+  EWalletAccount,
+  PayerAccessState,
+  PayerHubMethodsConfig,
   PaymentStatus,
   ProofAnalysisHistoryEntry,
   ProofReviewStatus,
@@ -183,6 +190,16 @@ export function getConfiguredPublicHubOrigin(
   return null;
 }
 
+export function generatePayerKey(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 export function buildPublicHubUrl(shareToken: string, originOverride?: string | null): string {
   const cleanOrigin = originOverride ? String(originOverride).replace(/\/+$/, '') : '';
   if (cleanOrigin) return `${cleanOrigin}/?hub=${encodeURIComponent(shareToken)}`;
@@ -190,6 +207,191 @@ export function buildPublicHubUrl(shareToken: string, originOverride?: string | 
   if (configuredOrigin) return `${configuredOrigin}/?hub=${encodeURIComponent(shareToken)}`;
   if (typeof window === 'undefined') return `/?hub=${encodeURIComponent(shareToken)}`;
   return `${window.location.origin}/?hub=${encodeURIComponent(shareToken)}`;
+}
+
+export function buildPayerHubUrl(
+  shareToken: string,
+  payerKey: string,
+  originOverride?: string | null
+): string {
+  const baseUrl = buildPublicHubUrl(shareToken, originOverride);
+  if (!payerKey || !PAYER_KEY_REGEX.test(payerKey)) return baseUrl;
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${separator}payer=${encodeURIComponent(payerKey)}`;
+}
+
+export function reconcileHubUpdatesIntoSession(params: {
+  session: BillSession;
+  hubSummary?: PublicPaymentHubSummary | null;
+  methodsConfig?: PayerHubMethodsConfig | null;
+  isClosed?: boolean | null;
+  now?: number;
+}): { changed: boolean; session: BillSession } {
+  const { session, hubSummary, methodsConfig, isClosed } = params;
+  const now = params.now ?? Date.now();
+  let changed = false;
+
+  let nextPaymentStatuses = session.paymentStatuses ? { ...session.paymentStatuses } : {};
+  let nextBankAccounts = session.bankAccounts;
+  let nextEWallets = session.eWallets;
+  let nextSelectedBankIds = session.selectedBankAccountIds;
+  let nextSelectedWalletIds = session.selectedEWalletIds;
+  let nextBankPaymentInfo = session.bankPaymentInfo;
+  let nextMerchantQrisPayload = session.merchantQrisPayload;
+  let nextMerchantQrisName = session.merchantQrisName;
+  let nextIncludeQris = session.includeQris;
+  let nextPaymentHub = session.paymentHub ? { ...session.paymentHub } : undefined;
+
+  const sessionHubUpdatedAt = session.paymentHub?.updatedAt || session.updatedAt || 0;
+
+  if (hubSummary && Array.isArray(hubSummary.membersSummary)) {
+    for (const m of hubSummary.membersSummary) {
+      if (!m || !m.memberId) continue;
+      if (session.payerMemberId && m.memberId === session.payerMemberId) {
+        if (nextPaymentStatuses[m.memberId] !== 'manually_paid') {
+          nextPaymentStatuses[m.memberId] = 'manually_paid';
+          changed = true;
+        }
+        continue;
+      }
+      const existingStatus = nextPaymentStatuses[m.memberId] || 'unpaid';
+      if (m.paymentStatus && m.paymentStatus !== existingStatus) {
+        if (hubSummary.updatedAt >= sessionHubUpdatedAt) {
+          nextPaymentStatuses[m.memberId] = m.paymentStatus;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const incomingConfigUpdatedAt = Math.max(
+    hubSummary?.updatedAt || 0,
+    methodsConfig?.updatedAt || 0
+  );
+
+  if (incomingConfigUpdatedAt > sessionHubUpdatedAt) {
+    if (methodsConfig) {
+      const targetBanks = Array.isArray(methodsConfig.bankAccounts)
+        ? methodsConfig.bankAccounts
+        : [];
+      const targetWallets = Array.isArray(methodsConfig.eWallets)
+        ? methodsConfig.eWallets
+        : [];
+      const banksChanged =
+        JSON.stringify(targetBanks) !== JSON.stringify(session.bankAccounts || []);
+      const walletsChanged =
+        JSON.stringify(targetWallets) !== JSON.stringify(session.eWallets || []);
+      const qrisPayloadNext = methodsConfig.staticQrisPayload || '';
+      const qrisNameNext = methodsConfig.qrisMerchantName || session.merchantQrisName;
+      const includeQrisNext = Boolean(methodsConfig.includeQris && qrisPayloadNext);
+
+      if (banksChanged) {
+        nextBankAccounts = targetBanks;
+        nextSelectedBankIds = targetBanks.map((b) => b.id);
+        changed = true;
+      }
+      if (walletsChanged) {
+        nextEWallets = targetWallets;
+        nextSelectedWalletIds = targetWallets.map((w) => w.id);
+        changed = true;
+      }
+      if (banksChanged || walletsChanged) {
+        nextBankPaymentInfo = StorageService.formatPaymentSummary(
+          nextBankAccounts || [],
+          nextEWallets || []
+        );
+      }
+      if (qrisPayloadNext !== (session.merchantQrisPayload || '')) {
+        nextMerchantQrisPayload = qrisPayloadNext;
+        changed = true;
+      }
+      if ((qrisNameNext || '') !== (session.merchantQrisName || '')) {
+        nextMerchantQrisName = qrisNameNext || undefined;
+        changed = true;
+      }
+      if (includeQrisNext !== Boolean(session.includeQris)) {
+        nextIncludeQris = includeQrisNext;
+        changed = true;
+      }
+    } else if (hubSummary) {
+      const targetBanks = Array.isArray(hubSummary.bankAccounts) ? hubSummary.bankAccounts : [];
+      const targetWallets = Array.isArray(hubSummary.eWallets) ? hubSummary.eWallets : [];
+      const banksChanged =
+        JSON.stringify(targetBanks) !== JSON.stringify(session.bankAccounts || []);
+      const walletsChanged =
+        JSON.stringify(targetWallets) !== JSON.stringify(session.eWallets || []);
+      if (banksChanged) {
+        nextBankAccounts = targetBanks;
+        nextSelectedBankIds = targetBanks.map((b) => b.id);
+        changed = true;
+      }
+      if (walletsChanged) {
+        nextEWallets = targetWallets;
+        nextSelectedWalletIds = targetWallets.map((w) => w.id);
+        changed = true;
+      }
+      if (banksChanged || walletsChanged) {
+        nextBankPaymentInfo = StorageService.formatPaymentSummary(
+          nextBankAccounts || [],
+          nextEWallets || []
+        );
+      }
+      if (Boolean(hubSummary.hasQris) !== Boolean(session.includeQris)) {
+        nextIncludeQris = Boolean(hubSummary.hasQris);
+        changed = true;
+      }
+      if (
+        hubSummary.qrisMerchantName &&
+        hubSummary.qrisMerchantName !== session.merchantQrisName
+      ) {
+        nextMerchantQrisName = hubSummary.qrisMerchantName;
+        changed = true;
+      }
+    }
+  }
+
+  if (typeof isClosed === 'boolean' && nextPaymentHub && Boolean(nextPaymentHub.isClosed) !== isClosed) {
+    nextPaymentHub = buildClosedSessionConfig(nextPaymentHub, isClosed, now);
+    changed = true;
+  }
+
+  if (!changed) {
+    return { changed: false, session };
+  }
+
+  const maxRemoteUpdatedAt = Math.max(
+    now,
+    hubSummary?.updatedAt || 0,
+    methodsConfig?.updatedAt || 0,
+    nextPaymentHub?.updatedAt || 0
+  );
+
+  if (nextPaymentHub) {
+    nextPaymentHub = {
+      ...nextPaymentHub,
+      updatedAt: maxRemoteUpdatedAt,
+      lastSyncedAt: now,
+    };
+  }
+
+  return {
+    changed: true,
+    session: {
+      ...session,
+      paymentStatuses: nextPaymentStatuses,
+      bankAccounts: nextBankAccounts,
+      eWallets: nextEWallets,
+      selectedBankAccountIds: nextSelectedBankIds,
+      selectedEWalletIds: nextSelectedWalletIds,
+      bankPaymentInfo: nextBankPaymentInfo,
+      merchantQrisPayload: nextMerchantQrisPayload,
+      merchantQrisName: nextMerchantQrisName,
+      includeQris: nextIncludeQris,
+      paymentHub: nextPaymentHub,
+      updatedAt: now,
+      syncState: 'synced',
+    },
+  };
 }
 
 export interface PublicOriginStatus {
@@ -3159,6 +3361,9 @@ let activeBackgroundHubSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const PaymentHubService = {
   buildPublicHubUrl,
+  buildPayerHubUrl,
+  generatePayerKey,
+  reconcileHubUpdatesIntoSession,
   getConfiguredPublicHubOrigin,
 
   async checkPublicOriginStatus(): Promise<PublicOriginStatus> {
@@ -3387,12 +3592,18 @@ export const PaymentHubService = {
         }
       };
 
+      const resolvedPayerKey =
+        existingConfig?.payerKey && PAYER_KEY_REGEX.test(existingConfig.payerKey)
+          ? existingConfig.payerKey
+          : generatePayerKey();
+
       const sessionDraft: BillSession = {
         ...session,
         userId: user.uid,
         userEmail: user.email || session.userEmail,
         paymentHub: {
           shareToken,
+          payerKey: resolvedPayerKey,
           isActive,
           ...(existingConfig?.isClosed ? { isClosed: true } : {}),
           ...(existingConfig?.isClosed && existingConfig.closedAt
@@ -3864,12 +4075,135 @@ export const PaymentHubService = {
         throw new Error(formatPaymentHubError(err, 'Menyimpan Payment Hub ke Firestore'));
       }
 
+      options?.onStage?.('Mengaktifkan akses Payer khusus...');
+      const resolvedMethodsSnapshot = StorageService.resolveSessionPaymentMethods(sessionWithHub);
+      const payerStaticQris =
+        resolvedMethodsSnapshot.qrisPayload &&
+        resolvedMethodsSnapshot.qrisPayload.length <= 1024
+          ? resolvedMethodsSnapshot.qrisPayload
+          : null;
+      const payerConfigPayload: PayerHubMethodsConfig = {
+        shareToken,
+        ownerUid: user.uid,
+        staticQrisPayload: payerStaticQris,
+        qrisMerchantName: hubSummary.qrisMerchantName || null,
+        includeQris: Boolean(resolvedMethodsSnapshot.includeQris && payerStaticQris),
+        bankAccounts: hubSummary.bankAccounts,
+        eWallets: hubSummary.eWallets,
+        updatedAt: now,
+      };
+
+      const payerCredentialWrites: FirestoreRestCommitWrite[] = [
+        {
+          update: {
+            name: getFirestoreRestDocName([
+              PAYMENT_HUBS_COLLECTION,
+              shareToken,
+              'payer_secret',
+              'credential',
+            ]),
+            fields: buildFirestoreRestFields({
+              ownerUid: user.uid,
+              shareToken,
+              payerKey: resolvedPayerKey,
+              updatedAt: now,
+            }),
+          },
+        },
+        {
+          update: {
+            name: getFirestoreRestDocName([
+              PAYMENT_HUBS_COLLECTION,
+              shareToken,
+              'payer_capabilities',
+              resolvedPayerKey,
+            ]),
+            fields: buildFirestoreRestFields({
+              ownerUid: user.uid,
+              shareToken,
+              payerKey: resolvedPayerKey,
+              updatedAt: now,
+            }),
+          },
+        },
+        {
+          update: {
+            name: getFirestoreRestDocName([
+              PAYMENT_HUBS_COLLECTION,
+              shareToken,
+              'payer_config',
+              'methods',
+            ]),
+            fields: buildFirestoreRestFields(payerConfigPayload as any),
+          },
+        },
+      ];
+
+      try {
+        if (canUseRest && idToken) {
+          await firestoreRestCommitWrites({
+            writes: payerCredentialWrites,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'menyimpan kredensial Payer Link',
+          });
+        } else {
+          const payerBatch = writeBatch(db);
+          payerBatch.set(
+            doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_secret', 'credential'),
+            {
+              ownerUid: user.uid,
+              shareToken,
+              payerKey: resolvedPayerKey,
+              updatedAt: now,
+            }
+          );
+          payerBatch.set(
+            doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_capabilities', resolvedPayerKey),
+            {
+              ownerUid: user.uid,
+              shareToken,
+              payerKey: resolvedPayerKey,
+              updatedAt: now,
+            }
+          );
+          payerBatch.set(
+            doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
+            payerConfigPayload
+          );
+          await withTimeout(payerBatch.commit(), 10000, 'menyimpan kredensial Payer Link');
+        }
+      } catch (payerCredErr: any) {
+        console.warn('[PaymentHub] Gagal menyimpan kredensial Payer di Firestore:', payerCredErr?.message);
+      }
+
+      // Sync RTDB payer key flag (non-blocking if user hasn't pasted updated database.rules.json yet)
+      writeRtdbJsonFast({
+        path: `hub_payer_keys/${user.uid}/${shareToken}`,
+        payload: {
+          key: resolvedPayerKey,
+          enabled: Boolean(isActive),
+          updatedAt: now,
+        },
+        idToken,
+        timeoutMs: 6000,
+        stageLabel: 'menyimpan kunci Payer di Realtime Database',
+      }).catch((rtdbKeyErr: any) => {
+        if (isRtdbPermissionDeniedError(rtdbKeyErr)) {
+          options?.onWarning?.(
+            'Aturan Realtime Database masih versi lama. Perbarui database.rules.json di Firebase Console agar Payer dapat meninjau bukti & menutup sesi.'
+          );
+        }
+      });
+
       options?.onStage?.('Menyimpan tautan ke sesi Anda...');
       const finalizedAt = Date.now();
       const finalSession: BillSession = {
         ...sessionWithHub,
         paymentHub: {
           ...sessionWithHub.paymentHub!,
+          payerKey: resolvedPayerKey,
           lastSyncedAt: finalizedAt,
           updatedAt: finalizedAt,
         },
@@ -4216,6 +4550,48 @@ export const PaymentHubService = {
     }
   },
 
+  // Real-time lightweight pointer stream for hub_proof_refs (zero image blobs; drives live verification counts)
+  subscribeHubProofRefs(
+    ownerUid: string,
+    shareToken: string,
+    onRefs: (refs: Record<string, PublicProofRef>) => void
+  ): () => void {
+    if (!ownerUid || !isValidShareTokenFormat(shareToken)) {
+      onRefs({});
+      return () => {};
+    }
+    let destroyed = false;
+    let unsubscribeRtdb: (() => void) | undefined;
+
+    resolveActiveRtdb()
+      .then((activeRtdb) => {
+        if (destroyed) return;
+        const refsRoot = rtdbRef(activeRtdb, `hub_proof_refs/${ownerUid}/${shareToken}`);
+        unsubscribeRtdb = rtdbOnValue(
+          refsRoot,
+          (snap) => {
+            if (destroyed) return;
+            const raw = snap.exists() ? snap.val() : null;
+            onRefs(normalizePublicProofRefsMap(raw));
+          },
+          () => {
+            if (!destroyed) {
+              // Fall back gracefully without breaking public hub view
+              void this.fetchPublicProofRefsForHub(ownerUid, shareToken).then((refs) => {
+                if (!destroyed) onRefs(refs);
+              });
+            }
+          }
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      destroyed = true;
+      if (unsubscribeRtdb) unsubscribeRtdb();
+    };
+  },
+
   // On-demand single-leaf RTDB read of ONLY imageDataUrl when visitor clicks "Lihat Bukti Pembayaran"
   async fetchPublicMemberProofImageDataUrl(
     ownerUid: string,
@@ -4248,12 +4624,14 @@ export const PaymentHubService = {
 
     let dataUrl = '';
     let restResolved = false;
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
 
-    if (typeof fetch === 'function' && rtdbBase) {
+    if (typeof fetch === 'function' && rtdbBase && idToken) {
       try {
         const res = await rtdbRestGetJson<string>({
           rtdbBaseUrl: rtdbBase,
           path: leafPath,
+          idToken,
           timeoutMs: 10000,
           stageLabel: 'memuat gambar bukti pembayaran',
         });
@@ -4456,6 +4834,103 @@ export const PaymentHubService = {
     if (list.length === 0) return null;
     list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
     return list[0];
+  },
+
+  // Real-time subscription to the visitor's own uploaded proofs for the selected member (passive auth; never triggers signInAnonymously)
+  subscribeVisitorLatestProofForMember(
+    ownerUid: string,
+    shareToken: string,
+    memberId: string,
+    visitorUidOverride: string | null | undefined,
+    onProof: (proof: TransferProofSubmission | null) => void
+  ): () => void {
+    if (!ownerUid || !isValidShareTokenFormat(shareToken) || !memberId) {
+      return () => {};
+    }
+
+    let destroyed = false;
+    let unsubscribeRtdb: (() => void) | undefined;
+    let unsubscribeAuth: (() => void) | undefined;
+    let attachedUid = '';
+
+    const attachForUid = (uid: string) => {
+      if (destroyed || !uid || uid === attachedUid) return;
+      attachedUid = uid;
+      if (unsubscribeRtdb) {
+        unsubscribeRtdb();
+        unsubscribeRtdb = undefined;
+      }
+
+      resolveActiveRtdb()
+        .then((activeRtdb) => {
+          if (destroyed || attachedUid !== uid) return;
+          const visitorSlotsRef = rtdbRef(
+            activeRtdb,
+            `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${uid}`
+          );
+          unsubscribeRtdb = rtdbOnValue(
+            visitorSlotsRef,
+            (snap) => {
+              if (destroyed) return;
+              if (!snap.exists()) {
+                onProof(null);
+                return;
+              }
+              const rawSlots = snap.val();
+              if (!rawSlots || typeof rawSlots !== 'object') {
+                onProof(null);
+                return;
+              }
+              const list: TransferProofSubmission[] = [];
+              for (const [slotId, item] of Object.entries(rawSlots as Record<string, any>)) {
+                if (!item || typeof item !== 'object' || !item.proofId) continue;
+                let parsedReport: ProofVerificationReport | null = null;
+                if (typeof item.verificationReportJson === 'string' && item.verificationReportJson.trim()) {
+                  try {
+                    parsedReport = JSON.parse(item.verificationReportJson) as ProofVerificationReport;
+                  } catch {}
+                }
+                list.push({
+                  ...(item as TransferProofSubmission),
+                  memberId: item.memberId || memberId,
+                  visitorUid: item.visitorUid || uid,
+                  slotId: item.slotId || slotId,
+                  aiHintStatus: item.aiHintStatus || 'not_requested',
+                  verificationReport: parsedReport || item.verificationReport || null,
+                });
+              }
+              if (list.length === 0) {
+                onProof(null);
+                return;
+              }
+              list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+              onProof(list[0]);
+            },
+            () => {}
+          );
+        })
+        .catch(() => {});
+    };
+
+    const initialUid = visitorUidOverride || auth.currentUser?.uid || '';
+    if (initialUid) {
+      attachForUid(initialUid);
+    }
+    if (!visitorUidOverride) {
+      try {
+        unsubscribeAuth = onAuthStateChanged(auth, (u) => {
+          if (u?.uid) {
+            attachForUid(u.uid);
+          }
+        });
+      } catch {}
+    }
+
+    return () => {
+      destroyed = true;
+      if (unsubscribeAuth) unsubscribeAuth();
+      if (unsubscribeRtdb) unsubscribeRtdb();
+    };
   },
 
   // Zero-AI HMAC verification call from NanSplit owner to confirm visitor-persisted verificationReportJson wasn't tampered
@@ -5960,6 +6435,22 @@ export const PaymentHubService = {
             );
           });
         }
+
+        // Best-effort disable RTDB payer key entry
+        writeRtdbJsonFast({
+          path: `hub_payer_keys/${user.uid}/${token}`,
+          payload: {
+            key:
+              session.paymentHub?.payerKey && PAYER_KEY_REGEX.test(session.paymentHub.payerKey)
+                ? session.paymentHub.payerKey
+                : generatePayerKey(),
+            enabled: false,
+            updatedAt: now,
+          },
+          idToken,
+          timeoutMs: 5000,
+          stageLabel: 'menonaktifkan kunci Payer di Realtime Database',
+        }).catch(() => {});
       }
     }
 
@@ -6178,6 +6669,1138 @@ export const PaymentHubService = {
     );
 
     return { deactivatedTokens: tokensToDeactivate };
+  },
+
+  // =========================================================================
+  // PAYER LINK AUTHORIZATION & MANAGEMENT APIS
+  // =========================================================================
+
+  async verifyAndRegisterPayerAccess(
+    shareToken: string,
+    ownerUid: string,
+    payerKey: string
+  ): Promise<PayerAccessState> {
+    if (!isValidShareTokenFormat(shareToken) || !PAYER_KEY_REGEX.test(payerKey || '')) {
+      return {
+        status: 'rejected',
+        payerKey: null,
+        reason: 'Format kunci Payer Link tidak valid.',
+      };
+    }
+
+    try {
+      const authUser =
+        auth.currentUser ||
+        (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+          throw new Error(formatPaymentHubError(err, 'Autentikasi sesi Payer'));
+        }));
+      const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+      if (!authUser || !idToken) {
+        return {
+          status: 'error',
+          payerKey,
+          reason: 'Gagal mendapatkan token autentikasi sementara untuk verifikasi Payer.',
+        };
+      }
+      const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+      // 1. Verify capability document via Firestore REST GET with caller JWT (no enumeration allowed)
+      let capValid = false;
+      try {
+        const capDoc = await firestoreRestGetDocByPath({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_capabilities', payerKey],
+          idToken,
+          appCheckToken,
+          timeoutMs: 8000,
+          stageLabel: 'memverifikasi akses Payer Link',
+        });
+        if (capDoc) {
+          const capKey = extractRestStringField(capDoc.fields, 'payerKey');
+          capValid = capKey === payerKey;
+        }
+      } catch (capErr: any) {
+        if (capErr?.code === 'permission-denied' || capErr?.code === 'not-found') {
+          return {
+            status: 'rejected',
+            payerKey: null,
+            reason:
+              'Link Payer tidak valid, sudah kedaluwarsa, atau pemilik perlu melakukan sinkronisasi Payment Hub ulang.',
+          };
+        }
+        throw capErr;
+      }
+
+      if (!capValid) {
+        return {
+          status: 'rejected',
+          payerKey: null,
+          reason:
+            'Kunci Payer tidak ditemukan atau sudah dicabut oleh pemilik tagihan.',
+        };
+      }
+
+      const grantedAt = Date.now();
+      const sessionDocFields = buildFirestoreRestFields({
+        shareToken,
+        payerKey,
+        visitorUid: authUser.uid,
+        grantedAt,
+      });
+
+      // 2. Register Firestore payer_sessions/{visitorUid} (strictly validated against payer_secret/credential)
+      try {
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_sessions', authUser.uid],
+          fields: sessionDocFields,
+          updateMaskPaths: ['shareToken', 'payerKey', 'visitorUid', 'grantedAt'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 8000,
+          requireExists: false,
+          stageLabel: 'mendaftarkan sesi Payer di Firestore',
+        });
+      } catch (sessErr: any) {
+        if (sessErr?.code === 'permission-denied') {
+          return {
+            status: 'rejected',
+            payerKey: null,
+            reason: 'Kredensial Payer Link ditolak oleh aturan keamanan Firestore.',
+          };
+        }
+        await withTimeout(
+          setDoc(
+            doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_sessions', authUser.uid),
+            { shareToken, payerKey, visitorUid: authUser.uid, grantedAt }
+          ),
+          8000,
+          'mendaftarkan sesi Payer'
+        );
+      }
+
+      // 3. Register RTDB payer session for reading/reviewing proofs & closing session
+      let rtdbWarning: string | null = null;
+      if (ownerUid) {
+        try {
+          await writeRtdbJsonFast({
+            path: `hub_payer_sessions/${ownerUid}/${shareToken}/${payerKey}/${authUser.uid}`,
+            payload: true,
+            idToken,
+            timeoutMs: 7000,
+            stageLabel: 'mendaftarkan sesi Payer di Realtime Database',
+          });
+        } catch (rtdbErr: any) {
+          if (isRtdbPermissionDeniedError(rtdbErr)) {
+            rtdbWarning =
+              'Beberapa aksi RTDB (lihat seluruh bukti masuk / tutup sesi) membutuhkan pembaruan database.rules.json di Firebase Console.';
+          } else {
+            rtdbWarning =
+              'Koneksi Realtime Database tertunda; status pembayaran tetap dapat dikelola.';
+          }
+        }
+      }
+
+      return {
+        status: 'authorized',
+        payerKey,
+        reason: null,
+        warning: rtdbWarning,
+      };
+    } catch (err: any) {
+      return {
+        status: 'error',
+        payerKey,
+        reason: formatPaymentHubError(err, 'Memverifikasi akses Payer Link'),
+      };
+    }
+  },
+
+  async fetchPayerMethodsConfig(shareToken: string): Promise<PayerHubMethodsConfig | null> {
+    if (!isValidShareTokenFormat(shareToken)) return null;
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!idToken) return null;
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+    try {
+      const restDoc = await firestoreRestGetDocByPath({
+        docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
+        idToken,
+        appCheckToken,
+        timeoutMs: 8000,
+        stageLabel: 'membaca konfigurasi metode pembayaran Payer',
+      });
+      if (!restDoc) return null;
+      const raw = fromFirestoreRestValue({ mapValue: { fields: restDoc.fields } });
+      if (!raw || typeof raw !== 'object') return null;
+      return {
+        shareToken: typeof raw.shareToken === 'string' ? raw.shareToken : shareToken,
+        ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid : '',
+        staticQrisPayload: typeof raw.staticQrisPayload === 'string' ? raw.staticQrisPayload : null,
+        qrisMerchantName: typeof raw.qrisMerchantName === 'string' ? raw.qrisMerchantName : null,
+        includeQris: Boolean(raw.includeQris),
+        bankAccounts: Array.isArray(raw.bankAccounts) ? raw.bankAccounts : [],
+        eWallets: Array.isArray(raw.eWallets) ? raw.eWallets : [],
+        updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
+      };
+    } catch {
+      try {
+        const snap = await withTimeout(
+          getDoc(doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods')),
+          8000,
+          'membaca konfigurasi metode pembayaran'
+        );
+        return snap.exists() ? (snap.data() as PayerHubMethodsConfig) : null;
+      } catch {
+        return null;
+      }
+    }
+  },
+
+  subscribePayerProofs(
+    ownerUid: string,
+    shareToken: string,
+    onProofs: (proofs: TransferProofSubmission[]) => void,
+    onError?: (message: string) => void
+  ): () => void {
+    if (!ownerUid || !isValidShareTokenFormat(shareToken)) {
+      return () => {};
+    }
+    let destroyed = false;
+    let unsubscribeRtdb: (() => void) | undefined;
+    let seq = 0;
+
+    resolveActiveRtdb()
+      .then((activeRtdb) => {
+        if (destroyed) return;
+        const proofsRootRef = rtdbRef(activeRtdb, `hub_proofs/${ownerUid}/${shareToken}`);
+        unsubscribeRtdb = rtdbOnValue(
+          proofsRootRef,
+          (snap) => {
+            if (destroyed) return;
+            const curSeq = ++seq;
+            const rawTree = snap.exists() ? snap.val() : null;
+            this._hydrateProofsTree(ownerUid, shareToken, rawTree)
+              .then((list) => {
+                if (!destroyed && curSeq === seq) {
+                  onProofs(list);
+                }
+              })
+              .catch(() => {});
+          },
+          (err) => {
+            if (!destroyed && onError) {
+              onError(formatPaymentHubError(err, 'Memuat bukti transfer di Mode Payer'));
+            }
+          }
+        );
+      })
+      .catch((err) => {
+        if (!destroyed && onError) {
+          onError(formatPaymentHubError(err, 'Memuat bukti transfer di Mode Payer'));
+        }
+      });
+
+    return () => {
+      destroyed = true;
+      if (unsubscribeRtdb) unsubscribeRtdb();
+    };
+  },
+
+  async reviewProofAsPayer(
+    ownerUid: string,
+    shareToken: string,
+    proof: TransferProofSubmission,
+    decision: Exclude<ProofReviewStatus, 'pending_review'>,
+    reviewNote?: string
+  ): Promise<TransferProofSubmission> {
+    const user =
+      auth.currentUser ||
+      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+      }));
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!user || !idToken) {
+      throw new Error('Sesi Payer tidak aktif. Muat ulang link Payer Anda.');
+    }
+
+    const activeRtdb = await resolveActiveRtdb().catch((err) => {
+      throw new Error(formatPaymentHubError(err, 'Menyimpan review bukti'));
+    });
+
+    const cleanNote = reviewNote?.trim() ? reviewNote.trim().slice(0, 300) : null;
+    const reviewedAt = Date.now();
+    const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+    const patch: Record<string, any> = {
+      status: decision,
+      reviewedByUid: user.uid,
+      reviewedAt,
+      reviewNote: cleanNote,
+    };
+
+    let updatedViaRest = false;
+    if (idToken && cachedActiveRtdbUrl) {
+      try {
+        await rtdbRestPatchJson({
+          rtdbBaseUrl: cachedActiveRtdbUrl,
+          path: rtdbPath,
+          payload: patch,
+          idToken,
+          timeoutMs: 8000,
+          stageLabel: 'menyimpan review bukti transfer',
+        });
+        updatedViaRest = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError) {
+          throw new Error(formatPaymentHubError(restErr, 'Menyimpan review bukti'));
+        }
+      }
+    }
+
+    if (!updatedViaRest) {
+      const slotRef = rtdbRef(activeRtdb, rtdbPath);
+      await withTimeout(rtdbUpdate(slotRef, patch), 10000, 'menyimpan review bukti transfer').catch(
+        (err) => {
+          throw new Error(formatPaymentHubError(err, 'Menyimpan review bukti'));
+        }
+      );
+    }
+
+    await writePublicProofRefBestEffort({
+      ownerUid,
+      shareToken,
+      memberId: proof.memberId,
+      proofRef: buildPublicProofRefPayload({
+        proofId: proof.proofId,
+        visitorUid: proof.visitorUid,
+        slotId: proof.slotId,
+        status: decision,
+        submittedAt: proof.submittedAt || reviewedAt,
+      }),
+      idToken,
+    });
+
+    return {
+      ...proof,
+      status: decision,
+      reviewedByUid: user.uid,
+      reviewedAt,
+      reviewNote: cleanNote,
+    };
+  },
+
+  async confirmMemberPaymentStatusAsPayer(params: {
+    hub: PublicPaymentHubSummary;
+    memberId: string;
+    status: PaymentStatus;
+  }): Promise<PublicPaymentHubSummary> {
+    const { hub, memberId, status } = params;
+    const shareToken = hub.shareToken;
+    if (!isValidShareTokenFormat(shareToken)) {
+      throw new Error('Token Payment Hub tidak valid.');
+    }
+
+    const targetMember = (hub.membersSummary || []).find((m) => m.memberId === memberId);
+    if (!targetMember) {
+      throw new Error('Anggota tidak ditemukan pada tagihan ini.');
+    }
+    if (targetMember.isPayer && status !== 'manually_paid') {
+      throw new Error('Status Payer utama selalu lunas.');
+    }
+
+    const user =
+      auth.currentUser ||
+      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+      }));
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!user || !idToken) {
+      throw new Error('Sesi Payer tidak aktif. Muat ulang halaman.');
+    }
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+    const now = Date.now();
+
+    // Fetch latest hub doc so we never overwrite concurrent bank/member status updates
+    let latestHub = hub;
+    try {
+      const latestDoc = await firestoreRestGetDocByPath({
+        docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+        idToken,
+        appCheckToken,
+        timeoutMs: 8000,
+        stageLabel: 'membaca status terbaru Payment Hub',
+      });
+      if (latestDoc) {
+        const parsed = parsePublicHubSummaryFromRestFields(latestDoc.fields, shareToken);
+        if (parsed) latestHub = parsed;
+      }
+    } catch {}
+
+    const nextMembersSummary = (latestHub.membersSummary || []).map((m) =>
+      m.memberId === memberId
+        ? {
+            memberId: m.memberId,
+            name: m.name,
+            color: m.color,
+            finalTotal: m.finalTotal,
+            paymentStatus: status,
+            isPayer: Boolean(m.isPayer),
+          }
+        : {
+            memberId: m.memberId,
+            name: m.name,
+            color: m.color,
+            finalTotal: m.finalTotal,
+            paymentStatus: m.paymentStatus,
+            isPayer: Boolean(m.isPayer),
+          }
+    );
+
+    const updatedHub: PublicPaymentHubSummary = {
+      ...latestHub,
+      membersSummary: nextMembersSummary,
+      updatedAt: now,
+    };
+
+    let updatedViaRest = false;
+    if (typeof fetch === 'function') {
+      try {
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+          fields: {
+            membersSummary: toFirestoreRestValue(nextMembersSummary),
+            updatedAt: { integerValue: String(Math.trunc(now)) },
+          },
+          updateMaskPaths: ['membersSummary', 'updatedAt'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 8000,
+          requireExists: true,
+          stageLabel: 'memperbarui status lunas oleh Payer',
+        });
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', memberId],
+          fields: {
+            paymentStatus: { stringValue: status },
+            updatedAt: { integerValue: String(Math.trunc(now)) },
+          },
+          updateMaskPaths: ['paymentStatus', 'updatedAt'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 6000,
+          requireExists: true,
+          stageLabel: 'memperbarui detail status anggota',
+        }).catch(() => {});
+        updatedViaRest = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError) {
+          throw new Error(formatPaymentHubError(restErr, 'Memperbarui status pembayaran'));
+        }
+      }
+    }
+
+    if (!updatedViaRest) {
+      const hubRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken);
+      const detailRef = doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', memberId);
+      const batch = writeBatch(db);
+      batch.update(hubRef, {
+        membersSummary: nextMembersSummary,
+        updatedAt: now,
+      });
+      batch.update(detailRef, {
+        paymentStatus: status,
+        updatedAt: now,
+      });
+      await withTimeout(batch.commit(), 10000, 'memperbarui status pembayaran oleh Payer').catch(
+        (err) => {
+          throw new Error(formatPaymentHubError(err, 'Memperbarui status pembayaran'));
+        }
+      );
+    }
+
+    return updatedHub;
+  },
+
+  async setHubClosedStateAsPayer(params: {
+    ownerUid: string;
+    shareToken: string;
+    isClosed: boolean;
+    memberIds: string[];
+  }): Promise<boolean> {
+    const { ownerUid, shareToken, isClosed, memberIds } = params;
+    if (!ownerUid || !isValidShareTokenFormat(shareToken)) {
+      throw new Error('Identitas Payment Hub tidak valid.');
+    }
+
+    const user =
+      auth.currentUser ||
+      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+      }));
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!user || !idToken) {
+      throw new Error('Sesi Payer tidak aktif.');
+    }
+
+    const membersMap: Record<string, true> = isClosed
+      ? buildClosedRegistryMembersMap()
+      : (() => {
+          const map: Record<string, true> = {};
+          memberIds.slice(0, 20).forEach((mId) => {
+            if (mId && mId !== '__closed__' && mId !== '__deleted__') {
+              map[mId] = true;
+            }
+          });
+          return map;
+        })();
+
+    if (!isClosed && Object.keys(membersMap).length === 0) {
+      throw new Error('Daftar anggota tidak ditemukan untuk membuka kembali sesi.');
+    }
+
+    const now = Date.now();
+    await resolveActiveRtdb();
+    await writeRtdbJsonFast({
+      path: `hub_registry/${ownerUid}/${shareToken}/members`,
+      payload: membersMap,
+      idToken,
+      timeoutMs: 8000,
+      stageLabel: isClosed ? 'menutup sesi pembayaran' : 'membuka kembali sesi pembayaran',
+    }).catch((err) => {
+      throw new Error(formatPaymentHubError(err, 'Status Tutup Tagihan'));
+    });
+
+    writeRtdbJsonFast({
+      path: `hub_registry/${ownerUid}/${shareToken}/updatedAt`,
+      payload: now,
+      idToken,
+      timeoutMs: 6000,
+      stageLabel: 'memperbarui waktu registri',
+    }).catch(() => {});
+
+    return isClosed;
+  },
+
+  async updateHubPaymentMethodsAsPayer(params: {
+    hub: PublicPaymentHubSummary;
+    staticQrisPayload?: string | null;
+    qrisMerchantName?: string | null;
+    includeQris: boolean;
+    bankAccounts: BankAccount[];
+    eWallets: EWalletAccount[];
+  }): Promise<{ hub: PublicPaymentHubSummary; config: PayerHubMethodsConfig }> {
+    const { hub, staticQrisPayload, qrisMerchantName, includeQris } = params;
+    const shareToken = hub.shareToken;
+    if (!isValidShareTokenFormat(shareToken)) {
+      throw new Error('Token Payment Hub tidak valid.');
+    }
+
+    const user =
+      auth.currentUser ||
+      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+      }));
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!user || !idToken) {
+      throw new Error('Sesi Payer tidak aktif.');
+    }
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+    const now = Date.now();
+
+    const sanitizedBanks: BankAccount[] = (params.bankAccounts || [])
+      .slice(0, 10)
+      .map((b, idx) => ({
+        id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
+        bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
+        accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
+        accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
+        ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
+      }));
+
+    const sanitizedWallets: EWalletAccount[] = (params.eWallets || [])
+      .slice(0, 10)
+      .map((w, idx) => ({
+        id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
+        walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
+        accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
+        accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
+        ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
+      }));
+
+    const cleanQrisPayload =
+      typeof staticQrisPayload === 'string' && staticQrisPayload.trim().length > 0
+        ? staticQrisPayload.trim().slice(0, 1024)
+        : null;
+    const effectiveHasQris = Boolean(includeQris && cleanQrisPayload);
+    const cleanMerchantName = effectiveHasQris
+      ? boundedStr(qrisMerchantName || hub.qrisMerchantName, 'QRIS', 120)
+      : qrisMerchantName?.trim()
+        ? qrisMerchantName.trim().slice(0, 120)
+        : null;
+
+    // Preserve latest server membersSummary while updating bankAccounts/eWallets/hasQris/qrisMerchantName
+    let latestHub = hub;
+    try {
+      const latestDoc = await firestoreRestGetDocByPath({
+        docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+        idToken,
+        appCheckToken,
+        timeoutMs: 8000,
+        stageLabel: 'membaca ringkasan terbaru Payment Hub',
+      });
+      if (latestDoc) {
+        const parsed = parsePublicHubSummaryFromRestFields(latestDoc.fields, shareToken);
+        if (parsed) latestHub = parsed;
+      }
+    } catch {}
+
+    const safeMembersSummary = (latestHub.membersSummary || []).map((m) => ({
+      memberId: m.memberId,
+      name: m.name,
+      color: m.color,
+      finalTotal: m.finalTotal,
+      paymentStatus: m.paymentStatus,
+      isPayer: Boolean(m.isPayer),
+    }));
+
+    const nextConfig: PayerHubMethodsConfig = sanitizeForFirestore({
+      shareToken,
+      ownerUid: latestHub.ownerUid,
+      staticQrisPayload: cleanQrisPayload,
+      qrisMerchantName: cleanMerchantName,
+      includeQris: effectiveHasQris,
+      bankAccounts: sanitizedBanks,
+      eWallets: sanitizedWallets,
+      updatedAt: now,
+    });
+
+    // 1. Update payment_hubs/{shareToken} allowed Payer fields
+    const hubFieldsPatch: Record<string, any> = {
+      membersSummary: toFirestoreRestValue(safeMembersSummary),
+      bankAccounts: toFirestoreRestValue(sanitizedBanks),
+      eWallets: toFirestoreRestValue(sanitizedWallets),
+      hasQris: { booleanValue: effectiveHasQris },
+      qrisMerchantName: effectiveHasQris && cleanMerchantName
+        ? { stringValue: cleanMerchantName }
+        : { nullValue: null },
+      updatedAt: { integerValue: String(Math.trunc(now)) },
+    };
+
+    let hubPatched = false;
+    if (typeof fetch === 'function') {
+      try {
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+          fields: hubFieldsPatch,
+          updateMaskPaths: [
+            'membersSummary',
+            'bankAccounts',
+            'eWallets',
+            'hasQris',
+            'qrisMerchantName',
+            'updatedAt',
+          ],
+          idToken,
+          appCheckToken,
+          timeoutMs: 8000,
+          requireExists: true,
+          stageLabel: 'memperbarui metode pembayaran tagihan',
+        });
+        hubPatched = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError) {
+          throw new Error(formatPaymentHubError(restErr, 'Memperbarui metode pembayaran'));
+        }
+      }
+    }
+
+    if (!hubPatched) {
+      await withTimeout(
+        updateDoc(doc(db, PAYMENT_HUBS_COLLECTION, shareToken), {
+          membersSummary: safeMembersSummary,
+          bankAccounts: sanitizedBanks,
+          eWallets: sanitizedWallets,
+          hasQris: effectiveHasQris,
+          qrisMerchantName: effectiveHasQris ? cleanMerchantName : null,
+          updatedAt: now,
+        }),
+        10000,
+        'memperbarui metode pembayaran'
+      ).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Memperbarui metode pembayaran'));
+      });
+    }
+
+    // 2. Persist full Payer methods config (including staticQrisPayload) for Payer & Owner sync
+    try {
+      await firestoreRestPatchDocFields({
+        docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
+        fields: buildFirestoreRestFields(nextConfig as any),
+        updateMaskPaths: [
+          'shareToken',
+          'ownerUid',
+          'staticQrisPayload',
+          'qrisMerchantName',
+          'includeQris',
+          'bankAccounts',
+          'eWallets',
+          'updatedAt',
+        ],
+        idToken,
+        appCheckToken,
+        timeoutMs: 8000,
+        requireExists: false,
+        stageLabel: 'menyimpan konfigurasi QRIS & rekening Payer',
+      });
+    } catch {
+      await withTimeout(
+        setDoc(
+          doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
+          nextConfig
+        ),
+        8000,
+        'menyimpan konfigurasi QRIS & rekening Payer'
+      ).catch(() => {});
+    }
+
+    // 3. Regenerate dynamic per-member qrisPayload across member_details (only modifying qrisPayload & updatedAt)
+    await runWithBoundedConcurrency(safeMembersSummary, 4, async (m) => {
+      let nextMemberQris: string | null = null;
+      if (effectiveHasQris && cleanQrisPayload && !m.isPayer && m.finalTotal > 0) {
+        const res = generateMemberPaymentQris(cleanQrisPayload, m.finalTotal);
+        if (res.success && res.payload && res.payload.length <= 1024) {
+          nextMemberQris = res.payload;
+        }
+      }
+
+      try {
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', m.memberId],
+          fields: {
+            qrisPayload: nextMemberQris ? { stringValue: nextMemberQris } : { nullValue: null },
+            updatedAt: { integerValue: String(Math.trunc(now)) },
+          },
+          updateMaskPaths: ['qrisPayload', 'updatedAt'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 6000,
+          requireExists: true,
+          stageLabel: `memperbarui QRIS anggota ${m.name}`,
+        });
+      } catch {
+        await updateDoc(
+          doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', m.memberId),
+          {
+            qrisPayload: nextMemberQris,
+            updatedAt: now,
+          }
+        ).catch(() => {});
+      }
+    });
+
+    const updatedHub: PublicPaymentHubSummary = {
+      ...latestHub,
+      membersSummary: safeMembersSummary,
+      bankAccounts: sanitizedBanks,
+      eWallets: sanitizedWallets,
+      hasQris: effectiveHasQris,
+      qrisMerchantName: effectiveHasQris ? cleanMerchantName : null,
+      updatedAt: now,
+    };
+
+    return { hub: updatedHub, config: nextConfig };
+  },
+
+  async verifyProofReportAsPayer(
+    proof: TransferProofSubmission,
+    payerKey: string
+  ): Promise<boolean> {
+    if (
+      !proof?.proofId ||
+      !proof?.shareToken ||
+      !proof?.sessionId ||
+      !proof?.ownerUid ||
+      !proof?.memberId ||
+      !proof?.payloadSha256 ||
+      !proof?.verificationReportJson ||
+      !proof?.reportSignature ||
+      !/^[a-f0-9]{64}$/.test(proof.reportSignature) ||
+      !PAYER_KEY_REGEX.test(payerKey || '')
+    ) {
+      return false;
+    }
+
+    const token = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!token) return false;
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'X-Payer-Key': payerKey,
+      ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+    };
+
+    const resp = await fetchWithTimeout(
+      '/api/payment-hub/verify-proof-report',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          proofId: proof.proofId,
+          shareToken: proof.shareToken,
+          sessionId: proof.sessionId,
+          ownerUid: proof.ownerUid,
+          memberId: proof.memberId,
+          payloadSha256: proof.payloadSha256,
+          verificationReportJson: proof.verificationReportJson,
+          reportSignature: proof.reportSignature,
+          payerKey,
+        }),
+      },
+      10000,
+      'verifikasi tanda tangan laporan bukti (Payer)'
+    );
+
+    if (!resp.ok) return false;
+    const data = await resp.json().catch(() => null);
+    return Boolean(data?.success && data?.valid === true);
+  },
+
+  async requestAiVerificationAsPayer(params: {
+    ownerUid: string;
+    shareToken: string;
+    payerKey: string;
+    proof: TransferProofSubmission;
+    currency: string;
+    expectedAmount: number;
+    trigger?: 'auto' | 'manual_retry' | 'auto_sync';
+    sessionContext?: {
+      sessionName?: string;
+      billDates?: string[];
+      billCreatedAt?: number | string | null;
+      receiptDates?: string[];
+      dueDate?: string | null;
+      payerName?: string;
+      qrisMerchantName?: string;
+      bankAccounts?: Array<{ bankName: string; accountNumber: string; accountHolder: string }>;
+      eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
+    };
+    otherProofs?: TransferProofSubmission[];
+  }): Promise<TransferProofSubmission> {
+    const {
+      ownerUid,
+      shareToken,
+      payerKey,
+      proof,
+      currency,
+      expectedAmount,
+      trigger = 'manual_retry',
+      sessionContext,
+      otherProofs = [],
+    } = params;
+
+    if (!PAYER_KEY_REGEX.test(payerKey || '')) {
+      throw new Error('Kunci Payer Link tidak valid.');
+    }
+
+    const user =
+      auth.currentUser ||
+      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+      }));
+    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+    if (!user || !idToken) {
+      throw new Error('Token sesi Payer tidak tersedia.');
+    }
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+    let imageBase64 = this.getCachedProofImageDataUrl(proof);
+    if (!imageBase64) {
+      imageBase64 = await this.fetchPublicMemberProofImageDataUrl(
+        ownerUid,
+        shareToken,
+        proof.memberId,
+        {
+          proofId: proof.proofId,
+          visitorUid: proof.visitorUid,
+          slotId: proof.slotId,
+        }
+      ).catch(() => null);
+    }
+    if (!imageBase64) {
+      throw new Error('Data gambar bukti tidak tersedia di memori.');
+    }
+
+    const otherProofSummaries = otherProofs
+      .filter((p) => p.proofId !== proof.proofId)
+      .slice(0, 25)
+      .map((p) => ({
+        proofId: p.proofId,
+        memberId: p.memberId,
+        memberName: p.memberName,
+        payloadSha256: p.payloadSha256,
+        transactionReference:
+          p.verificationReport?.extracted?.transactionReference ||
+          p.verificationReport?.extracted?.referenceNumber ||
+          p.verificationReport?.extracted?.transactionId ||
+          null,
+        submittedAt: p.submittedAt,
+      }));
+
+    const persistAiStatusToRtdb = async (
+      statusToWrite: TransferProofSubmission['aiHintStatus'],
+      hintToWrite: TransferProofAiHint | null,
+      reportJsonToWrite?: string | null,
+      signatureToWrite?: string | null,
+      aiLastErrorToWrite?: string | null
+    ): Promise<void> => {
+      const activeRtdb = await resolveActiveRtdb().catch(() => null);
+      if (!activeRtdb) return;
+
+      const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+      const slotRef = rtdbRef(activeRtdb, rtdbPath);
+      const latestToken = await FirebaseService.getAuthIdToken().catch(() => idToken);
+
+      const patch: Record<string, any> = {
+        aiHintStatus: statusToWrite,
+        aiHint: hintToWrite,
+        aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
+      };
+      if (
+        typeof reportJsonToWrite === 'string' &&
+        reportJsonToWrite.length > 0 &&
+        reportJsonToWrite.length <= 45000
+      ) {
+        patch.verificationReportJson = reportJsonToWrite;
+      }
+      if (
+        typeof signatureToWrite === 'string' &&
+        /^[a-f0-9]{64}$/.test(signatureToWrite) &&
+        patch.verificationReportJson
+      ) {
+        patch.reportSignature = signatureToWrite;
+      }
+
+      const writePatch = async (payload: Record<string, any>) => {
+        if (latestToken && cachedActiveRtdbUrl) {
+          try {
+            await rtdbRestPatchJson({
+              rtdbBaseUrl: cachedActiveRtdbUrl,
+              path: rtdbPath,
+              payload,
+              idToken: latestToken,
+              timeoutMs: 8000,
+              stageLabel: 'menyimpan catatan AI ke RTDB',
+            });
+            return;
+          } catch (restErr: any) {
+            if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+              throw restErr;
+            }
+          }
+        }
+        await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+      };
+
+      await patchProofAiMetadataWithFallback({
+        fullPatch: patch,
+        writePatch,
+      }).catch(() => {});
+    };
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+      'X-Payer-Key': payerKey,
+      ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+    };
+
+    let resp: Response;
+    let data: any = {};
+    try {
+      resp = await fetchWithTimeout(
+        '/api/payment-hub/analyze-proof-hint',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            proofId: proof.proofId,
+            shareToken,
+            sessionId: proof.sessionId,
+            ownerUid,
+            memberId: proof.memberId,
+            payerKey,
+            imageBase64,
+            mimeType: 'image/jpeg',
+            currency,
+            expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
+            userConsented: true,
+            context: {
+              memberName: proof.memberName,
+              sessionName: sessionContext?.sessionName,
+              billDates: sessionContext?.billDates || [],
+              billCreatedAt: sessionContext?.billCreatedAt,
+              receiptDates: sessionContext?.receiptDates || [],
+              dueDate: sessionContext?.dueDate,
+              senderNote: proof.senderNote || undefined,
+              payerName: sessionContext?.payerName,
+              qrisMerchantName: sessionContext?.qrisMerchantName,
+              bankAccounts: sessionContext?.bankAccounts || [],
+              eWallets: sessionContext?.eWallets || [],
+              currentProofId: proof.proofId,
+              otherProofs: otherProofSummaries,
+            },
+          }),
+        },
+        55000,
+        'verifikasi AI bukti transfer oleh Payer'
+      );
+      const rawBody = await resp.text();
+      if (rawBody) {
+        data = JSON.parse(rawBody);
+      }
+    } catch (err: any) {
+      const message = err?.message || 'Gagal menjalankan analisa AI bukti transfer.';
+      await persistAiStatusToRtdb('unavailable', null, null, null, message);
+      throw new Error(message);
+    }
+
+    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
+      const message = data?.error || 'Batas permintaan analisa AI sementara tercapai.';
+      await persistAiStatusToRtdb('rate_limited', null, null, null, message);
+      throw new Error(message);
+    }
+    if (!resp.ok || !data?.success) {
+      const message = data?.error || `Analisa AI tidak tersedia (HTTP ${resp.status}).`;
+      await persistAiStatusToRtdb('unavailable', null, null, null, message);
+      throw new Error(message);
+    }
+
+    const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
+    const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
+      sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
+    const reportJson =
+      typeof data?.verificationReportJson === 'string' &&
+      data.verificationReportJson.length > 0 &&
+      data.verificationReportJson.length <= 45000
+        ? data.verificationReportJson
+        : null;
+    const reportSignature =
+      typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+        ? data.reportSignature
+        : null;
+
+    let verificationReport: ProofVerificationReport | null =
+      data?.verificationReport && typeof data.verificationReport === 'object'
+        ? (data.verificationReport as ProofVerificationReport)
+        : null;
+
+    if (verificationReport) {
+      const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(
+        proof.verificationReport?.analysisHistory
+      )
+        ? proof.verificationReport!.analysisHistory!
+        : [];
+      const entry: ProofAnalysisHistoryEntry = {
+        analyzedAt: verificationReport.analyzedAt,
+        verdict: verificationReport.verdict,
+        riskLevel:
+          verificationReport.riskLevel ||
+          (verificationReport.verdict === 'high_fraud_risk'
+            ? 'high'
+            : verificationReport.verdict === 'likely_valid'
+              ? 'low'
+              : 'medium'),
+        riskScore: verificationReport.riskScore,
+        confidenceScore: verificationReport.confidenceScore,
+        decision: verificationReport.decision || 'manual_review',
+        decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
+        trigger,
+      };
+      verificationReport = {
+        ...verificationReport,
+        analysisHistory: [...prevHistory, entry].slice(-10),
+      };
+    }
+
+    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null);
+
+    return {
+      ...proof,
+      aiHintStatus: nextAiStatus,
+      aiHint: sanitizedHint,
+      verificationReport,
+      verificationReportJson: reportJson,
+      reportSignature,
+      aiLastError: null,
+      aiInProgress: false,
+    };
+  },
+
+  subscribeOwnerHubReconciliation(params: {
+    getLatestSession: () => BillSession;
+    onReconciledUpdate: (updatedSession: BillSession) => void;
+  }): () => void {
+    const initial = params.getLatestSession();
+    const shareToken = initial.paymentHub?.shareToken || '';
+    const ownerUid = FirebaseService.getCurrentUser()?.uid || '';
+    if (!shareToken || !ownerUid || !initial.paymentHub?.isActive) {
+      return () => {};
+    }
+
+    let destroyed = false;
+    let latestHub: PublicPaymentHubSummary | null = null;
+    let latestMethods: PayerHubMethodsConfig | null = null;
+    let latestClosed: boolean | null = null;
+
+    const applyReconciliation = () => {
+      if (destroyed) return;
+      const current = params.getLatestSession();
+      if (!current.paymentHub?.shareToken || current.paymentHub.shareToken !== shareToken) return;
+      const res = reconcileHubUpdatesIntoSession({
+        session: current,
+        hubSummary: latestHub,
+        methodsConfig: latestMethods,
+        isClosed: latestClosed,
+      });
+      if (res.changed) {
+        params.onReconciledUpdate(res.session);
+        // Persist owner's session doc in background without re-triggering publishOrSyncHub
+        FirebaseService.saveSession(res.session, false).catch(() => {});
+      }
+    };
+
+    const unsubHub = onSnapshot(
+      doc(db, PAYMENT_HUBS_COLLECTION, shareToken),
+      (snap) => {
+        if (destroyed || !snap.exists()) return;
+        latestHub = snap.data() as PublicPaymentHubSummary;
+        applyReconciliation();
+      },
+      () => {}
+    );
+
+    const unsubMethods = onSnapshot(
+      doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
+      (snap) => {
+        if (destroyed || !snap.exists()) return;
+        latestMethods = snap.data() as PayerHubMethodsConfig;
+        applyReconciliation();
+      },
+      () => {}
+    );
+
+    const unsubClosed = this.subscribeHubClosedState(ownerUid, shareToken, (closed) => {
+      if (destroyed) return;
+      latestClosed = closed;
+      applyReconciliation();
+    });
+
+    return () => {
+      destroyed = true;
+      unsubHub();
+      unsubMethods();
+      unsubClosed();
+    };
   },
 };
 

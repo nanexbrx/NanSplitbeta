@@ -102,12 +102,31 @@ export type SyncState = 'local_only' | 'pending_sync' | 'synced';
 
 export interface PaymentHubConfig {
   shareToken: string;
+  payerKey?: string;
   isActive: boolean;
   isClosed?: boolean;
   closedAt?: number;
   publishedAt: number;
   updatedAt: number;
   lastSyncedAt?: number;
+}
+
+export interface PayerHubMethodsConfig {
+  shareToken: string;
+  ownerUid: string;
+  staticQrisPayload?: string | null;
+  qrisMerchantName?: string | null;
+  includeQris: boolean;
+  bankAccounts: BankAccount[];
+  eWallets: EWalletAccount[];
+  updatedAt: number;
+}
+
+export interface PayerAccessState {
+  status: 'none' | 'verifying' | 'authorized' | 'rejected' | 'error';
+  payerKey?: string | null;
+  reason?: string | null;
+  warning?: string | null;
 }
 
 export interface PublicHubMemberSummary {

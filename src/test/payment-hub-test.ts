@@ -664,6 +664,7 @@ async function runPaymentHubResilienceTests() {
     isPublicHubRoute: true,
     shareToken: validShareToken,
     memberId: 'mem_1',
+    payerKey: null,
   });
   // Even malformed or empty ?hub= MUST stay isolated in public hub route (never fall back to owner login)
   const malformedRoute = detectPublicHubRoute('https://example.run.app/?hub=bad_short');
@@ -3991,16 +3992,19 @@ async function runPublicHubRenderAndSafetyTests() {
     isPublicHubRoute: true,
     shareToken: validToken,
     memberId: null,
+    payerKey: null,
   });
   assert.deepEqual(detectPublicHubRoute(`https://nansplitbeta.vercel.app/hub/${validToken}`), {
     isPublicHubRoute: true,
     shareToken: validToken,
     memberId: null,
+    payerKey: null,
   });
   assert.deepEqual(detectPublicHubRoute('https://nansplitbeta.vercel.app/'), {
     isPublicHubRoute: false,
     shareToken: '',
     memberId: null,
+    payerKey: null,
   });
 
   console.log('ALL PUBLIC HUB RENDER, HOOK-ORDER, ERROR-BOUNDARY & ROUTE TESTS PASSED.');
@@ -4183,13 +4187,17 @@ async function runProofThumbnailAndNewTabUxTests() {
   assert.equal(hubPageSrc.includes('savedScrollYRef'), true);
   assert.equal(hubPageSrc.includes('proofViewerZoomIdx'), true);
 
-  // "Buka Tampilan Publik" opens publicUrl in new tab with noopener noreferrer, keeping Kelola Payment Hub intact
+  // "Buka Tampilan Anggota" & "Buka Mode Payer" open in new tab with noopener noreferrer, keeping Kelola Payment Hub intact
   assert.equal(manageModalSrc.includes('href={publicUrl}'), true);
+  assert.equal(manageModalSrc.includes('href={payerUrl}'), true);
   assert.equal(manageModalSrc.includes('target="_blank"'), true);
   assert.equal(manageModalSrc.includes('rel="noopener noreferrer"'), true);
-  assert.equal(manageModalSrc.includes('Buka Tampilan Publik'), true);
+  assert.equal(manageModalSrc.includes('Buka Tampilan Anggota'), true);
+  assert.equal(manageModalSrc.includes('Buka Mode Payer'), true);
+  assert.equal(manageModalSrc.includes('PAYER LINK'), true);
+  assert.equal(manageModalSrc.includes('MEMBER LINK'), true);
   assert.equal(manageModalSrc.includes('onPreviewPublicHub(shareToken)'), false);
-  assert.equal(manageModalSrc.includes('Salin URL'), true);
+  assert.equal(manageModalSrc.includes('Salin Member Link'), true);
 
   // 5. Member card expand/collapse toggle logic (unselected -> open, other -> switch, active -> collapse null)
   const { getNextSelectedMemberId } = await import('../components/PaymentHubPage');
@@ -4207,6 +4215,434 @@ async function runProofThumbnailAndNewTabUxTests() {
   console.log('ALL PROOF THUMBNAIL PREVIEW & NEW-TAB PUBLIC PREVIEW TESTS PASSED.');
 }
 
+async function runPayerAndMemberLinkTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { PAYER_KEY_REGEX } = await import('../../server/paymentHubHelpers');
+  const { detectPublicHubRoute, extractHubRouteParamsFromInput } = await import('../utils/hubRoute');
+  const {
+    generatePayerKey,
+    buildPublicHubUrl,
+    buildPayerHubUrl,
+    reconcileHubUpdatesIntoSession,
+  } = await import('../services/paymentHubService');
+
+  const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+
+  // 1. generatePayerKey produces distinct high-entropy keys matching server PAYER_KEY_REGEX
+  const keyA = generatePayerKey();
+  const keyB = generatePayerKey();
+  assert.match(keyA, PAYER_KEY_REGEX);
+  assert.match(keyB, PAYER_KEY_REGEX);
+  assert.notEqual(keyA, keyB);
+
+  // 2. Link generation separates Member Link from Payer Link without leaking payerKey
+  const memberUrl = buildPublicHubUrl(validToken, 'https://nansplitbeta.vercel.app');
+  const payerUrl = buildPayerHubUrl(validToken, keyA, 'https://nansplitbeta.vercel.app');
+  assert.equal(memberUrl, `https://nansplitbeta.vercel.app/?hub=${validToken}`);
+  assert.equal(memberUrl.includes('payer'), false);
+  assert.equal(payerUrl, `https://nansplitbeta.vercel.app/?hub=${validToken}&payer=${keyA}`);
+
+  // 3. Route detection strictly validates payerKey and rejects spoofed ?role=payer
+  const memberRoute = detectPublicHubRoute(`https://nansplitbeta.vercel.app/?hub=${validToken}`);
+  assert.equal(memberRoute.isPublicHubRoute, true);
+  assert.equal(memberRoute.shareToken, validToken);
+  assert.equal(memberRoute.payerKey, null);
+
+  const validPayerRoute = detectPublicHubRoute(
+    `https://nansplitbeta.vercel.app/?hub=${validToken}&payer=${keyA}&member=mem_2`
+  );
+  assert.equal(validPayerRoute.isPublicHubRoute, true);
+  assert.equal(validPayerRoute.shareToken, validToken);
+  assert.equal(validPayerRoute.payerKey, keyA);
+  assert.equal(validPayerRoute.memberId, 'mem_2');
+
+  const spoofRoleRoute = detectPublicHubRoute(
+    `https://nansplitbeta.vercel.app/?hub=${validToken}&role=payer`
+  );
+  assert.equal(spoofRoleRoute.isPublicHubRoute, true);
+  assert.equal(spoofRoleRoute.payerKey, null, '?role=payer must NEVER grant Payer Mode');
+
+  const { PaymentHubService } = await import('../services/paymentHubService');
+  const invalidPayerAccess = await PaymentHubService.verifyAndRegisterPayerAccess(
+    validToken,
+    'owner_1',
+    'short_fake_key'
+  );
+  assert.equal(invalidPayerAccess.status, 'rejected', 'Malformed payerKey must be rejected');
+  assert.equal(invalidPayerAccess.payerKey, null);
+
+  const extractedFromFullPayerUrl = extractHubRouteParamsFromInput(payerUrl);
+  assert.equal(extractedFromFullPayerUrl.shareToken, validToken);
+  assert.equal(extractedFromFullPayerUrl.payerKey, keyA);
+
+  // 4. Owner reconciliation reflects Payer updates cleanly without altering bill items or echoing
+  const baseOwnerSession: any = {
+    id: 'sess_sync_1',
+    name: 'Makan Tim',
+    date: '2026-12-01',
+    currency: 'IDR',
+    payerMemberId: 'mem_payer',
+    members: [
+      { id: 'mem_payer', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+      { id: 'mem_3', name: 'Citra', color: '#F59E0B' },
+    ],
+    receipts: [
+      {
+        id: 'rec_1',
+        name: 'Struk Ramen',
+        merchantName: 'Ichiran',
+        date: '2026-12-01',
+        grandTotal: 150000,
+        items: [{ id: 'itm_1', name: 'Ramen', quantity: 3, unitPrice: 50000, totalPrice: 150000, allocations: [] }],
+      },
+    ],
+    paymentStatuses: {
+      mem_payer: 'manually_paid',
+      mem_2: 'unpaid',
+      mem_3: 'unpaid',
+    },
+    includeQris: false,
+    bankAccounts: [],
+    eWallets: [],
+    syncState: 'synced',
+    paymentHub: {
+      shareToken: validToken,
+      payerKey: keyA,
+      isActive: true,
+      isClosed: false,
+      publishedAt: 1000,
+      updatedAt: 1000,
+      lastSyncedAt: 1000,
+    },
+    updatedAt: 1000,
+  };
+
+  const remoteHubUpdate: any = {
+    shareToken: validToken,
+    sessionId: 'sess_sync_1',
+    ownerUid: 'owner_1',
+    sessionName: 'Makan Tim',
+    date: '2026-12-01',
+    currency: 'IDR',
+    grandTotal: 150000,
+    isActive: true,
+    payerMemberId: 'mem_payer',
+    membersSummary: [
+      { memberId: 'mem_payer', name: 'Adnan', color: '#4F46E5', finalTotal: 50000, paymentStatus: 'unpaid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 50000, paymentStatus: 'manually_paid', isPayer: false },
+      { memberId: 'mem_3', name: 'Citra', color: '#F59E0B', finalTotal: 50000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [],
+    bankAccounts: [{ id: 'b1', bankName: 'BCA', accountNumber: '99887766', accountHolder: 'Adnan', isDefault: true }],
+    eWallets: [{ id: 'w1', walletType: 'GoPay', accountNumber: '08123456', accountHolder: 'Adnan' }],
+    hasQris: true,
+    qrisMerchantName: 'Adnan Coffee',
+    createdAt: 1000,
+    updatedAt: 5000,
+  };
+
+  const remoteMethodsConfig: any = {
+    shareToken: validToken,
+    ownerUid: 'owner_1',
+    staticQrisPayload: '0002010102115802ID5912ADNAN COFFEE6304ABCD',
+    qrisMerchantName: 'Adnan Coffee',
+    includeQris: true,
+    bankAccounts: remoteHubUpdate.bankAccounts,
+    eWallets: remoteHubUpdate.eWallets,
+    updatedAt: 5000,
+  };
+
+  const rec1 = reconcileHubUpdatesIntoSession({
+    session: baseOwnerSession,
+    hubSummary: remoteHubUpdate,
+    methodsConfig: remoteMethodsConfig,
+    isClosed: true,
+  });
+  assert.equal(rec1.changed, true);
+  assert.equal(rec1.session.paymentStatuses.mem_payer, 'manually_paid', 'Payer status stays manually_paid');
+  assert.equal(rec1.session.paymentStatuses.mem_2, 'manually_paid', 'Payer marking mem_2 Lunas syncs to Owner');
+  assert.equal(rec1.session.paymentStatuses.mem_3, 'unpaid');
+  assert.equal(rec1.session.paymentHub?.isClosed, true, 'Payer closing session syncs to Owner');
+  assert.equal(rec1.session.includeQris, true);
+  assert.equal(rec1.session.merchantQrisPayload, remoteMethodsConfig.staticQrisPayload);
+  assert.equal(rec1.session.merchantQrisName, 'Adnan Coffee');
+  assert.equal(rec1.session.bankAccounts?.length, 1);
+  assert.equal(rec1.session.eWallets?.length, 1);
+  assert.equal(rec1.session.syncState, 'synced');
+  assert.equal(rec1.session.receipts.length, 1, 'Original receipts must remain intact');
+
+  // Re-applying identical remote state must not create an echo loop
+  const rec2 = reconcileHubUpdatesIntoSession({
+    session: rec1.session,
+    hubSummary: remoteHubUpdate,
+    methodsConfig: remoteMethodsConfig,
+    isClosed: true,
+  });
+  assert.equal(rec2.changed, false);
+
+  // 5. Structural security & Rules-of-Hooks contract checks
+  const rootDir = path.resolve(process.cwd());
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  const payerDashSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
+  const payerMethodsSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentMethodsModal.tsx'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf8');
+
+  const earlyReturnIdx = hubPageSrc.indexOf("if (hubStatus === 'loading')");
+  const verifyPayerHookIdx = hubPageSrc.indexOf('verifyAndRegisterPayerAccess');
+  const subProofsHookIdx = hubPageSrc.indexOf('subscribePayerProofs');
+  assert.equal(earlyReturnIdx > 0, true);
+  assert.equal(verifyPayerHookIdx > 0 && verifyPayerHookIdx < earlyReturnIdx, true, 'Payer verification hook must stay before early returns');
+  assert.equal(subProofsHookIdx > 0 && subProofsHookIdx < earlyReturnIdx, true, 'Payer proofs hook must stay before early returns');
+  assert.equal(hubPageSrc.includes('const url = buildPublicHubUrl(shareToken);'), true, 'Copy hub link copies safe Member Link only');
+  assert.equal(payerDashSrc.includes('MODE PAYER'), true);
+  assert.equal(payerDashSrc.includes('reviewProofAsPayer'), true);
+  assert.equal(payerDashSrc.includes('confirmMemberPaymentStatusAsPayer'), true);
+  assert.equal(payerDashSrc.includes('setHubClosedStateAsPayer'), true);
+  assert.equal(payerDashSrc.includes('requestAiVerificationAsPayer'), true);
+  assert.equal(payerMethodsSrc.includes('updateHubPaymentMethodsAsPayer'), true);
+  assert.equal(serverSrc.includes('authorizeOwnerOrPayerRequest'), true);
+  assert.equal(serverSrc.includes('verifyPayerCapabilityInFirestore'), true);
+
+  console.log('ALL PAYER LINK & MEMBER LINK TESTS PASSED.');
+}
+
+async function runDistinctPayerAndMemberDashboardTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { PayerPaymentDashboard } = await import('../components/PayerPaymentDashboard');
+
+  const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
+  const payerKey = 'PqRsTuVwXyZ0123456789AbCdEfGhIjKl';
+
+  const sampleHub: any = {
+    shareToken: validToken,
+    sessionId: 'sess_distinct_1',
+    ownerUid: 'owner_distinct',
+    sessionName: 'Dinner Tim Produk',
+    date: '2026-12-01',
+    currency: 'IDR',
+    grandTotal: 300000,
+    isActive: true,
+    payerMemberId: 'mem_payer',
+    payerName: 'Adnan',
+    membersSummary: [
+      { memberId: 'mem_payer', name: 'Adnan', color: '#4F46E5', finalTotal: 100000, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 100000, paymentStatus: 'unpaid', isPayer: false },
+      { memberId: 'mem_3', name: 'Citra', color: '#F59E0B', finalTotal: 100000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [
+      { receiptId: 'rec_1', name: 'Struk Ramen', merchantName: 'Ichiran', date: '2026-12-01', grandTotal: 300000, hasImage: true },
+    ],
+    bankAccounts: [{ id: 'b1', bankName: 'BCA', accountNumber: '99887766', accountHolder: 'Adnan' }],
+    eWallets: [{ id: 'w1', walletType: 'GoPay', accountNumber: '0812345678', accountHolder: 'Adnan' }],
+    hasQris: true,
+    qrisMerchantName: 'Adnan Coffee',
+    createdAt: 1796100000000,
+    updatedAt: 1796100500000,
+  };
+
+  const sampleMemberDetail: any = {
+    shareToken: validToken,
+    sessionId: 'sess_distinct_1',
+    ownerUid: 'owner_distinct',
+    memberId: 'mem_2',
+    memberName: 'Budi',
+    color: '#10B981',
+    isPayer: false,
+    finalTotal: 100000,
+    paymentStatus: 'unpaid',
+    receiptBreakdowns: [
+      {
+        receiptId: 'rec_1',
+        receiptName: 'Struk Ramen',
+        merchantName: 'Ichiran',
+        items: [{ itemId: 'i1', itemName: 'Ramen', quantity: 1, unitPrice: 100000, portions: 1, totalPortions: 1, amount: 100000, isShared: false }],
+        itemSubtotal: 100000,
+        taxShare: 0,
+        serviceShare: 0,
+        discountShare: 0,
+        totalDiscount: 0,
+        feeShare: 0,
+        netTotal: 100000,
+      },
+    ],
+    updatedAt: 1796100500000,
+  };
+
+  const sampleProof: any = {
+    proofId: 'prf_distinct_123456',
+    shareToken: validToken,
+    sessionId: 'sess_distinct_1',
+    ownerUid: 'owner_distinct',
+    memberId: 'mem_2',
+    memberName: 'Budi',
+    visitorUid: 'vis_budi_1',
+    slotId: 'slot_1',
+    imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    mimeType: 'image/jpeg',
+    sizeBytes: 42000,
+    payloadSha256: 'a'.repeat(64),
+    status: 'pending_review',
+    aiHintStatus: 'available',
+    submittedAt: 1796100400000,
+    verificationReport: {
+      version: 1,
+      analyzedAt: 1796100410000,
+      trigger: 'auto',
+      verdict: 'likely_valid',
+      riskLevel: 'low',
+      riskScore: 12,
+      confidenceScore: 94,
+      decision: 'pending_review',
+      decisionReason: 'Nominal dan tujuan cocok.',
+      recommendedAction: 'Setujui bukti transfer Budi.',
+      advisoryDisclaimer: 'Advis AI.',
+      extracted: {
+        detectedAmount: 100000,
+        transactionAmount: 100000,
+        currency: 'IDR',
+        senderName: 'Budi Santoso',
+        payerFullName: 'Budi Santoso',
+        recipientName: 'Adnan',
+        destinationAccount: '99887766',
+        referenceNumber: 'REF-20261201-01',
+        transactionTimestamp: '01 Des 2026 12:30 WIB',
+      },
+      matchedFields: [],
+      mismatchedFields: [],
+      notAvailableFields: [],
+      fieldEvaluations: [],
+      suspiciousIndicators: [],
+      duplicateCheck: { isDuplicateImage: false, isDuplicateReference: false, relatedProofIds: [] },
+    },
+  };
+
+  // 1. PayerPaymentDashboard SSR renders all 6 live stats, extracted AI fields, and expanded member verification panel
+  const payerDashHtml = renderToString(
+    React.createElement(PayerPaymentDashboard, {
+      hub: sampleHub,
+      isHubClosed: false,
+      payerKey,
+      payerAccess: { status: 'verified', payerKey, visitorUid: 'vis_payer_1' },
+      proofs: [sampleProof],
+      publicProofRefs: {
+        mem_2: {
+          proofId: sampleProof.proofId,
+          visitorUid: sampleProof.visitorUid,
+          slotId: sampleProof.slotId,
+          status: 'pending_review',
+          submittedAt: sampleProof.submittedAt,
+        },
+      },
+      loadingProofs: false,
+      proofsError: null,
+      selectedMemberId: 'mem_2',
+      memberDetail: sampleMemberDetail,
+      loadingDetail: false,
+      detailError: null,
+      onSelectMember: () => {},
+      onRetryMemberDetail: () => {},
+      onOpenReceiptPhoto: () => {},
+      onOpenMethodsModal: () => {},
+      onHubUpdated: () => {},
+      onClosedStateUpdated: () => {},
+      onProofUpdated: () => {},
+      onOpenProofViewer: () => {},
+      onCopyMemberLink: () => {},
+      copiedMemberLink: false,
+    })
+  );
+
+  for (const expectedText of [
+    'MODE PAYER',
+    'Total Tagihan',
+    'Sudah Diterima',
+    'Masih Tertunda',
+    'Anggota LUNAS',
+    'Menunggu Verifikasi',
+    'Belum Membayar',
+    'Nominal Terdeteksi',
+    'Nama Pengirim',
+    'Rekening / Merchant Tujuan',
+    'Referensi Transaksi',
+    'Waktu Transaksi Terdeteksi',
+    'Budi Santoso',
+    'REF-20261201-01',
+    'Setujui &amp; Tandai LUNAS',
+    'Tandai LUNAS',
+  ]) {
+    assert.equal(
+      payerDashHtml.includes(expectedText),
+      true,
+      `PayerPaymentDashboard must render "${expectedText}"`
+    );
+  }
+
+  // 2. Role & privacy separation checks across PaymentHubPage, PayerPaymentDashboard, database.rules.json, paymentHubService.ts
+  const rootDir = path.resolve(process.cwd());
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  const payerDashSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
+  const serviceSrc = fs.readFileSync(path.join(rootDir, 'src/services/paymentHubService.ts'), 'utf8');
+  const rtdbRules = JSON.parse(fs.readFileSync(path.join(rootDir, 'database.rules.json'), 'utf8'));
+
+  // Payer top bar vs Member top bar switch cleanly + guard against member flash while verifying Payer key
+  assert.equal(hubPageSrc.includes("isVerifiedPayerMode ? 'Payment Management' : 'Payment Hub'"), true);
+  assert.equal(hubPageSrc.includes('MODE ANGGOTA'), true);
+  assert.equal(hubPageSrc.includes("if (payerKey && payerAccess.status === 'verifying')"), true);
+  assert.equal(hubPageSrc.includes('Kartu Tagihan Pribadi'), true);
+  assert.equal(hubPageSrc.includes('Bayar Sekarang'), true);
+  assert.equal(hubPageSrc.includes('Lihat QRIS / Rekening Tujuan'), true);
+  assert.equal(hubPageSrc.includes('Unggah Bukti Pembayaran'), true);
+  assert.equal(hubPageSrc.includes('Lihat Bukti Pembayaran Saya'), true);
+  assert.equal(hubPageSrc.includes('Pembayaran Anda Sudah LUNAS'), true);
+  assert.equal(hubPageSrc.includes('Status Pembayaran Seluruh Anggota'), true);
+
+  // Member directory section MUST NOT embed BlurredProofThumbnailButton or other members' proof images
+  const memberDirectoryStart = hubPageSrc.indexOf('Status Pembayaran Seluruh Anggota');
+  assert.equal(memberDirectoryStart > 0, true);
+  const memberDirectorySection = hubPageSrc.slice(
+    memberDirectoryStart,
+    hubPageSrc.indexOf('</section>', memberDirectoryStart)
+  );
+  assert.equal(
+    memberDirectorySection.includes('BlurredProofThumbnailButton'),
+    false,
+    'Shared Member Status List MUST NOT display other members proof thumbnails or images'
+  );
+
+  // BlurredProofThumbnailButton in PaymentHubPage is scoped strictly to ownSubmittedProofForSelected
+  const thumbCallsInHubPage = hubPageSrc.match(/<BlurredProofThumbnailButton[\s\S]*?\/>/g) || [];
+  assert.equal(thumbCallsInHubPage.length, 1);
+  assert.equal(
+    thumbCallsInHubPage[0].includes('ownSubmittedProofForSelected'),
+    true,
+    'Member view thumbnail preview must be restricted strictly to the member own submitted proof'
+  );
+
+  // Payer dashboard features & real-time sync subscriptions
+  assert.equal(payerDashSrc.includes('Riwayat Aktivitas Pembayaran'), true);
+  assert.equal(payerDashSrc.includes('Kelola &amp; Rekap'), true);
+  assert.equal(hubPageSrc.includes('subscribeHubProofRefs'), true);
+  assert.equal(hubPageSrc.includes('subscribeVisitorLatestProofForMember'), true);
+  assert.equal(serviceSrc.includes('subscribeHubProofRefs'), true);
+  assert.equal(serviceSrc.includes('subscribeVisitorLatestProofForMember'), true);
+  assert.equal(serviceSrc.includes('const idToken = await FirebaseService.getAuthIdToken()'), true);
+
+  // Tightened database.rules.json privacy on imageDataUrl (no public isActive read!)
+  const imageReadRule = String(
+    rtdbRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.$memberId?.$visitorUid?.$slotId?.imageDataUrl?.['.read'] || ''
+  );
+  assert.equal(imageReadRule.includes('isActive'), false);
+  assert.equal(imageReadRule.includes('auth.uid === $visitorUid'), true);
+  assert.equal(imageReadRule.includes('hub_payer_sessions'), true);
+
+  console.log('ALL DISTINCT PAYER & MEMBER DASHBOARD, PRIVACY & REALTIME TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -4220,6 +4656,8 @@ Promise.all([
   runPublicHubRenderAndSafetyTests(),
   runQrisIosShareCompatibilityTests(),
   runProofThumbnailAndNewTabUxTests(),
+  runPayerAndMemberLinkTests(),
+  runDistinctPayerAndMemberDashboardTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

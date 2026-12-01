@@ -396,6 +396,16 @@ export const FirebaseService = {
     );
   },
 
+  async getAuthIdToken(forceRefresh = false): Promise<string | null> {
+    const user = auth.currentUser || (await this.ensureAnonymousVisitorAuth());
+    if (!user) return null;
+    return withTimeout(
+      user.getIdToken(forceRefresh),
+      10000,
+      'verifikasi token sesi Firebase'
+    );
+  },
+
   async refreshSessionTokenSilently(): Promise<void> {
     const user = auth.currentUser;
     if (!user) return;

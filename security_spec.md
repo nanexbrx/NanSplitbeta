@@ -13,13 +13,18 @@
   - Fetches receipt photos via `GET /api/payment-hub/:shareToken/receipt-image/:receiptId`, which checks `hub.isActive === true` on every request and returns `Cache-Control: private, no-store, max-age=0` (immediate revocation on deactivate/regenerate).
   - Uploads transfer proofs strictly through `POST /api/payment-hub/reserve-proof-slot` -> `POST /api/payment-hub/submit-proof` (direct Storage/Firestore client writes are denied).
 
+- **Authorized Payer (`?hub=<shareToken>&payer=<payerKey>`)**:
+  - Authenticates transparently with Firebase Auth (anonymous or current session) and proves possession of CSPRNG `payerKey` via `/payment_hubs/{shareToken}/payer_capabilities/{payerKey}`, `/payment_hubs/{shareToken}/payer_sessions/{visitorUid}`, and RTDB `/hub_payer_sessions/{ownerUid}/{shareToken}/{payerKey}/{visitorUid}` validated against server-hidden `payer_secret/credential` and `hub_payer_keys`.
+  - Can update payment statuses (`membersSummary[].paymentStatus`, `member_details[].paymentStatus`), payment destinations (`bankAccounts`, `eWallets`, `hasQris`, `qrisMerchantName`, `payer_config/methods`, `member_details[].qrisPayload`), review/AI fields on `/hub_proofs`, `/hub_proof_refs` status, and session open/closed state in `/hub_registry/{ownerUid}/{shareToken}/members`.
+  - CANNOT alter original Bill session data (`sessionName`, `location`, `date`, `currency`, `grandTotal`, discounts, receipt items, allocations, or member base shares `finalTotal`/`isPayer`).
+- **Member Link Visitor (`?hub=<shareToken>`, or invalid/forged `?payer=`/`?role=`)**:
+  - Cannot write `payer_sessions`, `payer_config`, `payment_hubs`, `member_details`, or `hub_registry`, cannot list other members' transfer proofs, and can only upload proofs into own `$visitorUid` slot while the session is open and active.
+
 ## 2. Invariants
 - **Payment Approval Invariant**:
   - AI proof reading sets `proofs.status = 'pending_review'` and `aiHintStatus` only; it never approves a proof or sets `paymentStatus = 'manually_paid'`.
-  - Owner proof review (`POST .../proofs/:proofId/review`) updates `proofs.status` (`approved` / `rejected`) only; it never sets `paymentStatus = 'manually_paid'`.
-  - Changing `paymentStatus` to `manually_paid` requires explicit owner confirmation (`PATCH .../members/:memberId/status` with `explicitOwnerConfirmation: true` or explicit owner toggle in app).
-- **Reservation, Anti-Replay, Idempotency & Crash Recovery**:
-  - `POST /api/payment-hub/reserve-proof-slot`: verifies active hub + unpaid member + atomic persistent rate limits (`_server_rate_limits` / Upstash Redis), issues single-use `reservationId` + `reservationSecret` (stored only as SHA-256 `secretHash`).
-  - `POST /api/payment-hub/submit-proof`: validates strict JPEG payload (`<= 358,400` bytes, magic bytes `FF D8 FF`), claims lease via Firestore transaction (`reserved -> processing`), binds `payloadSha256`, verifies GCS custom metadata `sha256` during crash recovery, commits proof metadata (`ownerUid` sourced from verified `payment_hubs/{shareToken}`) + `used` state in one transaction, and logs any failed rollback deletion to `_storage_orphans`.
+  - Proof review updates `proofs.status` (`approved` / `rejected`) only; marking `paymentStatus = 'manually_paid'` requires explicit Owner or verified Payer confirmation (or verified signed AI auto-LUNAS policy).
+- **Capability Secret Isolation**:
+  - `payer_secret/credential` (Firestore) and `hub_payer_keys` (RTDB) deny all client reads (`read: false`). Spoofed `?role=payer` or mismatched `?payer=` tokens cannot write `payer_sessions` or `hub_payer_sessions`, so all elevated permissions are denied at the Firebase Security Rules layer.
 - **Nested Map Allowlists**:
-  - Unrolled element-by-element validators in `firestore.rules` enforce strict `keys().hasAll` + `keys().hasOnly` on `membersSummary`, `receiptsMeta` (no Storage path or URL fields), `bankAccounts`, `eWallets`, and `receiptBreakdowns`.
+  - Element-by-element validators in `firestore.rules` enforce strict allowlists and core row immutability on `membersSummary`, `receiptsMeta`, `bankAccounts`, `eWallets`, `receiptBreakdowns`, and `payer_config/methods`.

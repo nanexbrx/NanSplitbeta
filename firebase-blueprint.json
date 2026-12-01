@@ -215,6 +215,58 @@
         "submittedAt": { "type": "number" }
       },
       "required": ["proofId", "visitorUid", "slotId", "status", "submittedAt"]
+    },
+    "payer_secret": {
+      "title": "Hub Payer Secret Credential",
+      "description": "Server/rules-only secret key for Payer Link verification at /payment_hubs/{shareToken}/payer_secret/credential",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "shareToken": { "type": "string" },
+        "payerKey": { "type": "string" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerUid", "shareToken", "payerKey", "updatedAt"]
+    },
+    "payer_capabilities": {
+      "title": "Hub Payer Capability Check Document",
+      "description": "Proof-of-possession capability doc keyed by payerKey (list=false, get only if capId matches payerKey)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "shareToken": { "type": "string" },
+        "payerKey": { "type": "string" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerUid", "shareToken", "payerKey", "updatedAt"]
+    },
+    "payer_sessions": {
+      "title": "Verified Payer Sessions",
+      "description": "Per-UID verified payer capability proof bound to current payer_secret key",
+      "type": "object",
+      "properties": {
+        "shareToken": { "type": "string" },
+        "payerKey": { "type": "string" },
+        "visitorUid": { "type": "string" },
+        "grantedAt": { "type": "number" }
+      },
+      "required": ["shareToken", "payerKey", "visitorUid", "grantedAt"]
+    },
+    "payer_config": {
+      "title": "Payment Hub Payer Payment Methods Config",
+      "description": "Authorized payment method destinations (QRIS payload, bank accounts, e-wallets) editable by Owner or verified Payer",
+      "type": "object",
+      "properties": {
+        "shareToken": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "staticQrisPayload": { "type": "string" },
+        "qrisMerchantName": { "type": "string" },
+        "includeQris": { "type": "boolean" },
+        "bankAccounts": { "type": "array" },
+        "eWallets": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["shareToken", "ownerUid", "includeQris", "bankAccounts", "eWallets", "updatedAt"]
     }
   },
   "firestore": {
@@ -237,6 +289,22 @@
     "/payment_hubs/{shareToken}/proofs/{proofId}": {
       "schema": "rtdb_hub_proofs",
       "description": "Locked in Firestore; active transfer proofs are stored in RTDB under /hub_proofs"
+    },
+    "/payment_hubs/{shareToken}/payer_secret/{secretId}": {
+      "schema": "payer_secret",
+      "description": "Rules-only Payer capability secret (owner write only, client read denied)"
+    },
+    "/payment_hubs/{shareToken}/payer_capabilities/{capId}": {
+      "schema": "payer_capabilities",
+      "description": "Proof-of-possession capability doc readable only when capId equals payerKey"
+    },
+    "/payment_hubs/{shareToken}/payer_sessions/{visitorUid}": {
+      "schema": "payer_sessions",
+      "description": "Verified Payer session proof validated against payer_secret"
+    },
+    "/payment_hubs/{shareToken}/payer_config/{configId}": {
+      "schema": "payer_config",
+      "description": "Editable payment destinations (QRIS, bank accounts, e-wallets) for Owner and verified Payer"
     }
   }
 }

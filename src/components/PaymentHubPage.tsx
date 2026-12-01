@@ -24,8 +24,14 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
+  UserCheck,
+  Wallet,
+  Sparkles,
+  ArrowDown,
 } from 'lucide-react';
 import {
+  PayerAccessState,
+  PayerHubMethodsConfig,
   PublicMemberPaymentDetail,
   PublicPaymentHubSummary,
   PublicProofRef,
@@ -44,6 +50,8 @@ import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
+import { PayerPaymentDashboard } from './PayerPaymentDashboard';
+import { PayerPaymentMethodsModal } from './PayerPaymentMethodsModal';
 import {
   buildPureImageShareData,
   buildQrisShareFileName,
@@ -84,7 +92,10 @@ const CopyTextButton: React.FC<{
       <button
         type="button"
         onClick={handleCopy}
-        className={className || 'p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors'}
+        className={
+          className ||
+          'min-h-[40px] min-w-[40px] p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors flex items-center justify-center cursor-pointer'
+        }
         title={title || label}
       >
         {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
@@ -98,7 +109,7 @@ const CopyTextButton: React.FC<{
       onClick={handleCopy}
       className={
         className ||
-        'px-2.5 py-2 min-h-[38px] bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-xs font-bold text-slate-700 flex items-center gap-1 shrink-0 transition-colors'
+        'px-3 py-2 min-h-[40px] bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-700 flex items-center gap-1.5 shrink-0 transition-colors whitespace-nowrap cursor-pointer'
       }
       title={title}
     >
@@ -219,7 +230,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
             <button
               type="button"
               onClick={() => proofInputRef.current?.click()}
-              className="text-xs font-semibold text-indigo-600 hover:underline"
+              className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
             >
               Ganti gambar
             </button>
@@ -229,7 +240,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
         <button
           type="button"
           onClick={() => proofInputRef.current?.click()}
-          className="w-full min-h-[104px] py-5 px-4 border-2 border-dashed border-indigo-300 hover:border-indigo-500 hover:bg-white rounded-xl flex flex-col items-center justify-center gap-1.5 text-slate-600 transition-colors"
+          className="w-full min-h-[104px] py-5 px-4 border-2 border-dashed border-indigo-300 hover:border-indigo-500 hover:bg-white rounded-xl flex flex-col items-center justify-center gap-1.5 text-slate-600 transition-colors cursor-pointer"
         >
           <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center">
             <Camera className="w-5 h-5" />
@@ -249,7 +260,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
         value={senderNote}
         onChange={(e) => setSenderNote(e.target.value)}
         placeholder="Catatan opsional (misal: transfer dari BCA a.n. Dika)"
-        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+        className="w-full min-h-[42px] px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
       />
 
       {uploadError && (
@@ -294,6 +305,7 @@ export function getNextSelectedMemberId(
 interface PaymentHubPageProps {
   shareToken: string;
   initialMemberId?: string | null;
+  payerKey?: string | null;
   onExitToApp?: () => void;
   onOpenPortal?: () => void;
 }
@@ -301,6 +313,7 @@ interface PaymentHubPageProps {
 export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   shareToken,
   initialMemberId = null,
+  payerKey = null,
   onExitToApp,
   onOpenPortal,
 }) => {
@@ -330,6 +343,11 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     promise: Promise<QrisShareFileResult>;
   } | null>(null);
 
+  // Smooth scroll refs for Member Dashboard focal navigation
+  const personalCardRef = useRef<HTMLDivElement>(null);
+  const destinationsSectionRef = useRef<HTMLDivElement>(null);
+  const uploadSectionRef = useRef<HTMLDivElement>(null);
+
   // Receipt photo viewer modal (primary loads first, original fetched lazily in background)
   const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
   const [receiptImgDataUrl, setReceiptImgDataUrl] = useState<string | null>(null);
@@ -341,13 +359,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   // Progressive list slices for large sessions on mobile
   const [visibleMemberCount, setVisibleMemberCount] = useState(20);
   const [visibleReceiptBreakdownCount, setVisibleReceiptBreakdownCount] = useState(12);
+  const [showOrderBreakdown, setShowOrderBreakdown] = useState(false);
 
-  // Proof upload + automatic AI verification state
+  // Proof upload + automatic AI verification state (Member's own proof only)
   const [submittedProof, setSubmittedProof] = useState<TransferProofSubmission | null>(null);
   const [verifyingProofAi, setVerifyingProofAi] = useState(false);
   const [previewingSubmittedProof, setPreviewingSubmittedProof] = useState(false);
 
-  // Public proof refs (lightweight RTDB pointers; imageDataUrl fetched ONLY on click)
+  // Public proof refs (lightweight RTDB pointers; image blobs NEVER fetched for other members)
   const [publicProofRefs, setPublicProofRefs] = useState<Record<string, PublicProofRef>>({});
   const [viewingProofModal, setViewingProofModal] = useState<{
     memberId: string;
@@ -362,6 +381,23 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const savedScrollYRef = useRef<number>(0);
   const proofViewerRequestRef = useRef<string | null>(null);
   const viewingReceiptRequestRef = useRef<string | null>(null);
+
+  // Payer Link verification & management state (always declared unconditionally before early returns)
+  const [payerAccess, setPayerAccess] = useState<PayerAccessState>(() =>
+    payerKey ? { status: 'verifying', payerKey } : { status: 'none', payerKey: null }
+  );
+  const [payerRejectionDismissed, setPayerRejectionDismissed] = useState(false);
+  const [payerProofs, setPayerProofs] = useState<TransferProofSubmission[]>([]);
+  const [loadingPayerProofs, setLoadingPayerProofs] = useState(false);
+  const [payerProofsError, setPayerProofsError] = useState<string | null>(null);
+  const [payerMethodsConfig, setPayerMethodsConfig] = useState<PayerHubMethodsConfig | null>(null);
+  const [showPayerMethodsModal, setShowPayerMethodsModal] = useState(false);
+
+  const hasUnsupportedRoleParam = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const sp = new URLSearchParams(window.location.search);
+    return Boolean(sp.get('role') && !payerKey);
+  }, [payerKey]);
 
   useEffect(() => {
     setSelectedMemberId(initialMemberId ?? null);
@@ -432,24 +468,21 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => unsubClosed();
   }, [hub?.ownerUid, shareToken, hubStatus]);
 
-  // Lightweight one-shot fetch of public proof pointers (never downloads images eagerly)
+  // Real-time subscription to lightweight /hub_proof_refs (status & timestamps only; zero image blobs)
   useEffect(() => {
     if (!hub?.ownerUid || hubStatus !== 'active') {
       setPublicProofRefs({});
       return;
     }
-    let cancelled = false;
-    PaymentHubService.fetchPublicProofRefsForHub(hub.ownerUid, shareToken)
-      .then((refs) => {
-        if (!cancelled) {
-          setPublicProofRefs(refs);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [hub?.ownerUid, shareToken, hubStatus, hub?.updatedAt]);
+    const unsubRefs = PaymentHubService.subscribeHubProofRefs(
+      hub.ownerUid,
+      shareToken,
+      (refs) => {
+        setPublicProofRefs(refs);
+      }
+    );
+    return () => unsubRefs();
+  }, [hub?.ownerUid, shareToken, hubStatus]);
 
   useEffect(() => {
     proofViewerRequestRef.current = null;
@@ -460,39 +493,44 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setProofViewerZoomIdx(0);
   }, [shareToken]);
 
-  // Reset proof preview & breakdown pagination ONLY when switching member or shareToken (not when hub.updatedAt ticks)
+  // Reset proof preview & breakdown pagination ONLY when switching member or shareToken
   useEffect(() => {
     setSubmittedProof(null);
     setVerifyingProofAi(false);
     setPreviewingSubmittedProof(false);
     setVisibleReceiptBreakdownCount(12);
+    setShowOrderBreakdown(false);
   }, [shareToken, selectedMemberId]);
 
-  // Silently hydrate visitor's previously uploaded proof for this member ONLY if already authenticated
+  // Real-time listener to visitor's OWN uploaded proof for the selected member (passive auth; never triggers signInAnonymously)
   useEffect(() => {
     if (!hub?.ownerUid || !shareToken || !selectedMemberId) return;
-    let cancelled = false;
-    PaymentHubService.fetchVisitorLatestProofForMember(hub.ownerUid, shareToken, selectedMemberId)
-      .then((existing) => {
-        if (cancelled || !existing) return;
+    const unsubOwnProof = PaymentHubService.subscribeVisitorLatestProofForMember(
+      hub.ownerUid,
+      shareToken,
+      selectedMemberId,
+      submittedProof?.visitorUid,
+      (existing) => {
+        if (!existing) return;
         setSubmittedProof((prev) => {
           if (!prev) return existing;
           if (
             existing.proofId !== prev.proofId ||
             existing.status !== prev.status ||
+            existing.reviewNote !== prev.reviewNote ||
+            existing.reviewedAt !== prev.reviewedAt ||
             existing.aiHintStatus !== prev.aiHintStatus ||
-            (existing.verificationReport && !prev.verificationReport)
+            existing.aiLastError !== prev.aiLastError ||
+            Boolean(existing.verificationReport) !== Boolean(prev.verificationReport)
           ) {
             return existing;
           }
           return prev;
         });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [hub?.ownerUid, shareToken, selectedMemberId, hub?.updatedAt]);
+      }
+    );
+    return () => unsubOwnProof();
+  }, [hub?.ownerUid, shareToken, selectedMemberId, submittedProof?.visitorUid]);
 
   // Automatically re-sync selected member detail when hub connection transitions back to live
   useEffect(() => {
@@ -539,7 +577,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       .catch((err: any) => {
         if (!cancelled) {
           if (err?.code === 'permission-denied') {
-            // Never destroy active hub blindly on member detail permission-denied; ask hub verifier to confirm server state
             hubHandleRef.current?.retryNow();
           }
           setDetailError(
@@ -558,11 +595,96 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     };
   }, [shareToken, selectedMemberId, hub?.updatedAt, detailRetryNonce]);
 
-  // Render scannable dynamic QRIS canvas when selected member's QRIS payload or amount changes (dynamic qrcode import)
+  // Verify Payer Link capability token strictly via Firestore & RTDB security rules
+  useEffect(() => {
+    setPayerRejectionDismissed(false);
+    if (!payerKey) {
+      setPayerAccess({ status: 'none', payerKey: null });
+      return;
+    }
+    if (!hub || hubStatus !== 'active') {
+      setPayerAccess({ status: 'verifying', payerKey });
+      return;
+    }
+
+    let cancelled = false;
+    setPayerAccess({ status: 'verifying', payerKey });
+    PaymentHubService.verifyAndRegisterPayerAccess(shareToken, hub.ownerUid, payerKey)
+      .then((res) => {
+        if (!cancelled) {
+          setPayerAccess(res);
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) {
+          setPayerAccess({
+            status: 'error',
+            payerKey,
+            reason: err?.message || 'Gagal memverifikasi akses Payer Link.',
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shareToken, payerKey, hub?.ownerUid, hubStatus]);
+
+  const isVerifiedPayerMode = Boolean(
+    hub && hubStatus === 'active' && payerKey && payerAccess.status === 'authorized'
+  );
+
+  // Subscribe to all proofs & load full Payer methods config only after verified Payer access
+  useEffect(() => {
+    if (!isVerifiedPayerMode || !hub?.ownerUid) {
+      setPayerProofs([]);
+      setLoadingPayerProofs(false);
+      setPayerProofsError(null);
+      setPayerMethodsConfig(null);
+      setShowPayerMethodsModal(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPayerProofs(true);
+    setPayerProofsError(null);
+
+    PaymentHubService.fetchPayerMethodsConfig(shareToken)
+      .then((cfg) => {
+        if (!cancelled && cfg) {
+          setPayerMethodsConfig(cfg);
+        }
+      })
+      .catch(() => {});
+
+    const unsubProofs = PaymentHubService.subscribePayerProofs(
+      hub.ownerUid,
+      shareToken,
+      (list) => {
+        if (cancelled) return;
+        setPayerProofs(list);
+        setLoadingPayerProofs(false);
+        setPayerProofsError(null);
+      },
+      (errMsg) => {
+        if (cancelled) return;
+        setPayerProofsError(errMsg);
+        setLoadingPayerProofs(false);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubProofs();
+    };
+  }, [isVerifiedPayerMode, hub?.ownerUid, shareToken]);
+
+  // Render scannable dynamic QRIS canvas when in Member Mode for the selected member
   useEffect(() => {
     let cancelled = false;
     setQrisVerified(false);
     setQrisError(null);
+    if (isVerifiedPayerMode) return;
     const payload = memberDetail?.qrisPayload;
     const total = memberDetail?.finalTotal ?? 0;
     const isPayer = Boolean(memberDetail?.isPayer);
@@ -613,11 +735,12 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [memberDetail?.qrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
+  }, [isVerifiedPayerMode, memberDetail?.qrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
 
   // Pre-build framed QRIS PNG File in the background so iOS navigator.share({ files }) runs synchronously inside user gesture
   useEffect(() => {
     setQrisShareNotice(null);
+    if (isVerifiedPayerMode) return;
     const payload = memberDetail?.qrisPayload;
     const total = memberDetail?.finalTotal ?? 0;
     const isPayer = Boolean(memberDetail?.isPayer);
@@ -669,6 +792,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       cancelled = true;
     };
   }, [
+    isVerifiedPayerMode,
     memberDetail?.qrisPayload,
     memberDetail?.finalTotal,
     memberDetail?.memberName,
@@ -733,8 +857,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       }
 
       try {
-        // Send ONLY { files: [asset.file] } so iOS UIActivityViewController recognizes it as a pure single image
-        // matching Photos sharing behavior and allowing banking / e-wallet Share Extensions to appear.
         await navigator.share(shareData);
       } catch (shareErr: any) {
         if (shareErr?.name === 'AbortError') {
@@ -753,7 +875,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       }
     };
 
-    // Fast synchronous path: file already prepared in background -> invoke navigator.share synchronously inside tap gesture
     const cachedAsset =
       qrisAssetCacheRef.current?.cacheKey === cacheKey ? qrisAssetCacheRef.current : null;
     if (cachedAsset) {
@@ -766,7 +887,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       return;
     }
 
-    // Fallback async path if user tapped immediately before background preparation finished
     setSharingQris(true);
     try {
       let asset: QrisShareFileResult | null = null;
@@ -790,7 +910,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       }
 
       if (!asset) {
-        // Last-resort export from rendered QR canvas if framed generator failed
         if (qrisCanvasRef.current) {
           const fallbackBlob = await new Promise<Blob | null>((resolve) => {
             try {
@@ -828,7 +947,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setReceiptImgError(null);
     setLoadingReceiptImg(true);
     try {
-      // Load primary enhanced receipt first so modal opens immediately without waiting for secondary original
       const primaryUrl = await PaymentHubService.fetchPublicReceiptImageDataUrl(
         hub.ownerUid,
         shareToken,
@@ -840,7 +958,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       setReceiptImgDataUrl(primaryUrl);
       setLoadingReceiptImg(false);
 
-      // Quietly check original backup image after primary paints
       PaymentHubService.fetchPublicReceiptImageDataUrl(
         hub.ownerUid,
         shareToken,
@@ -891,7 +1008,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           : prev
       );
     } catch {
-      // Proof remains safely stored in RTDB with status "Menunggu Verifikasi Pemilik"
+      // Proof remains safely stored in RTDB with status "Menunggu Verifikasi Payer / Pemilik"
     } finally {
       setVerifyingProofAi(false);
     }
@@ -1025,21 +1142,45 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         submittedProof.verificationReport.analyzedAt >= hub.updatedAt - 5000)
   );
 
-  const { paidMembersCount, totalMembersCount, paidAmount, visibleMembers } = useMemo(() => {
+  const {
+    paidMembersCount,
+    pendingVerificationMembersCount,
+    unpaidMembersCount,
+    totalMembersCount,
+    paidAmount,
+    visibleMembers,
+  } = useMemo(() => {
     let paidCnt = 0;
+    let pendingCnt = 0;
+    let unpaidCnt = 0;
     let paidSum = 0;
+
     for (const m of safeMembersSummary) {
-      if (
+      const isPaid =
         m.paymentStatus === 'manually_paid' ||
-        m.isPayer ||
-        (isProofAutoLunas && selectedMemberId === m.memberId)
-      ) {
+        Boolean(m.isPayer) ||
+        (isProofAutoLunas && selectedMemberId === m.memberId);
+
+      if (isPaid) {
         paidCnt += 1;
         paidSum += Number.isFinite(Number(m.finalTotal)) ? Number(m.finalTotal) : 0;
+      } else {
+        const refStatus =
+          (submittedProof && submittedProof.memberId === m.memberId
+            ? submittedProof.status
+            : publicProofRefs[m.memberId]?.status) || null;
+        if (refStatus === 'pending_review' || refStatus === 'approved') {
+          pendingCnt += 1;
+        } else {
+          unpaidCnt += 1;
+        }
       }
     }
+
     return {
       paidMembersCount: paidCnt,
+      pendingVerificationMembersCount: pendingCnt,
+      unpaidMembersCount: unpaidCnt,
       totalMembersCount: safeMembersSummary.length,
       paidAmount: paidSum,
       visibleMembers:
@@ -1047,7 +1188,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           ? safeMembersSummary.slice(0, visibleMemberCount)
           : safeMembersSummary,
     };
-  }, [safeMembersSummary, isProofAutoLunas, selectedMemberId, visibleMemberCount]);
+  }, [
+    safeMembersSummary,
+    isProofAutoLunas,
+    selectedMemberId,
+    submittedProof,
+    publicProofRefs,
+    visibleMemberCount,
+  ]);
 
   if (hubStatus === 'loading') {
     return (
@@ -1094,7 +1242,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   window.location.reload();
                 }
               }}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
+              className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{hubStatus === 'error' ? 'Coba Sekarang' : 'Muat Ulang'}</span>
@@ -1103,7 +1251,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               <button
                 type="button"
                 onClick={onExitToApp}
-                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                className="min-h-[42px] px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
               >
                 Buka NanSplit
               </button>
@@ -1112,7 +1260,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               <button
                 type="button"
                 onClick={onOpenPortal}
-                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                className="min-h-[42px] px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
               >
                 Buka Link Lain
               </button>
@@ -1123,47 +1271,111 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     );
   }
 
+  // Prevent flashing Member Dashboard while Payer capability key is actively verifying
+  if (payerKey && payerAccess.status === 'verifying') {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 max-w-sm w-full text-center space-y-3 shadow-xs">
+          <Loader2 className="w-8 h-8 text-amber-500 animate-spin mx-auto" />
+          <h2 className="font-extrabold text-slate-900 text-base">
+            Membuka Payment Management...
+          </h2>
+          <p className="text-xs text-slate-500">
+            Memverifikasi kunci akses Payer Link secara aman melalui aturan keamanan database.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const scrollToRef = (ref: React.RefObject<HTMLDivElement | null>) => {
+    ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const ownSubmittedProofForSelected =
+    submittedProof && selectedMemberId && submittedProof.memberId === selectedMemberId
+      ? submittedProof
+      : null;
+
+  const isSelectedMemberPaid = Boolean(
+    memberDetail &&
+      (memberDetail.isPayer ||
+        memberDetail.paymentStatus === 'manually_paid' ||
+        isProofAutoLunas)
+  );
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-16">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-2xs">
-        <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+      {/* Top Bar — Role-Specific Title & Badge */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div
+          className={`${
+            isVerifiedPayerMode ? 'max-w-5xl' : 'max-w-4xl'
+          } mx-auto px-4 h-14 flex items-center justify-between gap-4`}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white shrink-0">
-              <ReceiptIcon className="w-4 h-4" />
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0 ${
+                isVerifiedPayerMode ? 'bg-slate-900' : 'bg-indigo-600'
+              }`}
+            >
+              {isVerifiedPayerMode ? (
+                <Crown className="w-4 h-4 text-amber-400" />
+              ) : (
+                <ReceiptIcon className="w-4 h-4" />
+              )}
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-sm tracking-tight text-slate-900">
-                  Nan<span className="text-indigo-600">Split</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-extrabold text-sm tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+                {isVerifiedPayerMode ? 'Payment Management' : 'Payment Hub'}
+              </span>
+              {isVerifiedPayerMode ? (
+                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap shrink-0">
+                  <span>MODE PAYER</span>
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
-                  Payment Hub
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap shrink-0">
+                  <span>MODE ANGGOTA</span>
                 </span>
-              </div>
+              )}
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleCopyHubLink}
-            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 shrink-0"
+            className="min-h-[38px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+            title={
+              isVerifiedPayerMode
+                ? 'Salin Member Link aman untuk anggota (tidak menyertakan akses Payer)'
+                : 'Salin Link Payment Hub'
+            }
           >
             {copiedHubLink ? (
               <Check className="w-3.5 h-3.5 text-emerald-600" />
             ) : (
               <Share2 className="w-3.5 h-3.5 text-indigo-600" />
             )}
-            <span>{copiedHubLink ? 'Link Tersalin' : 'Salin Link'}</span>
+            <span>
+              {copiedHubLink
+                ? 'Link Tersalin'
+                : isVerifiedPayerMode
+                  ? 'Salin Link Anggota'
+                  : 'Salin Link'}
+            </span>
           </button>
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 py-6 space-y-5">
+      <main
+        className={`${
+          isVerifiedPayerMode ? 'max-w-5xl' : 'max-w-4xl'
+        } mx-auto px-4 py-5 sm:py-6 space-y-5`}
+      >
         {connectionState === 'reconnecting' && (
           <div
             role="status"
-            className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-amber-950 shadow-2xs"
+            className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-amber-950"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
@@ -1174,7 +1386,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             <button
               type="button"
               onClick={() => hubHandleRef.current?.retryNow()}
-              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold rounded-lg transition-colors shrink-0 flex items-center gap-1"
+              className="min-h-[36px] px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold rounded-lg transition-colors shrink-0 flex items-center gap-1 whitespace-nowrap cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               <span>Coba Sekarang</span>
@@ -1182,841 +1394,1123 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           </div>
         )}
 
-        {/* Session Summary Hero Card */}
-        <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
-          <div className="flex items-start justify-between gap-4 flex-wrap">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
-                  Ringkasan Tagihan Publik
-                </span>
-                {isHubClosed && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-200 border border-amber-400/30 text-[10px] font-extrabold uppercase">
-                    <Lock className="w-2.5 h-2.5" />
-                    <span>Tagihan Ditutup</span>
-                  </span>
-                )}
-              </div>
-              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                {hub.sessionName}
-              </h1>
-              <p className="text-xs text-slate-300">
-                {hub.date}
-                {hub.location ? ` • ${hub.location}` : ''}
-                {hub.payerName ? ` • Payer: ${hub.payerName}` : ''}
-              </p>
-            </div>
-
-            <div className="text-left sm:text-right">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                Total Tagihan Sesi
-              </span>
-              {(hub.globalDiscount || 0) > 0 &&
-                hub.preGlobalGrandTotal !== undefined &&
-                hub.preGlobalGrandTotal > (hub.grandTotal ?? 0) && (
-                  <span className="text-xs text-slate-400 line-through block">
-                    {formatCurrency(hub.preGlobalGrandTotal, hub.currency || 'IDR')}
-                  </span>
-                )}
-              <span className="text-2xl font-black text-indigo-300">
-                {formatCurrency(hub.grandTotal ?? 0, hub.currency || 'IDR')}
-              </span>
-            </div>
-          </div>
-
-          {((hub.globalDiscount || 0) > 0 || (hub.totalDiscount || 0) > 0) && (
-            <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-[11px] text-slate-300">
-              <span>
-                Diskon Per Struk:{' '}
-                <strong className="text-emerald-300">
-                  -{formatCurrency(hub.receiptDiscountTotal || 0, hub.currency || 'IDR')}
-                </strong>
-              </span>
-              <span>
-                Diskon Total Bill:{' '}
-                <strong className="text-rose-300">
-                  -{formatCurrency(hub.globalDiscount || 0, hub.currency || 'IDR')}
-                </strong>
-              </span>
-              <span>
-                Total Diskon:{' '}
-                <strong className="text-white">
-                  -{formatCurrency(hub.totalDiscount || 0, hub.currency || 'IDR')}
-                </strong>
-              </span>
-            </div>
-          )}
-
-          <div className="space-y-1.5 pt-3 border-t border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-300">
-              <span>
-                Status Pelunasan:{' '}
-                <strong className="text-white">
-                  {paidMembersCount} dari {totalMembersCount} anggota lunas
-                </strong>
-              </span>
-              <span className="font-bold text-emerald-300">
-                {formatCurrency(paidAmount, hub.currency || 'IDR')}
-              </span>
-            </div>
-            <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-indigo-500 h-full transition-all duration-300"
-                style={{
-                  width: `${totalMembersCount > 0 ? (paidMembersCount / totalMembersCount) * 100 : 0}%`,
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Receipt Meta Cards with Eye-Catching Foto Struk Action */}
-          {safeReceiptsMeta.length > 0 && (
-            <div className="pt-3 border-t border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-200 flex items-center gap-1.5">
-                  <Camera className="w-3.5 h-3.5 text-indigo-300" />
-                  <span>Foto Struk Belanja ({safeReceiptsMeta.length})</span>
+        {payerKey &&
+          (payerAccess.status === 'rejected' || payerAccess.status === 'error') &&
+          !payerRejectionDismissed && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex items-start justify-between gap-3 text-rose-900 text-xs"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-extrabold">Akses Mode Payer Ditolak</div>
+                  <p className="text-rose-800/90 leading-relaxed">
+                    {payerAccess.reason ||
+                      'Kunci Payer Link tidak valid atau sudah dicabut.'}{' '}
+                    Anda diarahkan ke tampilan Anggota.
+                  </p>
                 </div>
-                <span className="text-[10px] font-medium text-slate-400">
-                  Ketuk untuk cek struk asli
-                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {safeReceiptsMeta.map((rec) => (
-                  <div
-                    key={rec.receiptId}
-                    className="flex items-center justify-between gap-3 bg-slate-800/95 hover:bg-slate-800 border border-slate-700/90 rounded-xl px-3.5 py-2.5 transition-colors"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0">
-                        <ReceiptIcon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-100 text-xs truncate">
-                          {rec.merchantName || rec.name || 'Struk Belanja'}
-                        </div>
-                        <div className="text-slate-300 font-mono text-[11px]">
-                          {formatCurrency(rec.grandTotal ?? 0, hub.currency || 'IDR')}
-                        </div>
-                      </div>
-                    </div>
-                    {rec.hasImage && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenReceiptPhoto(rec.receiptId)}
-                        className="px-3.5 py-2 min-h-[40px] bg-indigo-500 hover:bg-indigo-400 active:scale-[0.97] text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 shrink-0"
-                      >
-                        <Camera className="w-3.5 h-3.5 shrink-0" />
-                        <span>Lihat Struk</span>
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <button
+                type="button"
+                onClick={() => setPayerRejectionDismissed(true)}
+                className="p-1 text-rose-500 hover:text-rose-800 rounded-lg cursor-pointer shrink-0"
+                aria-label="Tutup peringatan akses Payer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
-        </section>
 
-        {isHubClosed && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-950 shadow-2xs">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-              <Lock className="w-4 h-4" />
+        {hasUnsupportedRoleParam && !payerRejectionDismissed && (
+          <div
+            role="alert"
+            className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex items-start justify-between gap-3 text-amber-950 text-xs"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">Tautan Anggota</div>
+                <p className="text-amber-900/90 leading-relaxed">
+                  Parameter URL tidak dapat mengaktifkan Mode Payer tanpa Payer Link resmi dari pemilik tagihan. Anda berada di tampilan Anggota.
+                </p>
+              </div>
             </div>
-            <div className="space-y-0.5">
-              <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-900">
-                Tagihan Telah Ditutup (Final)
-              </h2>
-              <p className="text-xs text-amber-900/90 leading-relaxed">
-                Pemilik telah menutup sesi tagihan ini. Anda masih dapat melihat ringkasan akhir dan status pelunasan, namun upload bukti transfer baru tidak lagi diterima.
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setPayerRejectionDismissed(true)}
+              className="p-1 text-amber-600 hover:text-amber-900 rounded-lg cursor-pointer shrink-0"
+              aria-label="Tutup pemberitahuan"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
-        {/* Step 1: Member Directory (Select Member to Pay) */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900">
-                {isHubClosed
-                  ? 'Pilih Nama untuk Melihat Rincian Final'
-                  : 'Pilih Nama Anda untuk Bayar & Upload Bukti'}
-              </h2>
-              <p className="text-xs text-slate-500">
-                {isHubClosed
-                  ? 'Rincian pesanan dan status akhir hanya dimuat untuk anggota yang Anda pilih.'
-                  : 'Rincian belanja dan QRIS personal hanya dimuat untuk anggota yang Anda pilih.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {visibleMembers.map((m) => {
-              const isSelected = selectedMemberId === m.memberId;
-              const isPaid =
-                m.paymentStatus === 'manually_paid' ||
-                m.isPayer ||
-                (isProofAutoLunas && isSelected);
-              const sameBrowserProof =
-                isSelected && submittedProof && submittedProof.memberId === m.memberId
-                  ? submittedProof
-                  : null;
-              const effectiveProofRef: PublicProofRef | undefined =
-                publicProofRefs[m.memberId] ||
-                (sameBrowserProof
-                  ? {
-                      proofId: sameBrowserProof.proofId,
-                      visitorUid: sameBrowserProof.visitorUid,
-                      slotId: sameBrowserProof.slotId,
-                      status: sameBrowserProof.status,
-                      submittedAt: sameBrowserProof.submittedAt,
-                    }
-                  : undefined);
-              const hasProof = Boolean(effectiveProofRef || sameBrowserProof?.imageDataUrl);
-
-              return (
-                <div
-                  key={m.memberId}
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isSelected}
-                  onClick={(e) => {
-                    const targetEl = e.target as HTMLElement | null;
-                    if (
-                      targetEl &&
-                      e.currentTarget !== targetEl &&
-                      targetEl.closest('button, a, input, select, textarea, [data-no-card-toggle]')
-                    ) {
-                      return;
-                    }
-                    handleToggleMemberSelection(m.memberId);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleToggleMemberSelection(m.memberId);
-                    }
-                  }}
-                  className={`text-left p-3.5 rounded-2xl border transition-colors flex flex-col gap-2.5 cursor-pointer ${
-                    isSelected
-                      ? 'bg-indigo-50/70 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs'
-                      : 'bg-white border-slate-200 hover:border-slate-300 shadow-2xs'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: m.color || '#4F46E5' }}
-                      >
-                        {(m.name || 'A').charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 text-sm truncate flex items-center gap-1.5">
-                          <span className="truncate">{m.name || 'Anggota'}</span>
-                          {m.isPayer && (
-                            <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
-                          )}
-                        </div>
-                        <div className="mt-0.5">
-                          {m.isPayer ? (
-                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                              Payer • Lunas
-                            </span>
-                          ) : isPaid ? (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
-                              Lunas
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
-                              Belum Bayar
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="text-right">
-                        <div className="text-sm font-black text-slate-900">
-                          {formatCurrency(m.finalTotal ?? 0, hub.currency || 'IDR')}
-                        </div>
-                      </div>
-                      <ChevronRight
-                        className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-300'}`}
-                      />
-                    </div>
-                  </div>
-
-                  {!m.isPayer && hasProof && (
-                    <div className="pt-2 border-t border-slate-100">
-                      <BlurredProofThumbnailButton
-                        ownerUid={hub.ownerUid}
-                        shareToken={shareToken}
-                        memberId={m.memberId}
-                        memberName={m.name || 'Anggota'}
-                        proofRef={effectiveProofRef}
-                        directImageDataUrl={sameBrowserProof?.imageDataUrl || null}
-                        heightClassName="h-24 sm:h-28"
-                        onOpenViewer={handleOpenPublicProofViewer}
-                      />
-                    </div>
-                  )}
-                </div>
+        {/* =================================================================== */}
+        {/* ROLE 1: PAYER LINK -> DEDICATED PAYMENT MANAGEMENT DASHBOARD        */}
+        {/* =================================================================== */}
+        {isVerifiedPayerMode && payerKey ? (
+          <PayerPaymentDashboard
+            hub={hub}
+            isHubClosed={isHubClosed}
+            payerKey={payerKey}
+            payerAccess={payerAccess}
+            proofs={payerProofs}
+            publicProofRefs={publicProofRefs}
+            loadingProofs={loadingPayerProofs}
+            proofsError={payerProofsError}
+            selectedMemberId={selectedMemberId}
+            memberDetail={memberDetail}
+            loadingDetail={loadingDetail}
+            detailError={detailError}
+            onSelectMember={handleToggleMemberSelection}
+            onRetryMemberDetail={() => setDetailRetryNonce((n) => n + 1)}
+            onOpenReceiptPhoto={handleOpenReceiptPhoto}
+            onOpenMethodsModal={() => setShowPayerMethodsModal(true)}
+            onHubUpdated={(nextHub) => {
+              setHub(nextHub);
+              setDetailRetryNonce((n) => n + 1);
+            }}
+            onClosedStateUpdated={(nextClosed) => setIsHubClosed(nextClosed)}
+            onProofUpdated={(updatedProof) => {
+              setPayerProofs((prev) =>
+                prev.map((p) => (p.proofId === updatedProof.proofId ? updatedProof : p))
               );
-            })}
-          </div>
-          {safeMembersSummary.length > visibleMemberCount && (
-            <button
-              type="button"
-              onClick={() => setVisibleMemberCount((c) => c + 20)}
-              className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors shadow-2xs"
-            >
-              Tampilkan lebih banyak ({safeMembersSummary.length - visibleMemberCount} anggota lagi)
-            </button>
-          )}
-        </section>
-
-        {/* Step 2: Lazy-Loaded Selected Member Detail + Payment Methods + Proof Upload */}
-        {selectedMemberId && (
-          <AppErrorBoundary
-            compact
-            title="Gagal menampilkan rincian tagihan anggota"
-            description="Terjadi kendala saat merender rincian pesanan atau QRIS untuk anggota ini."
-            resetKey={`${shareToken}:${selectedMemberId}:${memberDetail?.updatedAt ?? 0}`}
-            onResetAction={() => setDetailRetryNonce((n) => n + 1)}
-          >
-            <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
-            {loadingDetail && (!memberDetail || memberDetail.memberId !== selectedMemberId) ? (
-              <div className="py-10 text-center space-y-2">
-                <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
-                <p className="text-xs font-medium text-slate-500">Memuat rincian tagihan & QRIS...</p>
-              </div>
-            ) : !memberDetail || memberDetail.memberId !== selectedMemberId ? (
-              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{detailError || 'Rincian tidak tersedia.'}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDetailRetryNonce((n) => n + 1)}
-                  className="px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1.5"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Coba Lagi</span>
-                </button>
-              </div>
-            ) : (
-              <>
-                {detailError && (
-                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center justify-between gap-2">
-                    <span>{detailError}</span>
-                    <button
-                      type="button"
-                      onClick={() => setDetailRetryNonce((n) => n + 1)}
-                      className="font-bold underline shrink-0"
-                    >
-                      Sinkronkan
-                    </button>
-                  </div>
-                )}
-                {/* Personal Header & Copy Amount */}
-                <div className="flex items-start justify-between gap-3 flex-wrap border-b border-slate-100 pb-4">
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">
-                      Tagihan Personal
-                    </div>
-                    <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
-                      <span>{memberDetail.memberName}</span>
-                      {memberDetail.isPayer ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
-                          Payer (Lunas)
-                        </span>
-                      ) : memberDetail.paymentStatus === 'manually_paid' || isProofAutoLunas ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          Pembayaran Berhasil / Lunas
-                        </span>
-                      ) : verifyingProofAi ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200">
-                          Sedang Memeriksa Bukti Pembayaran.
-                        </span>
-                      ) : submittedProof ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                          Menunggu Verifikasi Pemilik
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                          Menunggu Pembayaran
-                        </span>
-                      )}
-                    </h2>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <div className="text-right">
-                      <div className="text-[10px] font-bold uppercase text-slate-400">Total Bayar</div>
-                      <div className="text-2xl font-black text-indigo-700">
-                        {formatCurrency(memberDetail.finalTotal ?? 0, hub.currency || 'IDR')}
-                      </div>
-                    </div>
-                    <CopyTextButton
-                      text={String(Math.round(memberDetail.finalTotal ?? 0))}
-                      compactIconOnly
-                      title="Salin angka nominal"
-                    />
-                  </div>
-                </div>
-
-                {/* Selected member proof preview (shown only when proof exists) */}
-                {!memberDetail.isPayer && (() => {
-                  const selectedProofRef =
-                    publicProofRefs[memberDetail.memberId] ||
-                    (submittedProof && submittedProof.memberId === memberDetail.memberId
-                      ? {
-                          proofId: submittedProof.proofId,
-                          visitorUid: submittedProof.visitorUid,
-                          slotId: submittedProof.slotId,
-                          status: submittedProof.status,
-                          submittedAt: submittedProof.submittedAt,
-                        }
-                      : undefined);
-                  const selectedDirectUrl =
-                    submittedProof && submittedProof.memberId === memberDetail.memberId
-                      ? submittedProof.imageDataUrl
-                      : null;
-                  const selectedHasProof = Boolean(selectedProofRef || selectedDirectUrl);
-                  if (!selectedHasProof) return null;
-
-                  return (
-                    <div className="space-y-2">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                        Bukti Pembayaran Terunggah
-                      </div>
-                      <BlurredProofThumbnailButton
-                        ownerUid={hub.ownerUid}
-                        shareToken={shareToken}
-                        memberId={memberDetail.memberId}
-                        memberName={memberDetail.memberName}
-                        proofRef={selectedProofRef}
-                        directImageDataUrl={selectedDirectUrl}
-                        heightClassName="h-32 sm:h-36"
-                        onOpenViewer={handleOpenPublicProofViewer}
-                      />
-                    </div>
-                  );
-                })()}
-
-                {/* Personal Receipt Breakdown */}
-                <div className="space-y-3">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Rincian Pesanan Anda
-                  </h3>
-                  {(() => {
-                    const safeBreakdowns = Array.isArray(memberDetail.receiptBreakdowns)
-                      ? memberDetail.receiptBreakdowns
-                      : [];
-                    if (safeBreakdowns.length === 0) {
-                      return (
-                        <p className="text-xs text-slate-500 italic">
-                          Tidak ada item pesanan untuk anggota ini.
-                        </p>
-                      );
-                    }
-                    return (
-                      <div className="space-y-3">
-                        {safeBreakdowns
-                          .slice(0, visibleReceiptBreakdownCount)
-                          .map((b) => {
-                            const safeItems = Array.isArray(b.items) ? b.items : [];
-                            return (
-                              <div
-                                key={b.receiptId}
-                                className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-2 text-xs"
-                              >
-                                <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
-                                  <span className="font-bold text-slate-800">
-                                    {b.receiptName || b.merchantName || 'Struk'}
-                                  </span>
-                                  <span className="font-bold text-slate-900">
-                                    {formatCurrency(b.netTotal ?? 0, hub.currency || 'IDR')}
-                                  </span>
-                                </div>
-                                <div className="space-y-1">
-                                  {safeItems.map((it) => (
-                                    <div key={it.itemId} className="flex justify-between gap-2 text-slate-700">
-                                      <span>
-                                        <strong className="text-slate-900 mr-1">
-                                          {it.memberQuantity ?? it.quantity ?? 1}x
-                                        </strong>
-                                        {it.itemName}
-                                        {it.isShared ? (
-                                          <span className="text-[10px] text-indigo-600 ml-1">(patungan)</span>
-                                        ) : null}
-                                      </span>
-                                      <span className="font-semibold shrink-0">
-                                        {formatCurrency(it.amount ?? 0, hub.currency || 'IDR')}
-                                      </span>
-                                    </div>
-                                  ))}
-                                  {(b.taxShare ?? 0) > 0 && (
-                                    <div className="flex justify-between text-slate-500">
-                                      <span>Pajak</span>
-                                      <span>{formatCurrency(b.taxShare, hub.currency || 'IDR')}</span>
-                                    </div>
-                                  )}
-                                  {(b.serviceShare ?? 0) > 0 && (
-                                    <div className="flex justify-between text-slate-500">
-                                      <span>Layanan</span>
-                                      <span>{formatCurrency(b.serviceShare, hub.currency || 'IDR')}</span>
-                                    </div>
-                                  )}
-                                  {(b.feeShare ?? 0) !== 0 && (
-                                    <div className="flex justify-between text-slate-500">
-                                      <span>Biaya Tambahan / Pembulatan</span>
-                                      <span>{formatCurrency(b.feeShare, hub.currency || 'IDR')}</span>
-                                    </div>
-                                  )}
-                                  {(b.totalDiscount ?? 0) > 0 && (
-                                    <div className="flex justify-between text-emerald-700 font-semibold">
-                                      <span>Diskon</span>
-                                      <span>-{formatCurrency(b.totalDiscount, hub.currency || 'IDR')}</span>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        {safeBreakdowns.length > visibleReceiptBreakdownCount && (
-                          <button
-                            type="button"
-                            onClick={() => setVisibleReceiptBreakdownCount((c) => c + 12)}
-                            className="w-full py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors"
-                          >
-                            Tampilkan lebih banyak ({safeBreakdowns.length - visibleReceiptBreakdownCount} struk lagi)
-                          </button>
-                        )}
-                        {(memberDetail.globalDiscountShare || 0) > 0 && (
-                          <div className="bg-rose-50/70 border border-rose-200/80 rounded-xl p-3 space-y-1 text-xs">
-                            {memberDetail.preGlobalTotal !== undefined && (
-                              <div className="flex justify-between text-slate-600">
-                                <span>Subtotal Sebelum Diskon Total</span>
-                                <span className="font-semibold">
-                                  {formatCurrency(memberDetail.preGlobalTotal, hub.currency || 'IDR')}
-                                </span>
-                              </div>
-                            )}
-                            <div className="flex justify-between text-rose-700 font-bold">
-                              <span>Diskon Total Semua Bill ({memberDetail.memberName})</span>
-                              <span>
-                                -{formatCurrency(memberDetail.globalDiscountShare || 0, hub.currency || 'IDR')}
-                              </span>
-                            </div>
-                            {(memberDetail.totalDiscount || 0) > 0 && (
-                              <div className="flex justify-between text-emerald-700 font-bold pt-1 border-t border-rose-200/60">
-                                <span>Total Diskon Anda</span>
-                                <span>
-                                  -{formatCurrency(memberDetail.totalDiscount || 0, hub.currency || 'IDR')}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Payment Destinations (QRIS + Bank Accounts + E-Wallets) */}
-                {!memberDetail.isPayer && memberDetail.finalTotal > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start pt-2 border-t border-slate-100">
-                    {/* Personal Dynamic QRIS */}
-                    {hub.hasQris && memberDetail.qrisPayload && (
-                      <div className="min-w-0 w-full overflow-hidden bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
-                        <div className="flex items-center justify-between w-full gap-2">
-                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1 min-w-0">
-                            <QrCode className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">QRIS Personal</span>
-                          </span>
-                          <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain shrink-0" />
-                        </div>
-
-                        {qrisError ? (
-                          <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center w-full">
-                            {qrisError}
-                          </div>
-                        ) : (
-                          <>
-                            <div className="w-full max-w-[236px] aspect-square mx-auto bg-white p-2 rounded-xl border border-slate-200 shadow-2xs overflow-hidden flex items-center justify-center">
-                              <canvas
-                                ref={qrisCanvasRef}
-                                className="block w-full h-full max-w-full max-h-full"
-                              />
-                            </div>
-                            <div className="text-center w-full">
-                              <div className="text-sm font-black text-slate-900">
-                                {formatCurrency(memberDetail.finalTotal, hub.currency)}
-                              </div>
-                              {hub.qrisMerchantName && (
-                                <div className="text-[11px] text-slate-500 truncate">
-                                  {hub.qrisMerchantName}
-                                </div>
-                              )}
-                            </div>
-                            {qrisVerified && (
-                              <div className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                                <ShieldCheck className="w-3 h-3 shrink-0" />
-                                <span>Nominal otomatis terisi di QR</span>
-                              </div>
-                            )}
-
-                            {/* Integrated QRIS Direct Share Highlight + Single Bayar dengan QRIS Action */}
-                            <div className="w-full rounded-xl bg-indigo-50/90 border border-indigo-200/90 p-3 space-y-2.5 text-left">
-                              <div className="space-y-1">
-                                <div className="text-[13px] sm:text-sm font-black tracking-tight text-indigo-950 leading-snug">
-                                  ⚡ BAYAR LANGSUNG DARI APP BANK!
-                                </div>
-                                <p className="text-[11px] sm:text-xs text-indigo-900/85 leading-relaxed">
-                                  QRIS ini bisa langsung dishare ke aplikasi bank atau e-wallet kamu untuk langsung melakukan pembayaran!.
-                                </p>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={handleDownloadQrisPng}
-                                disabled={sharingQris}
-                                className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-                              >
-                                {sharingQris ? (
-                                  <Loader2 className="w-4 h-4 animate-spin" />
-                                ) : (
-                                  <QrCode className="w-4 h-4" />
-                                )}
-                                <span>Bayar dengan QRIS</span>
-                              </button>
-
-                              {qrisShareNotice && (
-                                <p
-                                  role="status"
-                                  className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border ${
-                                    qrisShareNotice.tone === 'warning'
-                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
-                                      : 'bg-white text-slate-700 border-indigo-200'
-                                  }`}
-                                >
-                                  {qrisShareNotice.message}
-                                </p>
-                              )}
-                            </div>
-                          </>
-                        )}
-                      </div>
+            }}
+            onOpenProofViewer={handleOpenPublicProofViewer}
+            onCopyMemberLink={handleCopyHubLink}
+            copiedMemberLink={copiedHubLink}
+          />
+        ) : (
+          /* ================================================================= */
+          /* ROLE 2: MEMBER LINK -> MODERN SHARED PAYMENT PORTAL               */
+          /* ================================================================= */
+          <>
+            {/* A. Simpler Member Bill Header */}
+            <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500">
+                    <span>Tagihan Bersama</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{hub.date}</span>
+                    {hub.location && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{hub.location}</span>
+                      </>
                     )}
+                    {hub.payerName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Payer: {hub.payerName}</span>
+                      </>
+                    )}
+                  </div>
+                  <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                    {hub.sessionName}
+                  </h1>
+                </div>
 
-                    {/* Bank Accounts & E-Wallets */}
-                    <div className="min-w-0 w-full space-y-3">
-                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                        Transfer Rekening &amp; E-Wallet
-                      </div>
-
-                      {safeBankAccounts.length === 0 && safeEWallets.length === 0 ? (
-                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-                          {hub.hasQris
-                            ? 'Gunakan QRIS personal di samping untuk pembayaran.'
-                            : 'Hubungi pemilik tagihan untuk informasi rekening tujuan.'}
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {safeBankAccounts.map((b) => (
-                            <div
-                              key={b.id}
-                              className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2.5"
-                            >
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
-                                  <span className="text-xs font-extrabold text-slate-900 truncate">
-                                    {b.bankName}
-                                  </span>
-                                </div>
-                                <div className="font-mono text-sm font-bold text-indigo-700">
-                                  {b.accountNumber}
-                                </div>
-                                <div className="text-[11px] text-slate-500 truncate">
-                                  a.n. {b.accountHolder}
-                                </div>
-                              </div>
-                              <CopyTextButton text={b.accountNumber} />
-                            </div>
-                          ))}
-
-                          {safeEWallets.map((w) => (
-                            <div
-                              key={w.id}
-                              className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2.5"
-                            >
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
-                                  <span className="text-xs font-extrabold text-slate-900 truncate">
-                                    {w.walletType}
-                                  </span>
-                                </div>
-                                <div className="font-mono text-sm font-bold text-emerald-700">
-                                  {w.accountNumber}
-                                </div>
-                                <div className="text-[11px] text-slate-500 truncate">
-                                  a.n. {w.accountHolder}
-                                </div>
-                              </div>
-                              <CopyTextButton text={w.accountNumber} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                {safeReceiptsMeta.some((r) => r.hasImage) && (
+                  <div className="flex flex-col items-start sm:items-end gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-500">Foto Struk Belanja</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {safeReceiptsMeta
+                        .filter((r) => r.hasImage)
+                        .slice(0, 3)
+                        .map((rec) => (
+                          <button
+                            key={rec.receiptId}
+                            type="button"
+                            onClick={() => handleOpenReceiptPhoto(rec.receiptId)}
+                            className="min-h-[38px] px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Camera className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>Lihat Struk{safeReceiptsMeta.length > 1 ? ` · ${rec.merchantName || rec.name}` : ''}</span>
+                          </button>
+                        ))}
                     </div>
                   </div>
                 )}
+              </div>
 
-                {/* Transfer Proof Upload Section */}
-                {!memberDetail.isPayer &&
-                  memberDetail.paymentStatus !== 'manually_paid' &&
-                  !isProofAutoLunas &&
-                  memberDetail.finalTotal > 0 &&
-                  (isHubClosed ? (
-                    <div className="pt-4 border-t border-slate-100">
-                      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-amber-950 text-xs">
-                        <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                        <div className="space-y-0.5">
-                          <div className="font-extrabold">Upload Bukti Transfer Ditutup</div>
-                          <p className="text-amber-900/90 leading-relaxed">
-                            Tagihan ini telah ditutup oleh pemilik. Jika masih ada pembayaran tertunda, hubungi pemilik tagihan secara langsung.
-                          </p>
-                        </div>
-                      </div>
+              {((hub.globalDiscount || 0) > 0 || (hub.totalDiscount || 0) > 0) && (
+                <div className="pt-2.5 border-t border-slate-100 flex items-center gap-4 flex-wrap text-xs text-slate-600">
+                  <span>
+                    Diskon Struk:{' '}
+                    <strong className="font-mono tabular-nums text-emerald-700">
+                      -{formatCurrency(hub.receiptDiscountTotal || 0, hub.currency || 'IDR')}
+                    </strong>
+                  </span>
+                  <span>
+                    Diskon Total Bill:{' '}
+                    <strong className="font-mono tabular-nums text-rose-700">
+                      -{formatCurrency(hub.globalDiscount || 0, hub.currency || 'IDR')}
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              {isHubClosed && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-amber-950 text-xs">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Sesi Tagihan Ditutup:</strong> Anda masih dapat melihat status akhir, namun unggah bukti pembayaran baru sudah ditutup.
+                  </span>
+                </div>
+              )}
+            </section>
+
+            {/* D. DOMINANT FOCAL ELEMENT: Kartu Tagihan Pribadi */}
+            <div ref={personalCardRef}>
+              {!selectedMemberId ? (
+                <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-bold text-indigo-300 inline-flex items-center gap-1.5">
+                      <UserCheck className="w-4 h-4" />
+                      <span>Tagihan Pribadi Anda</span>
                     </div>
-                  ) : (
-                    <div className="pt-4 border-t border-slate-100 space-y-3">
-                      <div>
-                        <h3 className="text-sm font-extrabold text-slate-900">
-                          Upload Bukti Transfer
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Unggah screenshot mutasi/QRIS Anda (JPEG maks 200 KB otomatis terkompresi). Hanya pemilik tagihan yang dapat melihat bukti Anda.
+                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+                      Pilih nama Anda untuk mulai membayar
+                    </h2>
+                    <p className="text-xs text-slate-300 leading-relaxed max-w-xl">
+                      Ketuk nama Anda di bawah untuk melihat nominal tagihan pribadi, QRIS otomatis, rekening tujuan, dan mengunggah bukti transfer.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {safeMembersSummary.map((m) => {
+                      const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
+                      return (
+                        <button
+                          key={m.memberId}
+                          type="button"
+                          onClick={() => handleToggleMemberSelection(m.memberId)}
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-indigo-600 border border-slate-700 hover:border-indigo-500 text-left transition-colors flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <span
+                            className="w-6 h-6 rounded-lg text-white font-bold text-[11px] flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: m.color || '#4F46E5' }}
+                          >
+                            {(m.name || 'A').charAt(0).toUpperCase()}
+                          </span>
+                          <span className="text-xs font-extrabold text-white whitespace-nowrap">
+                            {m.name}
+                          </span>
+                          <span className="text-[11px] font-mono text-indigo-200 tabular-nums whitespace-nowrap">
+                            {formatCurrency(m.finalTotal ?? 0, hub.currency || 'IDR')}
+                          </span>
+                          {isPaid && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : (
+                <AppErrorBoundary
+                  compact
+                  title="Gagal menampilkan kartu tagihan pribadi"
+                  description="Terjadi kendala saat merender rincian tagihan Anda."
+                  resetKey={`${shareToken}:${selectedMemberId}:${memberDetail?.updatedAt ?? 0}`}
+                  onResetAction={() => setDetailRetryNonce((n) => n + 1)}
+                >
+                  <section className="bg-white border-2 border-indigo-600/80 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
+                    {loadingDetail && (!memberDetail || memberDetail.memberId !== selectedMemberId) ? (
+                      <div className="py-10 text-center space-y-2">
+                        <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
+                        <p className="text-xs font-medium text-slate-500">
+                          Menyiapkan tagihan pribadi &amp; QRIS...
                         </p>
                       </div>
+                    ) : !memberDetail || memberDetail.memberId !== selectedMemberId ? (
+                      <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{detailError || 'Rincian tidak tersedia.'}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDetailRetryNonce((n) => n + 1)}
+                          className="min-h-[38px] px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Coba Lagi</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {detailError && (
+                          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center justify-between gap-2">
+                            <span>{detailError}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDetailRetryNonce((n) => n + 1)}
+                              className="font-bold underline shrink-0 cursor-pointer"
+                            >
+                              Sinkronkan
+                            </button>
+                          </div>
+                        )}
 
-                      {submittedProof ? (
-                        <div className="p-4 rounded-2xl bg-emerald-50/90 border border-emerald-200 space-y-3">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-2.5 min-w-0">
+                        {/* Personal Identity + Prominent Amount + Status */}
+                        <div className="flex items-start justify-between gap-4 flex-wrap border-b border-slate-100 pb-4">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-indigo-700">
+                                Kartu Tagihan Pribadi
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleMemberSelection(memberDetail.memberId)}
+                                className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                              >
+                                Ganti Nama
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                                {memberDetail.memberName}
+                              </h2>
+                              {memberDetail.isPayer ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
+                                  Payer · LUNAS
+                                </span>
+                              ) : isSelectedMemberPaid ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  LUNAS
+                                </span>
+                              ) : verifyingProofAi ||
+                                (submittedProofLifecycle.isAnalyzing && !submittedProofLifecycle.isFinal) ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200">
+                                  Sedang Memeriksa Bukti
+                                </span>
+                              ) : ownSubmittedProofForSelected?.status === 'rejected' ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200">
+                                  Bukti Ditolak
+                                </span>
+                              ) : ownSubmittedProofForSelected?.status === 'approved' ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  Bukti Disetujui · Menunggu Lunas
+                                </span>
+                                ) : ownSubmittedProofForSelected ? (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
+                                  Menunggu Verifikasi Pemilik / Payer
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
+                                  Belum Bayar
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2.5">
+                            <div className="text-left sm:text-right">
+                              <div className="text-[11px] font-semibold text-slate-500">
+                                Nominal Tagihan Anda
+                              </div>
+                              <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-indigo-700">
+                                {formatCurrency(memberDetail.finalTotal ?? 0, hub.currency || 'IDR')}
+                              </div>
+                            </div>
+                            <CopyTextButton
+                              text={String(Math.round(memberDetail.finalTotal ?? 0))}
+                              compactIconOnly
+                              title="Salin nominal pas"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Clear LUNAS Confirmation Banner (No re-upload push!) */}
+                        {isSelectedMemberPaid && !memberDetail.isPayer && (
+                          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start justify-between gap-3 flex-wrap">
+                            <div className="flex items-start gap-2.5 text-emerald-950">
                               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                              <div className="space-y-1 min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-extrabold text-emerald-950">
-                                    Bukti Transfer Terkirim!
-                                  </span>
-                                  {verifyingProofAi || (submittedProofLifecycle.isAnalyzing && !submittedProofLifecycle.isFinal) ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-bold">
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                      <span>Sedang Memeriksa Bukti Pembayaran.</span>
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
-                                      <Clock className="w-3 h-3 text-amber-700" />
-                                      <span>Menunggu Verifikasi Pemilik</span>
-                                    </span>
-                                  )}
+                              <div className="space-y-0.5">
+                                <div className="text-sm font-extrabold">
+                                  Pembayaran Berhasil / Lunas
                                 </div>
-                                <p className="text-xs text-emerald-900/85 leading-relaxed">
-                                  {verifyingProofAi || (submittedProofLifecycle.isAnalyzing && !submittedProofLifecycle.isFinal)
-                                    ? 'Sedang Memeriksa Bukti Pembayaran. Mohon tunggu sebentar...'
-                                    : 'Bukti transfer Anda telah diterima dan berstatus Menunggu Verifikasi Pemilik.'}
+                                <p className="text-xs text-emerald-900/85">
+                                  Pembayaran Anda Sudah LUNAS. Terima kasih, Anda tidak perlu mengunggah bukti lagi.
                                 </p>
                               </div>
                             </div>
-
-                            {submittedProof.imageDataUrl && (
+                            {ownSubmittedProofForSelected?.imageDataUrl && (
                               <button
                                 type="button"
-                                onClick={() => setPreviewingSubmittedProof(true)}
-                                className="group relative w-14 h-16 rounded-xl overflow-hidden border border-emerald-300 bg-white shrink-0 shadow-2xs"
-                                title="Lihat foto bukti transfer yang diunggah"
-                              >
-                                <img
-                                  src={submittedProof.imageDataUrl}
-                                  alt="Bukti terkirim"
-                                  className="w-full h-full object-cover"
-                                />
-                                <span className="absolute inset-x-0 bottom-0 bg-slate-900/75 text-white text-[9px] font-bold py-0.5 flex items-center justify-center gap-0.5">
-                                  <Eye className="w-2.5 h-2.5" />
-                                  <span>Lihat</span>
-                                </span>
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-                            {submittedProof.imageDataUrl && (
-                              <button
-                                type="button"
-                                onClick={() => setPreviewingSubmittedProof(true)}
-                                className="text-xs font-bold text-indigo-700 hover:text-indigo-900 flex items-center gap-1"
+                                onClick={() =>
+                                  handleOpenPublicProofViewer(
+                                    memberDetail.memberId,
+                                    memberDetail.memberName,
+                                    {
+                                      proofId: ownSubmittedProofForSelected.proofId,
+                                      visitorUid: ownSubmittedProofForSelected.visitorUid,
+                                      slotId: ownSubmittedProofForSelected.slotId,
+                                      status: ownSubmittedProofForSelected.status,
+                                      submittedAt: ownSubmittedProofForSelected.submittedAt,
+                                    },
+                                    ownSubmittedProofForSelected.imageDataUrl
+                                  )
+                                }
+                                className="min-h-[40px] px-3 py-1.5 bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-900 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Eye className="w-3.5 h-3.5" />
-                                <span>Lihat Foto Bukti</span>
+                                <span>Lihat Bukti Pembayaran Saya</span>
                               </button>
                             )}
+                          </div>
+                        )}
+
+                        {/* Primary Member Action Buttons (when Unpaid & > 0) */}
+                        {!isSelectedMemberPaid && !memberDetail.isPayer && memberDetail.finalTotal > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <button
                               type="button"
                               onClick={() => {
-                                setSubmittedProof(null);
-                                setVerifyingProofAi(false);
-                                setPreviewingSubmittedProof(false);
+                                if (hub.hasQris && memberDetail.qrisPayload && qrisVerified) {
+                                  void handleDownloadQrisPng();
+                                } else {
+                                  scrollToRef(destinationsSectionRef);
+                                }
                               }}
-                              className="text-xs font-bold text-emerald-800 underline"
+                              disabled={sharingQris}
+                              className="min-h-[46px] px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
                             >
-                              Kirim bukti tambahan lainnya
+                              {sharingQris ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <QrCode className="w-4 h-4" />
+                              )}
+                              <span>Bayar Sekarang</span>
                             </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <ProofUploadComposer
-                          shareToken={shareToken}
-                          ownerUid={hub.ownerUid}
-                          sessionId={hub.sessionId}
-                          memberId={selectedMemberId}
-                          memberName={memberDetail.memberName}
-                          onProofSubmitted={handleProofSubmittedFromComposer}
-                        />
-                      )}
-                    </div>
-                  ))}
 
-                {(memberDetail.paymentStatus === 'manually_paid' || isProofAutoLunas) && !memberDetail.isPayer && (
-                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-emerald-900 text-xs font-bold">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span>Pembayaran Berhasil / Lunas</span>
+                            <button
+                              type="button"
+                              onClick={() => scrollToRef(destinationsSectionRef)}
+                              className="min-h-[46px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+                            >
+                              <Wallet className="w-4 h-4 text-indigo-600" />
+                              <span>Lihat QRIS / Rekening Tujuan</span>
+                            </button>
+
+                            {!isHubClosed && (
+                              <button
+                                type="button"
+                                onClick={() => scrollToRef(uploadSectionRef)}
+                                className={`min-h-[44px] px-4 py-2 bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-extrabold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+                                  ownSubmittedProofForSelected?.imageDataUrl ? '' : 'sm:col-span-2'
+                                }`}
+                              >
+                                <Upload className="w-4 h-4" />
+                                <span>
+                                  {ownSubmittedProofForSelected
+                                    ? 'Kirim / Perbarui Bukti Pembayaran'
+                                    : 'Unggah Bukti Pembayaran'}
+                                </span>
+                              </button>
+                            )}
+
+                            {ownSubmittedProofForSelected?.imageDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenPublicProofViewer(
+                                    memberDetail.memberId,
+                                    memberDetail.memberName,
+                                    {
+                                      proofId: ownSubmittedProofForSelected.proofId,
+                                      visitorUid: ownSubmittedProofForSelected.visitorUid,
+                                      slotId: ownSubmittedProofForSelected.slotId,
+                                      status: ownSubmittedProofForSelected.status,
+                                      submittedAt: ownSubmittedProofForSelected.submittedAt,
+                                    },
+                                    ownSubmittedProofForSelected.imageDataUrl
+                                  )
+                                }
+                                className="min-h-[44px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+                              >
+                                <Eye className="w-4 h-4 text-indigo-600" />
+                                <span>Lihat Bukti Pembayaran Saya</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Member's OWN Uploaded Proof & AI Verification Status (strictly scoped to own proof only) */}
+                        {!memberDetail.isPayer && ownSubmittedProofForSelected && (
+                          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <div className="space-y-1 min-w-0">
+                                <div className="text-xs font-extrabold text-slate-900">
+                                  Bukti Pembayaran Saya &amp; Status AI
+                                </div>
+                                <div className="text-xs text-slate-600 flex items-center gap-1.5 flex-wrap">
+                                  {verifyingProofAi ||
+                                  (submittedProofLifecycle.isAnalyzing &&
+                                    !submittedProofLifecycle.isFinal) ? (
+                                    <>
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                                      <span>Sedang Memeriksa Bukti Pembayaran.</span>
+                                    </>
+                                  ) : ownSubmittedProofForSelected.verificationReport ? (
+                                    <>
+                                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                      <span>
+                                        Verifikasi AI Selesai
+                                        {(() => {
+                                          const amt =
+                                            ownSubmittedProofForSelected.verificationReport.extracted
+                                              .transactionAmount ??
+                                            ownSubmittedProofForSelected.verificationReport.extracted
+                                              .detectedAmount;
+                                          return amt != null
+                                            ? ` · Terbaca ${formatCurrency(amt, hub.currency || 'IDR')}`
+                                            : '';
+                                        })()}
+                                      </span>
+                                    </>
+                                  ) : ownSubmittedProofForSelected.aiHintStatus === 'available' &&
+                                    ownSubmittedProofForSelected.aiHint ? (
+                                    <>
+                                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                      <span>
+                                        AI membaca{' '}
+                                        {ownSubmittedProofForSelected.aiHint.detectedAmount != null
+                                          ? formatCurrency(
+                                              ownSubmittedProofForSelected.aiHint.detectedAmount,
+                                              hub.currency || 'IDR'
+                                            )
+                                          : 'bukti transfer'}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Clock className="w-3.5 h-3.5 text-slate-500" />
+                                      <span>Menunggu pemeriksaan Payer</span>
+                                    </>
+                                  )}
+                                </div>
+                                {ownSubmittedProofForSelected.status === 'rejected' && (
+                                  <p className="text-xs font-semibold text-rose-700">
+                                    {ownSubmittedProofForSelected.reviewNote
+                                      ? `Alasan penolakan: ${ownSubmittedProofForSelected.reviewNote}`
+                                      : 'Bukti ditolak. Silakan unggah ulang bukti yang sesuai.'}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            <BlurredProofThumbnailButton
+                              ownerUid={hub.ownerUid}
+                              shareToken={shareToken}
+                              memberId={memberDetail.memberId}
+                              memberName={memberDetail.memberName}
+                              proofRef={{
+                                proofId: ownSubmittedProofForSelected.proofId,
+                                visitorUid: ownSubmittedProofForSelected.visitorUid,
+                                slotId: ownSubmittedProofForSelected.slotId,
+                                status: ownSubmittedProofForSelected.status,
+                                submittedAt: ownSubmittedProofForSelected.submittedAt,
+                              }}
+                              directImageDataUrl={ownSubmittedProofForSelected.imageDataUrl || null}
+                              heightClassName="h-28 sm:h-32"
+                              onOpenViewer={handleOpenPublicProofViewer}
+                            />
+                          </div>
+                        )}
+
+                        {/* Collapsible Personal Order Breakdown */}
+                        <div className="border-t border-slate-100 pt-3">
+                          <button
+                            type="button"
+                            onClick={() => setShowOrderBreakdown((v) => !v)}
+                            className="w-full min-h-[40px] flex items-center justify-between text-xs font-bold text-slate-700 hover:text-indigo-700 cursor-pointer"
+                          >
+                            <span>
+                              Rincian Pesanan Anda (
+                              {Array.isArray(memberDetail.receiptBreakdowns)
+                                ? memberDetail.receiptBreakdowns.length
+                                : 0}{' '}
+                              struk)
+                            </span>
+                            <ChevronRight
+                              className={`w-4 h-4 transition-transform ${
+                                showOrderBreakdown ? 'rotate-90 text-indigo-600' : 'text-slate-400'
+                              }`}
+                            />
+                          </button>
+
+                          {showOrderBreakdown && (() => {
+                            const safeBreakdowns = Array.isArray(memberDetail.receiptBreakdowns)
+                              ? memberDetail.receiptBreakdowns
+                              : [];
+                            if (safeBreakdowns.length === 0) {
+                              return (
+                                <p className="text-xs text-slate-500 italic pt-2">
+                                  Tidak ada item pesanan untuk anggota ini.
+                                </p>
+                              );
+                            }
+                            return (
+                              <div className="space-y-2.5 pt-2.5">
+                                {safeBreakdowns.slice(0, visibleReceiptBreakdownCount).map((b) => {
+                                  const safeItems = Array.isArray(b.items) ? b.items : [];
+                                  return (
+                                    <div
+                                      key={b.receiptId}
+                                      className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-2 text-xs"
+                                    >
+                                      <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
+                                        <span className="font-bold text-slate-800">
+                                          {b.receiptName || b.merchantName || 'Struk'}
+                                        </span>
+                                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                          {formatCurrency(b.netTotal ?? 0, hub.currency || 'IDR')}
+                                        </span>
+                                      </div>
+                                      <div className="space-y-1">
+                                        {safeItems.map((it) => (
+                                          <div
+                                            key={it.itemId}
+                                            className="flex justify-between gap-2 text-slate-700"
+                                          >
+                                            <span>
+                                              <strong className="text-slate-900 mr-1">
+                                                {it.memberQuantity ?? it.quantity ?? 1}x
+                                              </strong>
+                                              {it.itemName}
+                                              {it.isShared ? (
+                                                <span className="text-[10px] text-indigo-600 ml-1">
+                                                  (patungan)
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                            <span className="font-mono font-semibold tabular-nums shrink-0">
+                                              {formatCurrency(it.amount ?? 0, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        ))}
+                                        {(b.taxShare ?? 0) > 0 && (
+                                          <div className="flex justify-between text-slate-500">
+                                            <span>Pajak</span>
+                                            <span className="font-mono tabular-nums">
+                                              {formatCurrency(b.taxShare, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        )}
+                                        {(b.serviceShare ?? 0) > 0 && (
+                                          <div className="flex justify-between text-slate-500">
+                                            <span>Layanan</span>
+                                            <span className="font-mono tabular-nums">
+                                              {formatCurrency(b.serviceShare, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        )}
+                                        {(b.feeShare ?? 0) !== 0 && (
+                                          <div className="flex justify-between text-slate-500">
+                                            <span>Biaya Tambahan / Pembulatan</span>
+                                            <span className="font-mono tabular-nums">
+                                              {formatCurrency(b.feeShare, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        )}
+                                        {(b.totalDiscount ?? 0) > 0 && (
+                                          <div className="flex justify-between text-emerald-700 font-semibold">
+                                            <span>Diskon</span>
+                                            <span className="font-mono tabular-nums">
+                                              -{formatCurrency(b.totalDiscount, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                                {safeBreakdowns.length > visibleReceiptBreakdownCount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setVisibleReceiptBreakdownCount((c) => c + 12)}
+                                    className="w-full py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 cursor-pointer"
+                                  >
+                                    Tampilkan lebih banyak (
+                                    {safeBreakdowns.length - visibleReceiptBreakdownCount} struk lagi)
+                                  </button>
+                                )}
+                                {(memberDetail.globalDiscountShare || 0) > 0 && (
+                                  <div className="bg-rose-50/70 border border-rose-200/80 rounded-xl p-3 space-y-1 text-xs">
+                                    {memberDetail.preGlobalTotal !== undefined && (
+                                      <div className="flex justify-between text-slate-600">
+                                        <span>Subtotal Sebelum Diskon Total</span>
+                                        <span className="font-mono font-semibold tabular-nums">
+                                          {formatCurrency(
+                                            memberDetail.preGlobalTotal,
+                                            hub.currency || 'IDR'
+                                          )}
+                                        </span>
+                                      </div>
+                                    )}
+                                    <div className="flex justify-between text-rose-700 font-bold">
+                                      <span>
+                                        Diskon Total Semua Bill ({memberDetail.memberName})
+                                      </span>
+                                      <span className="font-mono tabular-nums">
+                                        -
+                                        {formatCurrency(
+                                          memberDetail.globalDiscountShare || 0,
+                                          hub.currency || 'IDR'
+                                        )}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        {/* Upload Proof Composer (shown ONLY when not LUNAS & > 0 & hub open) */}
+                        {!memberDetail.isPayer &&
+                          !isSelectedMemberPaid &&
+                          memberDetail.finalTotal > 0 && (
+                            <div ref={uploadSectionRef} className="pt-3 border-t border-slate-100 space-y-3">
+                              {isHubClosed ? (
+                                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-amber-950 text-xs">
+                                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                                  <span>
+                                    <strong>Upload Bukti Ditutup:</strong> Sesi pembayaran telah ditutup. Hubungi Payer secara langsung jika perlu konfirmasi.
+                                  </span>
+                                </div>
+                              ) : (
+                                <>
+                                  <div>
+                                    <h3 className="text-sm font-extrabold text-slate-900">
+                                      Unggah Bukti Pembayaran
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                      Screenshot mutasi/QRIS hanya dapat dilihat oleh Anda, Payer, dan pemilik tagihan.
+                                    </p>
+                                  </div>
+
+                                  {ownSubmittedProofForSelected &&
+                                  ownSubmittedProofForSelected.status !== 'rejected' ? (
+                                    <div className="flex items-center justify-between gap-2 flex-wrap p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs">
+                                      <span className="text-indigo-950 font-semibold">
+                                        Bukti sudah terkirim dan tercatat.
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSubmittedProof(null);
+                                          setVerifyingProofAi(false);
+                                        }}
+                                        className="font-bold text-indigo-700 underline cursor-pointer"
+                                      >
+                                        Unggah bukti tambahan
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <ProofUploadComposer
+                                      shareToken={shareToken}
+                                      ownerUid={hub.ownerUid}
+                                      sessionId={hub.sessionId}
+                                      memberId={selectedMemberId}
+                                      memberName={memberDetail.memberName}
+                                      onProofSubmitted={handleProofSubmittedFromComposer}
+                                    />
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                      </>
+                    )}
+                  </section>
+                </AppErrorBoundary>
+              )}
+            </div>
+
+            {/* E. Informasi Pembayaran (Read-Only: QRIS + Bank + E-Wallet + Petunjuk) */}
+            <section
+              ref={destinationsSectionRef}
+              className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                    Informasi &amp; Tujuan Pembayaran
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Gunakan salah satu metode di bawah sesuai nominal tagihan Anda.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                {/* Personal Dynamic QRIS or Prompt */}
+                {hub.hasQris && (
+                  <div className="min-w-0 w-full bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
+                    <div className="flex items-center justify-between w-full gap-2">
+                      <span className="text-xs font-extrabold text-indigo-700 flex items-center gap-1.5 min-w-0">
+                        <QrCode className="w-4 h-4 shrink-0" />
+                        <span className="truncate">QRIS Pembayaran</span>
+                      </span>
+                      <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain shrink-0" />
+                    </div>
+
+                    {!memberDetail ? (
+                      <div className="py-6 px-3 text-center space-y-2.5 w-full">
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          Pilih nama Anda di <strong>Kartu Tagihan Pribadi</strong> di atas agar kode QRIS menampilkan nominal pas tagihan Anda secara otomatis.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => scrollToRef(personalCardRef)}
+                          className="min-h-[40px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5 rotate-180" />
+                          <span>Pilih Nama Saya</span>
+                        </button>
+                      </div>
+                    ) : memberDetail.isPayer || memberDetail.finalTotal <= 0 ? (
+                      <p className="text-xs text-slate-600 py-4 text-center">
+                        Tidak ada tagihan yang perlu dibayar untuk anggota ini.
+                      </p>
+                    ) : qrisError ? (
+                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center w-full">
+                        {qrisError}
+                      </div>
+                    ) : memberDetail.qrisPayload ? (
+                      <>
+                        <div className="w-full max-w-[228px] aspect-square mx-auto bg-white p-2 rounded-xl border border-slate-200 overflow-hidden flex items-center justify-center">
+                          <canvas
+                            ref={qrisCanvasRef}
+                            className="block w-full h-full max-w-full max-h-full"
+                          />
+                        </div>
+                        <div className="text-center w-full">
+                          <div className="text-base font-black font-mono tabular-nums text-slate-900">
+                            {formatCurrency(memberDetail.finalTotal, hub.currency)}
+                          </div>
+                          {hub.qrisMerchantName && (
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {hub.qrisMerchantName}
+                            </div>
+                          )}
+                        </div>
+                        {qrisVerified && (
+                          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded">
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>Nominal otomatis terisi di QR</span>
+                          </div>
+                        )}
+                        <div className="w-full p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-left space-y-0.5">
+                          <div className="text-[11px] font-black text-indigo-900">
+                            ⚡ BAYAR LANGSUNG DARI APP BANK!
+                          </div>
+                          <p className="text-[11px] text-indigo-900/85 leading-snug">
+                            QRIS ini bisa langsung dishare ke aplikasi bank atau e-wallet kamu untuk langsung melakukan pembayaran!.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleDownloadQrisPng}
+                          disabled={sharingQris}
+                          className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          {sharingQris ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <QrCode className="w-4 h-4" />
+                          )}
+                          <span>Bayar dengan QRIS</span>
+                        </button>
+                        {qrisShareNotice && (
+                          <p
+                            role="status"
+                            className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border w-full ${
+                              qrisShareNotice.tone === 'warning'
+                                ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                : 'bg-white text-slate-700 border-indigo-200'
+                            }`}
+                          >
+                            {qrisShareNotice.message}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-500 py-4 text-center">
+                        QRIS personal sedang disiapkan.
+                      </p>
+                    )}
                   </div>
                 )}
-              </>
-            )}
-          </section>
-          </AppErrorBoundary>
+
+                {/* Bank Accounts & E-Wallets + Guide */}
+                <div className={`min-w-0 w-full space-y-3 ${hub.hasQris ? '' : 'md:col-span-2'}`}>
+                  <div className="text-xs font-extrabold text-slate-800">
+                    Transfer Rekening Bank &amp; E-Wallet
+                  </div>
+
+                  {safeBankAccounts.length === 0 && safeEWallets.length === 0 ? (
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                      {hub.hasQris
+                        ? 'Gunakan QRIS yang tersedia untuk melakukan pembayaran.'
+                        : 'Hubungi Payer atau pemilik tagihan untuk informasi rekening tujuan.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {safeBankAccounts.map((b) => (
+                        <div
+                          key={b.id}
+                          className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
+                              <span className="text-xs font-extrabold text-slate-900 truncate">
+                                {b.bankName}
+                              </span>
+                            </div>
+                            <div className="font-mono text-sm font-bold text-indigo-700 tabular-nums">
+                              {b.accountNumber}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              a.n. {b.accountHolder}
+                            </div>
+                          </div>
+                          <CopyTextButton text={b.accountNumber} />
+                        </div>
+                      ))}
+
+                      {safeEWallets.map((w) => (
+                        <div
+                          key={w.id}
+                          className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
+                              <span className="text-xs font-extrabold text-slate-900 truncate">
+                                {w.walletType}
+                              </span>
+                            </div>
+                            <div className="font-mono text-sm font-bold text-emerald-700 tabular-nums">
+                              {w.accountNumber}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              a.n. {w.accountHolder}
+                            </div>
+                          </div>
+                          <CopyTextButton text={w.accountNumber} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Petunjuk Pembayaran */}
+                  <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 space-y-1.5 text-xs text-indigo-950">
+                    <div className="font-extrabold">Petunjuk Pembayaran</div>
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-indigo-900/90 leading-relaxed">
+                      <li>Pilih nama Anda pada Kartu Tagihan Pribadi di bagian atas.</li>
+                      <li>Bayar sesuai nominal persis melalui QRIS atau transfer rekening/e-wallet tujuan.</li>
+                      <li>Unggah screenshot bukti transfer agar Payer segera menandai tagihan Anda LUNAS.</li>
+                    </ol>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* B. Ringkasan Pembayaran Bersama */}
+            <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Ringkasan Pembayaran Bersama
+                </h2>
+                <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
+                  {paidMembersCount} / {totalMembersCount} LUNAS
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Total Tagihan</div>
+                  <div className="text-sm font-black font-mono tabular-nums text-slate-900 mt-0.5">
+                    {formatCurrency(hub.grandTotal ?? 0, hub.currency || 'IDR')}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <div className="text-[11px] text-emerald-800">Terkumpul</div>
+                  <div className="text-sm font-black font-mono tabular-nums text-emerald-900 mt-0.5">
+                    {formatCurrency(paidAmount, hub.currency || 'IDR')}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Sudah LUNAS</div>
+                  <div className="text-sm font-black font-mono tabular-nums text-emerald-700 mt-0.5">
+                    {paidMembersCount} anggota
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[11px] text-slate-500">Menunggu Verifikasi</div>
+                  <div className="text-sm font-black font-mono tabular-nums text-amber-600 mt-0.5">
+                    {pendingVerificationMembersCount} anggota
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 col-span-2 sm:col-span-1">
+                  <div className="text-[11px] text-slate-500">Belum Membayar</div>
+                  <div className="text-sm font-black font-mono tabular-nums text-rose-600 mt-0.5">
+                    {unpaidMembersCount} anggota
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-emerald-500 h-full transition-all duration-300"
+                  style={{
+                    width: `${totalMembersCount > 0 ? (paidMembersCount / totalMembersCount) * 100 : 0}%`,
+                  }}
+                />
+              </div>
+            </section>
+
+            {/* C. Daftar Status Seluruh Anggota (Strict Privacy: Name + Amount + Status Only; ZERO other-member proofs!) */}
+            <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Status Pembayaran Seluruh Anggota
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Transparansi status pelunasan bersama. Ketuk nama Anda untuk membuka atau menutup Kartu Tagihan Pribadi.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {visibleMembers.map((m) => {
+                  const isSelected = selectedMemberId === m.memberId;
+                  const isPaid =
+                    m.paymentStatus === 'manually_paid' ||
+                    Boolean(m.isPayer) ||
+                    (isProofAutoLunas && isSelected);
+                  const refStatus =
+                    (submittedProof && submittedProof.memberId === m.memberId
+                      ? submittedProof.status
+                      : publicProofRefs[m.memberId]?.status) || null;
+
+                  const statusLabel = m.isPayer
+                    ? 'Payer · Lunas'
+                    : isPaid
+                      ? 'LUNAS'
+                      : refStatus === 'approved'
+                        ? 'Bukti Valid · Menunggu Lunas'
+                        : refStatus === 'pending_review'
+                          ? 'Menunggu Verifikasi'
+                          : refStatus === 'rejected'
+                            ? 'Perlu Upload Ulang'
+                            : 'Belum Bayar';
+
+                  const statusBadgeClass = m.isPayer
+                    ? 'text-amber-800 bg-amber-100'
+                    : isPaid
+                      ? 'text-emerald-700 bg-emerald-100'
+                      : refStatus === 'pending_review' || refStatus === 'approved'
+                        ? 'text-amber-800 bg-amber-50 border border-amber-200'
+                        : 'text-rose-700 bg-rose-50 border border-rose-200';
+
+                  return (
+                    <div
+                      key={m.memberId}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isSelected}
+                      onClick={(e) => {
+                        const targetEl = e.target as HTMLElement | null;
+                        if (
+                          targetEl &&
+                          e.currentTarget !== targetEl &&
+                          targetEl.closest('button, a, input, select, textarea, [data-no-card-toggle]')
+                        ) {
+                          return;
+                        }
+                        handleToggleMemberSelection(m.memberId);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleToggleMemberSelection(m.memberId);
+                        }
+                      }}
+                      className={`text-left p-3.5 rounded-2xl border transition-colors flex items-center justify-between gap-3 cursor-pointer min-h-[60px] ${
+                        isSelected
+                          ? 'bg-indigo-50/70 border-indigo-500 ring-2 ring-indigo-500/20'
+                          : 'bg-slate-50/50 border-slate-200 hover:border-slate-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: m.color || '#4F46E5' }}
+                        >
+                          {(m.name || 'A').charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 text-sm truncate flex items-center gap-1.5">
+                            <span className="truncate">{m.name || 'Anggota'}</span>
+                            {m.isPayer && (
+                              <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                            )}
+                          </div>
+                          <div className="mt-0.5">
+                            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${statusBadgeClass}`}>
+                              {statusLabel}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="text-sm font-black font-mono tabular-nums text-slate-900">
+                          {formatCurrency(m.finalTotal ?? 0, hub.currency || 'IDR')}
+                        </div>
+                        <ChevronRight
+                          className={`w-4 h-4 ${isSelected ? 'text-indigo-600' : 'text-slate-300'}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {safeMembersSummary.length > visibleMemberCount && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleMemberCount((c) => c + 20)}
+                  className="w-full min-h-[42px] py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors cursor-pointer"
+                >
+                  Tampilkan lebih banyak ({safeMembersSummary.length - visibleMemberCount} anggota lagi)
+                </button>
+              )}
+            </section>
+          </>
         )}
 
         {/* Footer note */}
         <footer className="text-center text-[11px] text-slate-400 pt-2 space-y-1">
           <div className="flex items-center justify-center gap-1">
             <Clock className="w-3 h-3" />
-            <span>Status pembayaran diperbarui real-time setelah konfirmasi pemilik.</span>
+            <span>Status pembayaran tersinkronisasi real-time di seluruh perangkat.</span>
           </div>
           {onExitToApp && (
             <button
               type="button"
               onClick={onExitToApp}
-              className="text-indigo-600 hover:underline font-semibold"
+              className="text-indigo-600 hover:underline font-semibold cursor-pointer"
             >
               Buat Split Bill Sendiri dengan NanSplit
             </button>
@@ -2051,244 +2545,258 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <div className="flex items-center gap-2 flex-wrap">
                       <FileText className="w-4 h-4 text-sky-600 shrink-0" />
                       <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                        Struk • {meta?.merchantName || meta?.name || 'Rincian Belanja'}
+                        Struk · {meta?.merchantName || meta?.name || 'Rincian Belanja'}
                       </h3>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
                         {receiptImgMode === 'original' ? 'Foto Asli' : 'Hasil Scan'}
                       </span>
                     </div>
                     {meta?.date && (
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {meta.date} • {formatCurrency(meta.grandTotal ?? 0, hub.currency || 'IDR')}
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        {meta.date} · {formatCurrency(meta.grandTotal ?? 0, hub.currency || 'IDR')}
                       </p>
                     )}
                   </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    viewingReceiptRequestRef.current = null;
-                    setViewingReceiptId(null);
-                    setReceiptImgDataUrl(null);
-                    setReceiptOrigDataUrl(null);
-                    setReceiptImgError(null);
-                  }}
-                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {receiptOrigDataUrl && receiptImgDataUrl && (
-                <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
                   <button
                     type="button"
-                    onClick={() => setReceiptImgMode('primary')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
-                      receiptImgMode === 'primary'
-                        ? 'bg-sky-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    onClick={() => {
+                      viewingReceiptRequestRef.current = null;
+                      setViewingReceiptId(null);
+                      setReceiptImgDataUrl(null);
+                      setReceiptOrigDataUrl(null);
+                      setReceiptImgError(null);
+                    }}
+                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
                   >
-                    <ScanLine className="w-3.5 h-3.5" />
-                    <span>Hasil Scan (Utama)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReceiptImgMode('original')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
-                      receiptImgMode === 'original'
-                        ? 'bg-slate-800 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <ImageIcon className="w-3.5 h-3.5" />
-                    <span>Foto Asli</span>
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
-              )}
 
-              {loadingReceiptImg ? (
-                <div className="py-12 text-center space-y-2">
-                  <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
-                  <p className="text-xs text-slate-500">Memuat hasil scan struk...</p>
-                </div>
-              ) : receiptImgError ? (
-                <div className="p-6 text-center text-xs text-rose-700 bg-rose-50 rounded-xl border border-rose-200">
-                  {receiptImgError}
-                </div>
-              ) : activeSrc ? (
-                <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center p-2">
-                  <img
-                    src={activeSrc}
-                    alt="Foto struk"
-                    className="max-w-full h-auto object-contain rounded-lg"
-                  />
-                </div>
-              ) : null}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Uploaded Proof Preview Modal (Visitor view of their own just-submitted proof) */}
-      {previewingSubmittedProof && submittedProof?.imageDataUrl && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
-                <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                  Bukti Transfer Terkirim
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewingSubmittedProof(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center p-2">
-              <img
-                src={submittedProof.imageDataUrl}
-                alt="Preview bukti transfer terkirim"
-                className="max-w-full h-auto object-contain rounded-lg"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Public On-Demand Proof Image Modal (Privacy-safe, Zoomable 1x-3x, Scroll-preserving) */}
-      {viewingProofModal && (() => {
-        const ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3] as const;
-        const ZOOM_WIDTH_CLASSES = [
-          'w-full max-w-full',
-          'w-[150%] max-w-none',
-          'w-[200%] max-w-none',
-          'w-[250%] max-w-none',
-          'w-[300%] max-w-none',
-        ] as const;
-        const zoomPct = Math.round((ZOOM_LEVELS[proofViewerZoomIdx] || 1) * 100);
-        const widthClass = ZOOM_WIDTH_CLASSES[proofViewerZoomIdx] || ZOOM_WIDTH_CLASSES[0];
-        const statusLabel =
-          viewingProofModal.proofRef?.status === 'approved'
-            ? 'Terverifikasi'
-            : viewingProofModal.proofRef?.status === 'rejected'
-              ? 'Ditolak'
-              : 'Menunggu Verifikasi';
-
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Bukti Pembayaran ${viewingProofModal.memberName}`}
-            className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                handleClosePublicProofViewer();
-              }
-            }}
-          >
-            <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
-              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                      Bukti Pembayaran • {viewingProofModal.memberName}
-                    </h3>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
-                      {statusLabel}
-                    </span>
+                {receiptOrigDataUrl && receiptImgDataUrl && (
+                  <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setReceiptImgMode('primary')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                        receiptImgMode === 'primary'
+                          ? 'bg-sky-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <ScanLine className="w-3.5 h-3.5" />
+                      <span>Hasil Scan (Utama)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptImgMode('original')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                        receiptImgMode === 'original'
+                          ? 'bg-slate-800 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>Foto Asli</span>
+                    </button>
                   </div>
+                )}
+
+                {loadingReceiptImg ? (
+                  <div className="py-12 text-center space-y-2">
+                    <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
+                    <p className="text-xs text-slate-500">Memuat hasil scan struk...</p>
+                  </div>
+                ) : receiptImgError ? (
+                  <div className="p-6 text-center text-xs text-rose-700 bg-rose-50 rounded-xl border border-rose-200">
+                    {receiptImgError}
+                  </div>
+                ) : activeSrc ? (
+                  <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center p-2">
+                    <img
+                      src={activeSrc}
+                      alt="Foto struk"
+                      className="max-w-full h-auto object-contain rounded-lg"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Uploaded Proof Preview Modal */}
+        {previewingSubmittedProof && submittedProof?.imageDataUrl && (
+          <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                    Bukti Transfer Terkirim
+                  </h3>
                 </div>
                 <button
                   type="button"
-                  onClick={handleClosePublicProofViewer}
-                  aria-label="Tutup pratinjau bukti pembayaran"
-                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+                  onClick={() => setPreviewingSubmittedProof(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
+              <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center p-2">
+                <img
+                  src={submittedProof.imageDataUrl}
+                  alt="Preview bukti transfer terkirim"
+                  className="max-w-full h-auto object-contain rounded-lg"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
-              {proofViewerImageDataUrl && !loadingProofViewer && !proofViewerError && (
-                <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs">
-                  <span className="text-slate-500 font-semibold">Zoom: {zoomPct}%</span>
-                  <div className="flex items-center gap-1">
+        {/* Shared Zoomable Proof Image Modal (100%-300%, Scroll-preserving) */}
+        {viewingProofModal && (() => {
+          const ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3] as const;
+          const ZOOM_WIDTH_CLASSES = [
+            'w-full max-w-full',
+            'w-[150%] max-w-none',
+            'w-[200%] max-w-none',
+            'w-[250%] max-w-none',
+            'w-[300%] max-w-none',
+          ] as const;
+          const zoomPct = Math.round((ZOOM_LEVELS[proofViewerZoomIdx] || 1) * 100);
+          const widthClass = ZOOM_WIDTH_CLASSES[proofViewerZoomIdx] || ZOOM_WIDTH_CLASSES[0];
+          const statusLabel =
+            viewingProofModal.proofRef?.status === 'approved'
+              ? 'Terverifikasi'
+              : viewingProofModal.proofRef?.status === 'rejected'
+                ? 'Ditolak'
+                : 'Menunggu Verifikasi';
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Bukti Pembayaran ${viewingProofModal.memberName}`}
+              className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  handleClosePublicProofViewer();
+                }
+              }}
+            >
+              <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                        Bukti Pembayaran · {viewingProofModal.memberName}
+                      </h3>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        {statusLabel}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClosePublicProofViewer}
+                    aria-label="Tutup pratinjau bukti pembayaran"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {proofViewerImageDataUrl && !loadingProofViewer && !proofViewerError && (
+                  <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs">
+                    <span className="text-slate-500 font-semibold tabular-nums">Zoom: {zoomPct}%</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={proofViewerZoomIdx <= 0}
+                        onClick={() => setProofViewerZoomIdx((i) => Math.max(0, i - 1))}
+                        aria-label="Perkecil gambar"
+                        className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700 cursor-pointer"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={proofViewerZoomIdx === 0}
+                        onClick={() => setProofViewerZoomIdx(0)}
+                        aria-label="Reset zoom"
+                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-[11px] font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>100%</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={proofViewerZoomIdx >= ZOOM_LEVELS.length - 1}
+                        onClick={() =>
+                          setProofViewerZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))
+                        }
+                        aria-label="Perbesar gambar"
+                        className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700 cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {loadingProofViewer ? (
+                  <div className="py-12 text-center space-y-2">
+                    <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
+                    <p className="text-xs text-slate-500">Memuat foto bukti pembayaran...</p>
+                  </div>
+                ) : proofViewerError ? (
+                  <div className="p-5 text-center space-y-3 bg-rose-50 rounded-xl border border-rose-200">
+                    <p className="text-xs text-rose-800 font-medium">{proofViewerError}</p>
                     <button
                       type="button"
-                      disabled={proofViewerZoomIdx <= 0}
-                      onClick={() => setProofViewerZoomIdx((i) => Math.max(0, i - 1))}
-                      aria-label="Perkecil gambar"
-                      className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700"
-                    >
-                      <ZoomOut className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={proofViewerZoomIdx === 0}
-                      onClick={() => setProofViewerZoomIdx(0)}
-                      aria-label="Reset zoom"
-                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-[11px] font-bold text-slate-700 flex items-center gap-1"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>100%</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={proofViewerZoomIdx >= ZOOM_LEVELS.length - 1}
                       onClick={() =>
-                        setProofViewerZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))
+                        void loadPublicProofImageForModal({
+                          memberId: viewingProofModal.memberId,
+                          proofRef: viewingProofModal.proofRef,
+                          directImageDataUrl: viewingProofModal.directImageDataUrl,
+                        })
                       }
-                      aria-label="Perbesar gambar"
-                      className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 text-slate-700"
+                      className="px-3.5 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <ZoomIn className="w-3.5 h-3.5" />
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Coba Lagi</span>
                     </button>
                   </div>
-                </div>
-              )}
-
-              {loadingProofViewer ? (
-                <div className="py-12 text-center space-y-2">
-                  <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
-                  <p className="text-xs text-slate-500">Memuat foto bukti pembayaran...</p>
-                </div>
-              ) : proofViewerError ? (
-                <div className="p-5 text-center space-y-3 bg-rose-50 rounded-xl border border-rose-200">
-                  <p className="text-xs text-rose-800 font-medium">{proofViewerError}</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void loadPublicProofImageForModal({
-                        memberId: viewingProofModal.memberId,
-                        proofRef: viewingProofModal.proofRef,
-                        directImageDataUrl: viewingProofModal.directImageDataUrl,
-                      })
-                    }
-                    className="px-3.5 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 text-xs font-bold rounded-lg inline-flex items-center gap-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Coba Lagi</span>
-                  </button>
-                </div>
-              ) : proofViewerImageDataUrl ? (
-                <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 p-2">
-                  <img
-                    src={proofViewerImageDataUrl}
-                    alt={`Bukti pembayaran ${viewingProofModal.memberName}`}
-                    className={`${widthClass} h-auto object-contain rounded-lg mx-auto block`}
-                  />
-                </div>
-              ) : null}
+                ) : proofViewerImageDataUrl ? (
+                  <div className="max-h-[68vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 p-2">
+                    <img
+                      src={proofViewerImageDataUrl}
+                      alt={`Bukti pembayaran ${viewingProofModal.memberName}`}
+                      className={`${widthClass} h-auto object-contain rounded-lg mx-auto block`}
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
-        );
+          );
         })()}
       </AppErrorBoundary>
+
+      {isVerifiedPayerMode && (
+        <PayerPaymentMethodsModal
+          isOpen={showPayerMethodsModal}
+          hub={hub}
+          methodsConfig={payerMethodsConfig}
+          onClose={() => setShowPayerMethodsModal(false)}
+          onSaved={({ hub: nextHub, config }) => {
+            setHub(nextHub);
+            setPayerMethodsConfig(config);
+            setDetailRetryNonce((n) => n + 1);
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -42,6 +42,7 @@ import {
   ProofAutoVerificationQueue,
   PublicOriginStatus,
   VISITOR_AI_GRACE_WINDOW_MS,
+  buildPayerHubUrl,
   buildPublicHubUrl,
   defaultAutoVerificationQueue,
   resolveProofVerificationLifecycle,
@@ -100,6 +101,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedPayerLink, setCopiedPayerLink] = useState(false);
   const [openedNewTabHint, setOpenedNewTabHint] = useState(false);
 
   const [proofs, setProofs] = useState<TransferProofSubmission[]>([]);
@@ -302,6 +304,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       ? originStatus.suggestedPublicOrigin
       : undefined;
   const publicUrl = shareToken ? buildPublicHubUrl(shareToken, preferredOrigin) : '';
+  const payerKey = session.paymentHub?.payerKey || '';
+  const payerUrl = shareToken && payerKey ? buildPayerHubUrl(shareToken, payerKey, preferredOrigin) : '';
 
   const showFeedback = (msg: string) => {
     setSuccessMsg(msg);
@@ -551,10 +555,46 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
+  const handleCopyPayerUrl = () => {
+    if (!payerUrl) return;
+    navigator.clipboard.writeText(payerUrl).catch(() => {});
+    setCopiedPayerLink(true);
+    setTimeout(() => setCopiedPayerLink(false), 1800);
+  };
+
+  const handleSharePayerUrl = async () => {
+    if (!payerUrl) return;
+    const shareTitle = `Payer Link (Khusus Penanggung Jawab) • ${session.name || 'Split Bill'}`;
+    const shareText = `Berikut PAYER LINK khusus untuk Anda mengelola pembayaran & verifikasi bukti patungan ${session.name || 'Split Bill'}. Jangan bagikan link ini ke grup anggota lain:`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: payerUrl,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(payerUrl);
+      setCopiedPayerLink(true);
+      setTimeout(() => setCopiedPayerLink(false), 1800);
+      showFeedback('Payer Link berhasil disalin ke clipboard!');
+    } catch {
+      handleCopyPayerUrl();
+      showFeedback('Payer Link berhasil disalin!');
+    }
+  };
+
   const handleSharePublicUrl = async () => {
     if (!publicUrl) return;
-    const shareTitle = `Payment Hub • ${session.name || 'Split Bill'}`;
-    const shareText = `Berikut link Payment Hub untuk patungan ${session.name || 'Split Bill'}. Buka link untuk cek rincian, metode pembayaran, dan upload bukti transfer:`;
+    const shareTitle = `Member Link Payment Hub • ${session.name || 'Split Bill'}`;
+    const shareText = `Berikut link Payment Hub untuk anggota patungan ${session.name || 'Split Bill'}. Buka link untuk cek rincian, metode pembayaran, dan upload bukti transfer:`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -573,10 +613,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       await navigator.clipboard.writeText(publicUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
-      showFeedback('Link Payment Hub berhasil disalin ke clipboard!');
+      showFeedback('Member Link berhasil disalin ke clipboard!');
     } catch {
       handleCopyUrl();
-      showFeedback('Link Payment Hub berhasil disalin!');
+      showFeedback('Member Link berhasil disalin!');
     }
   };
 
@@ -591,10 +631,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
             <div>
               <h3 className="font-extrabold text-slate-900 text-base">
-                Payment Hub (Satu Link Tagihan)
+                Payment Hub (Payer Link &amp; Member Link)
               </h3>
               <p className="text-xs text-slate-500">
-                Bagikan satu link publik untuk cek rincian, QRIS personal, rekening, dan upload bukti transfer.
+                Bagikan Payer Link ke 1 penanggung jawab pembayaran dan Member Link ke seluruh anggota.
               </p>
             </div>
           </div>
@@ -742,26 +782,163 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={publicUrl}
-                  className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-700 select-all"
-                />
-                <button
-                  type="button"
-                  onClick={handleCopyUrl}
-                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1 shrink-0"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedLink ? 'Tersalin' : 'Salin'}</span>
-                </button>
+              {/* PAYER LINK CARD (1 Penanggung Jawab Pembayaran) */}
+              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-950">
+                        <Crown className="w-3 h-3" />
+                        <span>PAYER LINK</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-900">
+                        Khusus 1 Penanggung Jawab Pembayaran
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                      Akses penuh kelola pelunasan, review semua bukti transfer, analisa AI, metode QRIS/rekening, dan tutup sesi. <strong>Jangan bagikan ke grup anggota.</strong>
+                    </p>
+                  </div>
+                </div>
+
+                {payerUrl ? (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={payerUrl}
+                        aria-label="Payer Link"
+                        className="flex-1 bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-800 select-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyPayerUrl}
+                        className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedPayerLink ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedPayerLink ? 'Tersalin' : 'Salin'}</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleSharePayerUrl}
+                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Bagikan Payer Link</span>
+                      </button>
+                      <a
+                        href={payerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setOpenedNewTabHint(true)}
+                        className="px-3 py-1.5 bg-white border border-amber-200 hover:bg-amber-100/60 text-amber-950 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Buka Mode Payer</span>
+                      </a>
+                    </div>
+                  </>
+                ) : (
+                  <div className="bg-white border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3 flex-wrap">
+                    <span className="text-[11px] text-amber-900">
+                      Bill lama ini belum memiliki kunci Payer Link. Aktifkan sekarang tanpa mengubah Member Link yang sudah ada.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={handlePublishOrSync}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      {busyAction === 'publish' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Crown className="w-3.5 h-3.5" />
+                      )}
+                      <span>Aktifkan Payer Link</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* MEMBER LINK CARD (Seluruh Anggota) */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800">
+                      <Link2 className="w-3 h-3" />
+                      <span>MEMBER LINK</span>
+                    </span>
+                    <span className="text-[10px] font-bold text-slate-600">
+                      Dibagikan ke Seluruh Anggota
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Untuk melihat rincian belanja pribadi, QRIS/rekening pembayaran, serta upload dan memantau bukti transfer masing-masing.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={publicUrl}
+                    aria-label="Member Link"
+                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-700 select-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyUrl}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedLink ? 'Tersalin' : 'Salin'}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSharePublicUrl}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Bagikan Member Link</span>
+                  </button>
+
+                  {publicUrl ? (
+                    <a
+                      href={publicUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setOpenedNewTabHint(true)}
+                      className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka Tampilan Anggota</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-400 text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-not-allowed"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka Tampilan Anggota</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {originStatus?.isDevPreviewHost && originStatus.isSuggestedPublicOriginLive && (
                 <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-[11px] leading-relaxed">
-                  <strong>Tautan Publik Independen:</strong> Link di atas langsung membuka halaman Payment Hub publik (<span className="font-mono">{originStatus.suggestedPublicOrigin}</span>) tanpa login Google bagi teman Anda, sementara Anda tetap mengelola &amp; mengonfirmasi pembayaran dari Google AI Studio.
+                  <strong>Tautan Publik Independen:</strong> Kedua link di atas langsung membuka Payment Hub publik (<span className="font-mono">{originStatus.suggestedPublicOrigin}</span>) tanpa login Google.
                 </div>
               )}
 
@@ -777,58 +954,21 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
               )}
 
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={handleSharePublicUrl}
-                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>Bagikan</span>
-                    </button>
-
-                    {publicUrl ? (
-                      <a
-                        href={publicUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => setOpenedNewTabHint(true)}
-                        className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Buka Tampilan Publik</span>
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled
-                        className="px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-400 text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-not-allowed"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Buka Tampilan Publik</span>
-                      </button>
-                    )}
-                  </div>
+              {openedNewTabHint && publicUrl && (
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+                  <span>
+                    Tampilan publik dibuka di tab baru. Jika tab baru terblokir, salin URL-nya langsung.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyUrl}
+                    className="font-bold text-indigo-600 hover:underline shrink-0 flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{copiedLink ? 'Tersalin' : 'Salin Member Link'}</span>
+                  </button>
                 </div>
-
-                {openedNewTabHint && publicUrl && (
-                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
-                    <span>
-                      Tampilan publik dibuka di tab baru. Jika tab baru terblokir, salin URL publiknya langsung.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyUrl}
-                      className="font-bold text-indigo-600 hover:underline shrink-0 flex items-center gap-1"
-                    >
-                      <Copy className="w-3 h-3" />
-                      <span>{copiedLink ? 'Tersalin' : 'Salin URL'}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
 
             {/* Incoming Proofs Review Section */}

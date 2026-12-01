@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 export const SHARE_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,64}$/;
+export const PAYER_KEY_REGEX = /^[A-Za-z0-9_-]{32,64}$/;
 export const MEMBER_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
 export const RECEIPT_ID_REGEX = /^rec_[A-Za-z0-9_-]{1,76}$/;
 export const RESERVATION_ID_REGEX = /^rsv_[A-Za-z0-9_-]{16,80}$/;

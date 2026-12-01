@@ -44,6 +44,20 @@ service cloud.firestore {
         );
     }
 
+    function isHubActive(shareToken) {
+      return isValidShareToken(shareToken) &&
+        exists(/databases/$(database)/documents/payment_hubs/$(shareToken)) &&
+        get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.isActive == true;
+    }
+
+    function isHubPayerSession(shareToken) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential) &&
+        exists(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_sessions/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_sessions/$(request.auth.uid)).data.payerKey ==
+          get(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential).data.payerKey;
+    }
+
     function isHubOwnerAfter(shareToken, sessionId) {
       return isNonAnonymousUser() &&
         existsAfter(/databases/$(database)/documents/payment_hubs/$(shareToken)) &&
@@ -148,6 +162,20 @@ service cloud.firestore {
         (arr.size() < 2 || isValidMemberSummaryTail(arr[1])) &&
         (arr.size() < 3 || isValidMemberSummaryTail(arr[2])) &&
         (arr.size() < 4 || isValidMemberSummaryTail(arr[3]));
+    }
+
+    function isMemberSummaryCoreSame(a, b) {
+      return a.memberId == b.memberId &&
+        a.finalTotal == b.finalTotal &&
+        a.isPayer == b.isPayer;
+    }
+
+    function isMembersSummaryCorePreserved(oldArr, newArr) {
+      return oldArr.size() == newArr.size() &&
+        (oldArr.size() < 1 || isMemberSummaryCoreSame(oldArr[0], newArr[0])) &&
+        (oldArr.size() < 2 || isMemberSummaryCoreSame(oldArr[1], newArr[1])) &&
+        (oldArr.size() < 3 || isMemberSummaryCoreSame(oldArr[2], newArr[2])) &&
+        (oldArr.size() < 4 || isMemberSummaryCoreSame(oldArr[3], newArr[3]));
     }
 
     function isValidReceiptMeta(item) {
@@ -298,7 +326,7 @@ service cloud.firestore {
         data.updatedAt is number;
     }
 
-    function isValidPaymentHub(data, shareToken) {
+    function isValidPaymentHubCore(data, shareToken) {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'location', 'date', 'currency',
@@ -323,14 +351,18 @@ service cloud.firestore {
         data.isActive is bool &&
         (!('payerMemberId' in data) || data.payerMemberId == null || data.payerMemberId is string) &&
         (!('payerName' in data) || data.payerName == null || data.payerName is string) &&
-        isValidMembersSummaryList(data.membersSummary) &&
         isValidReceiptsMetaList(data.receiptsMeta) &&
-        isValidBankAccountList(data.bankAccounts) &&
-        isValidEWalletList(data.eWallets) &&
         data.hasQris is bool &&
         (!('qrisMerchantName' in data) || data.qrisMerchantName == null || data.qrisMerchantName is string) &&
         data.createdAt is number &&
         data.updatedAt is number;
+    }
+
+    function isValidPaymentHub(data, shareToken) {
+      return isValidPaymentHubCore(data, shareToken) &&
+        isValidMembersSummaryList(data.membersSummary) &&
+        isValidBankAccountList(data.bankAccounts) &&
+        isValidEWalletList(data.eWallets);
     }
 
     function isValidMemberDetail(data, shareToken, memberId) {
@@ -360,6 +392,24 @@ service cloud.firestore {
         (!('totalService' in data) || data.totalService == null || data.totalService is number) &&
         (!('totalDiscount' in data) || data.totalDiscount == null || data.totalDiscount is number) &&
         (!('totalFees' in data) || data.totalFees == null || data.totalFees is number) &&
+        data.updatedAt is number;
+    }
+
+    function isValidPayerMethodsConfig(data, shareToken) {
+      return data is map &&
+        data.keys().hasAll(['shareToken', 'ownerUid', 'includeQris', 'bankAccounts', 'eWallets', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'shareToken', 'ownerUid', 'staticQrisPayload', 'qrisMerchantName',
+          'includeQris', 'bankAccounts', 'eWallets', 'updatedAt'
+        ]) &&
+        data.shareToken == shareToken &&
+        isValidShareToken(shareToken) &&
+        isNonEmptyString(data.ownerUid, 128) &&
+        isOptionalString(data, 'staticQrisPayload', 1024) &&
+        isOptionalString(data, 'qrisMerchantName', 120) &&
+        data.includeQris is bool &&
+        isValidBankAccountList(data.bankAccounts) &&
+        isValidEWalletList(data.eWallets) &&
         data.updatedAt is number;
     }
 
@@ -413,19 +463,40 @@ service cloud.firestore {
       allow create: if isNonAnonymousUser() &&
         request.resource.data.ownerUid == request.auth.uid &&
         isValidPaymentHub(request.resource.data, shareToken);
-      allow update: if isOwner(resource.data.ownerUid) &&
+      allow update: if
         request.resource.data.shareToken == resource.data.shareToken &&
         request.resource.data.sessionId == resource.data.sessionId &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
         request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'sessionName', 'location', 'date', 'currency',
-          'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
-          'grandTotal', 'isActive',
-          'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
-          'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'updatedAt'
-        ]) &&
-        isValidPaymentHub(request.resource.data, shareToken);
+        isValidMembersSummaryList(request.resource.data.membersSummary) &&
+        isValidBankAccountList(request.resource.data.bankAccounts) &&
+        isValidEWalletList(request.resource.data.eWallets) &&
+        (
+          (
+            isOwner(resource.data.ownerUid) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'sessionName', 'location', 'date', 'currency',
+              'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
+              'grandTotal', 'isActive',
+              'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
+              'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'updatedAt'
+            ]) &&
+            isValidPaymentHubCore(request.resource.data, shareToken)
+          ) ||
+          (
+            isHubPayerSession(shareToken) &&
+            resource.data.isActive == true &&
+            request.resource.data.isActive == true &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'membersSummary', 'bankAccounts', 'eWallets',
+              'hasQris', 'qrisMerchantName', 'updatedAt'
+            ]) &&
+            isMembersSummaryCorePreserved(resource.data.membersSummary, request.resource.data.membersSummary) &&
+            request.resource.data.hasQris is bool &&
+            (!('qrisMerchantName' in request.resource.data) || request.resource.data.qrisMerchantName == null || (request.resource.data.qrisMerchantName is string && request.resource.data.qrisMerchantName.size() <= 120)) &&
+            request.resource.data.updatedAt is number
+          )
+        );
       allow delete: if isOwner(resource.data.ownerUid);
 
       match /member_details/{memberId} {
@@ -442,20 +513,109 @@ service cloud.firestore {
             isHubOwnerForSession(shareToken, request.resource.data.sessionId) ||
             isHubOwnerAfter(shareToken, request.resource.data.sessionId)
           );
-        allow update: if isNonAnonymousUser() &&
-          resource.data.ownerUid == request.auth.uid &&
+        allow update: if
           request.resource.data.ownerUid == resource.data.ownerUid &&
           request.resource.data.shareToken == resource.data.shareToken &&
           request.resource.data.sessionId == resource.data.sessionId &&
           request.resource.data.memberId == resource.data.memberId &&
           isValidMemberDetail(request.resource.data, shareToken, memberId) &&
-          isHubOwner(shareToken);
+          (
+            (
+              isNonAnonymousUser() &&
+              resource.data.ownerUid == request.auth.uid &&
+              isHubOwner(shareToken)
+            ) ||
+            (
+              isHubActive(shareToken) &&
+              isHubPayerSession(shareToken) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'paymentStatus', 'qrisPayload', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if isHubOwner(shareToken);
       }
 
       match /proofs/{proofId} {
         allow get, list: if isOwner(resource.data.ownerUid);
         allow create, update, delete: if false;
+      }
+
+      match /payer_secret/{secretId} {
+        allow get, list: if false;
+        allow create, update: if isHubOwner(shareToken) &&
+          secretId == 'credential' &&
+          request.resource.data is map &&
+          request.resource.data.keys().hasAll(['ownerUid', 'shareToken', 'payerKey', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['ownerUid', 'shareToken', 'payerKey', 'updatedAt']) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.shareToken == shareToken &&
+          isValidShareToken(request.resource.data.payerKey) &&
+          request.resource.data.updatedAt is number;
+        allow delete: if isHubOwner(shareToken) && secretId == 'credential';
+      }
+
+      match /payer_capabilities/{capId} {
+        allow list: if false;
+        allow get: if isValidShareToken(capId) &&
+          (
+            isHubOwner(shareToken) ||
+            (
+              isHubActive(shareToken) &&
+              exists(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential) &&
+              get(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential).data.payerKey == capId
+            )
+          );
+        allow create, update: if isHubOwner(shareToken) &&
+          isValidShareToken(capId) &&
+          request.resource.data is map &&
+          request.resource.data.keys().hasAll(['ownerUid', 'shareToken', 'payerKey', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['ownerUid', 'shareToken', 'payerKey', 'updatedAt']) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.shareToken == shareToken &&
+          request.resource.data.payerKey == capId &&
+          request.resource.data.updatedAt is number;
+        allow delete: if isHubOwner(shareToken);
+      }
+
+      match /payer_sessions/{visitorUid} {
+        allow get: if isHubOwner(shareToken) || (isAuthenticated() && request.auth.uid == visitorUid);
+        allow list: if isHubOwner(shareToken);
+        allow create, update: if isAuthenticated() &&
+          request.auth.uid == visitorUid &&
+          isHubActive(shareToken) &&
+          request.resource.data is map &&
+          request.resource.data.keys().hasAll(['shareToken', 'payerKey', 'visitorUid', 'grantedAt']) &&
+          request.resource.data.keys().hasOnly(['shareToken', 'payerKey', 'visitorUid', 'grantedAt']) &&
+          request.resource.data.shareToken == shareToken &&
+          request.resource.data.visitorUid == visitorUid &&
+          isValidShareToken(request.resource.data.payerKey) &&
+          request.resource.data.grantedAt is number &&
+          exists(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential) &&
+          get(/databases/$(database)/documents/payment_hubs/$(shareToken)/payer_secret/credential).data.payerKey == request.resource.data.payerKey;
+        allow delete: if isHubOwner(shareToken) || (isAuthenticated() && request.auth.uid == visitorUid);
+      }
+
+      match /payer_config/{configId} {
+        allow get: if configId == 'methods' &&
+          (isHubOwner(shareToken) || (isHubActive(shareToken) && isHubPayerSession(shareToken)));
+        allow list: if false;
+        allow create: if configId == 'methods' &&
+          isValidPayerMethodsConfig(request.resource.data, shareToken) &&
+          (
+            (isHubOwner(shareToken) && request.resource.data.ownerUid == request.auth.uid) ||
+            (
+              isHubActive(shareToken) &&
+              isHubPayerSession(shareToken) &&
+              request.resource.data.ownerUid == get(/databases/$(database)/documents/payment_hubs/$(shareToken)).data.ownerUid
+            )
+          );
+        allow update: if configId == 'methods' &&
+          isValidPayerMethodsConfig(request.resource.data, shareToken) &&
+          request.resource.data.shareToken == resource.data.shareToken &&
+          request.resource.data.ownerUid == resource.data.ownerUid &&
+          (isHubOwner(shareToken) || (isHubActive(shareToken) && isHubPayerSession(shareToken)));
+        allow delete: if configId == 'methods' && isHubOwner(shareToken);
       }
     }
 

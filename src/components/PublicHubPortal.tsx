@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Receipt as ReceiptIcon, Link2, AlertCircle, ArrowRight } from 'lucide-react';
-import { extractShareTokenFromInput } from '../utils/hubRoute';
+import { extractHubRouteParamsFromInput } from '../utils/hubRoute';
 
 interface PublicHubPortalProps {
-  onOpenToken: (token: string) => void;
+  onOpenToken: (token: string, payerKey?: string | null, memberId?: string | null) => void;
 }
 
 export const PublicHubPortal: React.FC<PublicHubPortalProps> = ({ onOpenToken }) => {
@@ -12,17 +12,17 @@ export const PublicHubPortal: React.FC<PublicHubPortalProps> = ({ onOpenToken })
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const token = extractShareTokenFromInput(rawInput);
-    if (!token) {
+    const { shareToken, payerKey, memberId } = extractHubRouteParamsFromInput(rawInput);
+    if (!shareToken) {
       setErrorMsg('Tempel link Payment Hub atau kode token tagihan dari pemilik sesi.');
       return;
     }
-    if (!/^[A-Za-z0-9_-]{32,64}$/.test(token)) {
+    if (!/^[A-Za-z0-9_-]{32,64}$/.test(shareToken)) {
       setErrorMsg('Format link atau token Payment Hub tidak valid. Pastikan seluruh link tersalin dengan benar.');
       return;
     }
     setErrorMsg(null);
-    onOpenToken(token);
+    onOpenToken(shareToken, payerKey, memberId);
   };
 
   return (

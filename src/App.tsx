@@ -68,22 +68,23 @@ export default function App() {
     if (hubRoute.isPublicHubRoute) {
       return (
         <AppErrorBoundary
-          resetKey={hubRoute.shareToken}
+          resetKey={`${hubRoute.shareToken}:${hubRoute.payerKey || ''}`}
           title="Gagal Memuat Payment Hub"
           description="Terjadi kendala saat menampilkan halaman Payment Hub. Silakan coba lagi atau buka tautan lain."
           onResetAction={() => {
             window.history.pushState({}, '', '/');
-            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+            setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null });
           }}
           resetActionLabel="Buka Portal"
         >
           <Suspense fallback={<HubLoadingFallback />}>
             <PaymentHubPage
               shareToken={hubRoute.shareToken}
+              payerKey={hubRoute.payerKey}
               initialMemberId={hubRoute.memberId}
               onOpenPortal={() => {
                 window.history.pushState({}, '', '/');
-                setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+                setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null });
               }}
             />
           </Suspense>
@@ -98,9 +99,18 @@ export default function App() {
       >
         <Suspense fallback={<HubLoadingFallback />}>
           <PublicHubPortal
-            onOpenToken={(token) => {
-              window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
-              setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+            onOpenToken={(token, payerKey, memberId) => {
+              const params = new URLSearchParams();
+              params.set('hub', token);
+              if (payerKey) params.set('payer', payerKey);
+              if (memberId) params.set('member', memberId);
+              window.history.pushState({}, '', `/?${params.toString()}`);
+              setHubRoute({
+                isPublicHubRoute: true,
+                shareToken: token,
+                memberId: memberId || null,
+                payerKey: payerKey || null,
+              });
             }}
           />
         </Suspense>
@@ -111,22 +121,23 @@ export default function App() {
   if (hubRoute.isPublicHubRoute) {
     return (
       <AppErrorBoundary
-        resetKey={hubRoute.shareToken}
+        resetKey={`${hubRoute.shareToken}:${hubRoute.payerKey || ''}`}
         title="Gagal Memuat Payment Hub"
         description="Terjadi kendala saat menampilkan halaman Payment Hub. Silakan coba lagi atau kembali ke NanSplit."
         onResetAction={() => {
           window.history.pushState({}, '', '/');
-          setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+          setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null });
         }}
         resetActionLabel="Buka NanSplit"
       >
         <Suspense fallback={<HubLoadingFallback />}>
           <PaymentHubPage
             shareToken={hubRoute.shareToken}
+            payerKey={hubRoute.payerKey}
             initialMemberId={hubRoute.memberId}
             onExitToApp={() => {
               window.history.pushState({}, '', '/');
-              setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null });
+              setHubRoute({ isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null });
             }}
           />
         </Suspense>
@@ -140,16 +151,28 @@ export default function App() {
       description="Aplikasi mengalami kendala tampilan sementara. Data tersimpan Anda tetap aman."
     >
       <OwnerSplitBillApp
-        onPreviewPublicHub={(token) => {
-          window.history.pushState({}, '', `/?hub=${encodeURIComponent(token)}`);
-          setHubRoute({ isPublicHubRoute: true, shareToken: token, memberId: null });
+        onPreviewPublicHub={(token, payerKey) => {
+          const params = new URLSearchParams();
+          params.set('hub', token);
+          if (payerKey) params.set('payer', payerKey);
+          window.history.pushState({}, '', `/?${params.toString()}`);
+          setHubRoute({
+            isPublicHubRoute: true,
+            shareToken: token,
+            memberId: null,
+            payerKey: payerKey || null,
+          });
         }}
       />
     </AppErrorBoundary>
   );
 }
 
-function OwnerSplitBillApp({ onPreviewPublicHub }: { onPreviewPublicHub: (token: string) => void }) {
+function OwnerSplitBillApp({
+  onPreviewPublicHub,
+}: {
+  onPreviewPublicHub: (token: string, payerKey?: string | null) => void;
+}) {
   // Saved sessions and active state
   const [sessions, setSessions] = useState<BillSession[]>([]);
   const [activeSession, setActiveSession] = useState<BillSession | null>(null);

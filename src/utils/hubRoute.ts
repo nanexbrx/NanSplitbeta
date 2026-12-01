@@ -2,6 +2,7 @@ export interface PublicHubRouteMatch {
   isPublicHubRoute: boolean;
   shareToken: string;
   memberId: string | null;
+  payerKey: string | null;
 }
 
 export const DEFAULT_PUBLIC_HUB_ORIGIN = 'https://nansplitbeta.vercel.app';
@@ -30,36 +31,55 @@ export function isPublicHubOnlyDeployment(hostname?: string, envFlag?: string): 
   return host.endsWith('.vercel.app');
 }
 
-export function extractShareTokenFromInput(rawInput: string): string {
+export function extractHubRouteParamsFromInput(rawInput: string): {
+  shareToken: string;
+  memberId: string | null;
+  payerKey: string | null;
+} {
   const trimmed = String(rawInput || '').trim();
-  if (!trimmed) return '';
+  if (!trimmed) return { shareToken: '', memberId: null, payerKey: null };
   try {
     const asUrl = new URL(
       trimmed.startsWith('http://') || trimmed.startsWith('https://')
         ? trimmed
         : `https://example.invalid/${trimmed.replace(/^\/+/, '')}`
     );
+    const memberId = asUrl.searchParams.get('member')?.trim() || null;
+    const payerKey = asUrl.searchParams.get('payer')?.trim() || null;
     const q = asUrl.searchParams.get('hub')?.trim();
-    if (q) return q;
+    if (q) return { shareToken: q, memberId, payerKey };
     const match = asUrl.pathname.match(/\/hub\/([^/]+)/);
-    if (match && match[1]) return decodeURIComponent(match[1]).trim();
+    if (match && match[1]) {
+      return {
+        shareToken: decodeURIComponent(match[1]).trim(),
+        memberId,
+        payerKey,
+      };
+    }
   } catch {}
-  return trimmed;
+  return { shareToken: trimmed, memberId: null, payerKey: null };
+}
+
+export function extractShareTokenFromInput(rawInput: string): string {
+  return extractHubRouteParamsFromInput(rawInput).shareToken;
 }
 
 export function detectPublicHubRoute(href?: string): PublicHubRouteMatch {
   if (!href && typeof window === 'undefined') {
-    return { isPublicHubRoute: false, shareToken: '', memberId: null };
+    return { isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null };
   }
   try {
     const url = new URL(href || window.location.href);
     const memberId = url.searchParams.get('member')?.trim() || null;
+    // Note: Intentionally only reads `payer` capability token; spoofed `?role=payer` is ignored.
+    const payerKey = url.searchParams.get('payer')?.trim() || null;
     if (url.searchParams.has('hub')) {
       const queryHub = (url.searchParams.get('hub') || '').trim();
       return {
         isPublicHubRoute: true,
         shareToken: queryHub,
         memberId,
+        payerKey,
       };
     }
     const pathMatch = url.pathname.match(/^\/hub\/([^/]+)\/?$/);
@@ -68,11 +88,12 @@ export function detectPublicHubRoute(href?: string): PublicHubRouteMatch {
         isPublicHubRoute: true,
         shareToken: decodeURIComponent(pathMatch[1]).trim(),
         memberId,
+        payerKey,
       };
     }
     if (url.pathname === '/hub' || url.pathname === '/hub/') {
-      return { isPublicHubRoute: true, shareToken: '', memberId };
+      return { isPublicHubRoute: true, shareToken: '', memberId, payerKey };
     }
   } catch {}
-  return { isPublicHubRoute: false, shareToken: '', memberId: null };
+  return { isPublicHubRoute: false, shareToken: '', memberId: null, payerKey: null };
 }

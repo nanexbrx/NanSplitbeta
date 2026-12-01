@@ -13,6 +13,8 @@ import {
   verifyProofVerificationReportSignature,
   serializeVerificationReportBounded,
   PROOF_REPORT_JSON_MAX_LEN,
+  PAYER_KEY_REGEX,
+  SHARE_TOKEN_REGEX,
   parseIndonesianDateTime,
   type ProofExpectedContext,
   type ProofVerificationReport,
@@ -25,6 +27,7 @@ function getProofSigningSecret(): string {
 
 interface FirebaseAppletConfig {
   projectId: string;
+  apiKey?: string;
   firestoreDatabaseId?: string;
   databaseURL?: string;
 }
@@ -543,6 +546,8 @@ async function requireVerifiedFirebaseUserOrVisitor(
       allowAnonymous: true,
     });
     (req as any).verifiedUid = verified.uid;
+    (req as any).verifiedSignInProvider = verified.signInProvider;
+    (req as any).verifiedRawToken = match[1];
     return next();
   } catch (err: any) {
     return res.status(401).json({
@@ -550,6 +555,92 @@ async function requireVerifiedFirebaseUserOrVisitor(
       error: err?.message || 'Token sesi pengunjung tidak valid atau kedaluwarsa.',
     });
   }
+}
+
+async function verifyPayerCapabilityInFirestore(params: {
+  shareToken: string;
+  payerKey: string;
+  callerIdToken: string;
+}): Promise<{ valid: boolean; ownerUid?: string }> {
+  const { shareToken, payerKey, callerIdToken } = params;
+  if (!SHARE_TOKEN_REGEX.test(shareToken) || !PAYER_KEY_REGEX.test(payerKey) || !callerIdToken) {
+    return { valid: false };
+  }
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const apiKeyParam = firebaseConfig.apiKey
+    ? `?key=${encodeURIComponent(firebaseConfig.apiKey)}`
+    : '';
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    databaseId
+  )}/documents/payment_hubs/${encodeURIComponent(
+    shareToken
+  )}/payer_capabilities/${encodeURIComponent(payerKey)}${apiKeyParam}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(docUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${callerIdToken}`,
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { valid: false };
+    }
+    const json = (await resp.json().catch(() => null)) as {
+      fields?: {
+        payerKey?: { stringValue?: string };
+        shareToken?: { stringValue?: string };
+        ownerUid?: { stringValue?: string };
+      };
+    } | null;
+    const capKey = json?.fields?.payerKey?.stringValue;
+    const capToken = json?.fields?.shareToken?.stringValue;
+    const capOwnerUid = json?.fields?.ownerUid?.stringValue;
+    if (capKey === payerKey && capToken === shareToken && capOwnerUid) {
+      return { valid: true, ownerUid: capOwnerUid };
+    }
+    return { valid: false };
+  } catch {
+    return { valid: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function authorizeOwnerOrPayerRequest(params: {
+  callerUid: string;
+  signInProvider?: string;
+  callerToken: string;
+  ownerUid?: unknown;
+  shareToken?: unknown;
+  payerKey?: unknown;
+}): Promise<{ authorized: boolean; effectiveOwnerUid?: string; role?: 'owner' | 'payer' }> {
+  const isGoogle = params.signInProvider !== 'anonymous';
+  const reqOwnerUid = typeof params.ownerUid === 'string' ? params.ownerUid.trim() : '';
+  const reqShareToken = typeof params.shareToken === 'string' ? params.shareToken.trim() : '';
+  const reqPayerKey = typeof params.payerKey === 'string' ? params.payerKey.trim() : '';
+
+  if (isGoogle && (!reqOwnerUid || reqOwnerUid === params.callerUid)) {
+    return { authorized: true, effectiveOwnerUid: reqOwnerUid || params.callerUid, role: 'owner' };
+  }
+
+  if (reqShareToken && reqPayerKey) {
+    const verified = await verifyPayerCapabilityInFirestore({
+      shareToken: reqShareToken,
+      payerKey: reqPayerKey,
+      callerIdToken: params.callerToken,
+    });
+    if (verified.valid && (!reqOwnerUid || verified.ownerUid === reqOwnerUid)) {
+      return { authorized: true, effectiveOwnerUid: verified.ownerUid, role: 'payer' };
+    }
+  }
+
+  return { authorized: false };
 }
 
 // ============================================================================
@@ -724,14 +815,17 @@ function buildSignedProofResponsePayload(params: {
   return { verificationReportJson, reportSignature: '' };
 }
 
-app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, async (req, res) => {
+app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedFirebaseUserOrVisitor, async (req, res) => {
   const callerUid = (req as any).verifiedUid as string;
+  const callerProvider = (req as any).verifiedSignInProvider as string | undefined;
+  const callerToken = (req as any).verifiedRawToken as string;
   const {
     proofId,
     shareToken,
     sessionId,
     ownerUid,
     memberId,
+    payerKey,
     imageBase64,
     mimeType,
     currency = 'IDR',
@@ -740,6 +834,21 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, asyn
     context: rawCtx,
   } = req.body || {};
 
+  const authz = await authorizeOwnerOrPayerRequest({
+    callerUid,
+    signInProvider: callerProvider,
+    callerToken,
+    ownerUid,
+    shareToken,
+    payerKey,
+  });
+  if (!authz.authorized) {
+    return res.status(401).json({
+      success: false,
+      error: 'Hanya pemilik atau Payer Link terverifikasi yang dapat memicu analisis AI bukti transfer.',
+    });
+  }
+
   if (userConsented !== true) {
     return res.status(400).json({
       success: false,
@@ -747,7 +856,7 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, asyn
     });
   }
 
-  if (!checkOwnerAiHintRateLimit(callerUid)) {
+  if (!checkOwnerAiHintRateLimit(`${authz.role || 'owner'}:${callerUid}:${shareToken || 'hub'}`)) {
     return res.status(429).json({
       success: false,
       error: 'Batas analisis AI sementara tercapai. Tunggu beberapa menit sebelum mencoba lagi.',
@@ -804,7 +913,7 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedGoogleOwner, asyn
     proofId: proofId || rawCtx?.currentProofId,
     shareToken,
     sessionId,
-    ownerUid: ownerUid || callerUid,
+    ownerUid: authz.effectiveOwnerUid || ownerUid || callerUid,
     memberId,
     payloadSha256: decodedJpeg.sha256,
     verificationReport,
@@ -923,26 +1032,38 @@ app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrV
   });
 });
 
-// Zero-AI HMAC verification endpoint used by NanSplit owner client before auto-applying LUNAS
+// Zero-AI HMAC verification endpoint used by NanSplit Owner or verified Payer before auto-applying LUNAS
 // from a visitor-persisted verificationReportJson in RTDB.
-app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, async (req, res) => {
+app.post('/api/payment-hub/verify-proof-report', requireVerifiedFirebaseUserOrVisitor, async (req, res) => {
   const callerUid = (req as any).verifiedUid as string;
+  const callerProvider = (req as any).verifiedSignInProvider as string | undefined;
+  const callerToken = (req as any).verifiedRawToken as string;
   const {
     proofId,
     shareToken,
     sessionId,
     ownerUid,
     memberId,
+    payerKey,
     payloadSha256,
     verificationReportJson,
     reportSignature,
   } = req.body || {};
 
-  if (!ownerUid || typeof ownerUid !== 'string' || ownerUid !== callerUid) {
-    return res.status(403).json({
+  const authz = await authorizeOwnerOrPayerRequest({
+    callerUid,
+    signInProvider: callerProvider,
+    callerToken,
+    ownerUid,
+    shareToken,
+    payerKey,
+  });
+  if (!authz.authorized) {
+    // IMPORTANT: Never return HTTP 403 here (AI Studio nginx intercepts 403 with HTML error page).
+    return res.status(401).json({
       success: false,
       valid: false,
-      error: 'Hanya pemilik sah Payment Hub yang dapat memverifikasi tanda tangan laporan bukti.',
+      error: 'Hanya pemilik sah atau Payer Link terverifikasi yang dapat memverifikasi tanda tangan laporan bukti.',
     });
   }
 
@@ -1018,6 +1139,7 @@ app.post('/api/payment-hub/verify-proof-report', requireVerifiedGoogleOwner, asy
                 sessionId,
                 ownerUid,
                 memberId,
+                payerKey,
                 payloadSha256,
                 verificationReportJson,
                 reportSignature,
