@@ -11,6 +11,7 @@ interface BlurredProofThumbnailButtonProps {
   proofRef?: PublicProofRef;
   directImageDataUrl?: string | null;
   heightClassName?: string;
+  label?: string;
   onOpenViewer: (
     memberId: string,
     memberName: string,
@@ -28,6 +29,7 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
     proofRef,
     directImageDataUrl = null,
     heightClassName = 'h-24 sm:h-28',
+    label = 'Lihat Bukti Pembayaran',
     onOpenViewer,
   }) => {
     const buttonRef = useRef<HTMLButtonElement>(null);
@@ -117,7 +119,7 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
           e.stopPropagation();
           onOpenViewer(memberId, memberName, proofRef, activeSrc || directImageDataUrl || null);
         }}
-        aria-label={`Lihat Bukti Pembayaran ${memberName}`}
+        aria-label={`${label} ${memberName}`}
         className={`group relative w-full ${heightClassName} rounded-xl overflow-hidden border border-slate-200/90 bg-slate-900 shadow-2xs active:scale-[0.99] transition-transform cursor-pointer block focus:outline-hidden focus:ring-2 focus:ring-indigo-500`}
       >
         {activeSrc ? (
@@ -141,7 +143,7 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
             <Eye className="w-4 h-4" />
           </span>
           <span className="text-xs font-extrabold text-white tracking-tight drop-shadow-xs">
-            Lihat Bukti Pembayaran
+            {label}
           </span>
         </div>
       </button>

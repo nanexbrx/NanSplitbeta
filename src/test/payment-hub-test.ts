@@ -2026,7 +2026,9 @@ async function runPaymentHubEnhancementTests() {
   assert.equal(hubPageSrc.includes('navigator.share'), true);
   assert.equal(hubPageSrc.includes('runAutomaticVisitorAiCheck'), true);
   assert.equal(hubPageSrc.includes('setPreviewingSubmittedProof'), true);
-  assert.equal(hubPageSrc.includes('<PaymentMethodLogo'), true);
+  assert.equal(hubPageSrc.includes('<PaymentMethodLogo'), false, 'Bank/E-Wallet logos must be removed from simplified Member view');
+  const payerDashLogoSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
+  assert.equal(payerDashLogoSrc.includes('<PaymentMethodLogo'), true, 'Payer Dashboard preserves PaymentMethodLogo for Bank/E-Wallet management');
   assert.equal(hubPageSrc.includes('Foto Struk Belanja'), true);
   assert.equal(hubPageSrc.includes('Lihat Struk'), true);
 
@@ -4207,9 +4209,10 @@ async function runProofThumbnailAndNewTabUxTests() {
   assert.equal(getNextSelectedMemberId('payer_1', 'payer_1'), null);
 
   assert.equal(hubPageSrc.includes('handleToggleMemberSelection(m.memberId)'), true);
-  assert.equal(hubPageSrc.includes('aria-expanded={isSelected}'), true);
-  assert.equal(hubPageSrc.includes("targetEl.closest('button, a, input, select, textarea, [data-no-card-toggle]')"), true);
-  assert.equal(hubPageSrc.includes('if (e.target !== e.currentTarget) return;'), true);
+  assert.equal(hubPageSrc.includes('handleToggleMemberSelection(memberDetail.memberId)'), true);
+  const payerDashExpandSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
+  assert.equal(payerDashExpandSrc.includes('aria-expanded={isExpanded}'), true);
+  assert.equal(payerDashExpandSrc.includes("targetEl.closest('button, a, input, select, textarea')"), true);
   assert.equal(thumbSrc.includes('e.stopPropagation()'), true);
 
   console.log('ALL PROOF THUMBNAIL PREVIEW & NEW-TAB PUBLIC PREVIEW TESTS PASSED.');
@@ -4595,7 +4598,7 @@ async function runDistinctPayerAndMemberDashboardTests() {
   assert.equal(hubPageSrc.includes("if (payerKey && payerAccess.status === 'verifying')"), true);
   assert.equal(hubPageSrc.includes('Kartu Tagihan Pribadi'), true);
   assert.equal(hubPageSrc.includes('Bayar Sekarang'), true);
-  assert.equal(hubPageSrc.includes('Lihat QRIS / Rekening Tujuan'), true);
+  assert.equal(hubPageSrc.includes('Lihat QRIS / Rekening Tujuan'), false);
   assert.equal(hubPageSrc.includes('Unggah Bukti Pembayaran'), true);
   assert.equal(hubPageSrc.includes('Lihat Bukti Pembayaran Saya'), true);
   assert.equal(hubPageSrc.includes('Pembayaran Anda Sudah LUNAS'), true);
@@ -4643,6 +4646,105 @@ async function runDistinctPayerAndMemberDashboardTests() {
   console.log('ALL DISTINCT PAYER & MEMBER DASHBOARD, PRIVACY & REALTIME TESTS PASSED.');
 }
 
+async function runMemberHubSimplificationTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { BlurredProofThumbnailButton } = await import('../components/BlurredProofThumbnailButton');
+  const { getNextSelectedMemberId } = await import('../components/PaymentHubPage');
+
+  const rootDir = path.resolve(process.cwd());
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  const payerDashSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
+
+  // Slice strictly Role 2 (Member Mode) section of PaymentHubPage.tsx
+  const memberModeStart = hubPageSrc.indexOf('ROLE 2: MEMBER LINK');
+  const footerStart = hubPageSrc.indexOf('{/* Footer note */}');
+  assert.equal(memberModeStart > 0 && footerStart > memberModeStart, true);
+  const memberModeSrc = hubPageSrc.slice(memberModeStart, footerStart);
+
+  // 1. Unified single member selector & prominent Ganti Nama button (no small underlined link)
+  assert.equal(memberModeSrc.includes('Tagihan Pribadi Anda'), true);
+  assert.equal(memberModeSrc.includes('Pilih nama Anda untuk mulai membayar'), true);
+  assert.equal(memberModeSrc.includes('Kartu Tagihan Pribadi'), true);
+  assert.equal(memberModeSrc.includes('Ganti Nama'), true);
+  assert.equal(
+    memberModeSrc.includes('min-h-[40px] px-3.5 py-2 bg-slate-100'),
+    true,
+    'Ganti Nama button must be a clear, ergonomic interactive button'
+  );
+  assert.equal(getNextSelectedMemberId('mem_1', 'mem_1'), null, 'Clicking Ganti Nama clears selectedMemberId to null');
+
+  // 2. Removed redundant sections from Member Mode
+  assert.equal(memberModeSrc.includes('Transfer Rekening Bank'), false, 'Bank & E-Wallet list must be removed from Member Mode');
+  assert.equal(memberModeSrc.includes('Petunjuk Pembayaran'), false, 'Petunjuk Pembayaran must be removed from Member Mode');
+  assert.equal(memberModeSrc.includes('Ringkasan Pembayaran Bersama'), false, 'Ringkasan Pembayaran Bersama must be removed from Member Mode');
+  assert.equal(memberModeSrc.includes('Bukti Pembayaran Saya &amp; Status AI'), false, 'Duplicate Bukti Pembayaran Saya & Status AI box must be removed');
+
+  // 3. QRIS-only payment section preserved cleanly
+  assert.equal(memberModeSrc.includes('QRIS Pembayaran'), true);
+  assert.equal(memberModeSrc.includes('Bayar dengan QRIS'), true);
+  assert.equal(memberModeSrc.includes('⚡ BAYAR LANGSUNG DARI APP BANK!'), true);
+
+  // 4. Merged LUNAS proof preview inside green card (no duplicate text button!)
+  assert.equal(memberModeSrc.includes('Pembayaran Berhasil / Lunas'), true);
+  assert.equal(memberModeSrc.includes('Pembayaran Anda Sudah LUNAS. Terima kasih, Anda tidak perlu mengunggah bukti lagi.'), true);
+  assert.equal(memberModeSrc.includes('label="Lihat Bukti Pembayaran Saya"'), true);
+  const lunasTextButtonMatches = memberModeSrc.match(/<span>Lihat Bukti Pembayaran Saya<\/span>/g) || [];
+  assert.equal(lunasTextButtonMatches.length, 0, 'Separate Lihat Bukti Pembayaran Saya text buttons must be eliminated');
+
+  // 5. BlurredProofThumbnailButton SSR supports custom Member label with blur + Eye icon
+  const customLabelThumbHtml = renderToString(
+    React.createElement(BlurredProofThumbnailButton, {
+      ownerUid: 'owner_1',
+      shareToken: 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4',
+      memberId: 'mem_2',
+      memberName: 'Budi',
+      directImageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      heightClassName: 'h-20 sm:h-24',
+      label: 'Lihat Bukti Pembayaran Saya',
+      onOpenViewer: () => {},
+    })
+  );
+  assert.equal(customLabelThumbHtml.includes('Lihat Bukti Pembayaran Saya'), true);
+  assert.equal(customLabelThumbHtml.includes('blur-[4px]'), true);
+  assert.equal(customLabelThumbHtml.includes('<svg'), true);
+
+  // 6. Status Pembayaran Seluruh Anggota is strictly read-only (no duplicate selector or click handlers)
+  const directoryStart = memberModeSrc.indexOf('Status Pembayaran Seluruh Anggota');
+  assert.equal(directoryStart > 0, true);
+  const directorySrc = memberModeSrc.slice(directoryStart);
+  assert.equal(directorySrc.includes('handleToggleMemberSelection'), false, 'Bottom member list must NOT act as duplicate member selector');
+  assert.equal(directorySrc.includes('role="button"'), false, 'Bottom member list cards must be non-clickable read-only status rows');
+  assert.equal(directorySrc.includes('aria-expanded'), false);
+  assert.equal(directorySrc.includes('BlurredProofThumbnailButton'), false);
+
+  // 7. Section ordering in Member Mode matches specification (Bill Info -> Selector/Card -> QRIS -> Personal Status -> Order Breakdown -> All Members Status)
+  const billInfoIdx = memberModeSrc.indexOf('Tagihan Bersama');
+  const selectorIdx = memberModeSrc.indexOf('Tagihan Pribadi Anda');
+  const qrisIdx = memberModeSrc.indexOf('QRIS Pembayaran');
+  const personalStatusIdx = memberModeSrc.indexOf('Status Pembayaran Pribadi');
+  const breakdownIdx = memberModeSrc.indexOf('Rincian Pesanan Anda');
+  const allMembersIdx = memberModeSrc.indexOf('Status Pembayaran Seluruh Anggota');
+  assert.equal(
+    billInfoIdx >= 0 &&
+      selectorIdx > billInfoIdx &&
+      qrisIdx > selectorIdx &&
+      personalStatusIdx > qrisIdx &&
+      breakdownIdx > personalStatusIdx &&
+      allMembersIdx > breakdownIdx,
+    true,
+    'Member Payment Hub sections must follow exact clean top-to-bottom hierarchy'
+  );
+
+  // 8. Payer Dashboard remains completely unaffected
+  assert.equal(payerDashSrc.includes('MODE PAYER'), true);
+  assert.equal(payerDashSrc.includes('Payment Management'), true);
+
+  console.log('ALL MEMBER PAYMENT HUB SIMPLIFICATION & FLOW TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -4658,6 +4760,7 @@ Promise.all([
   runProofThumbnailAndNewTabUxTests(),
   runPayerAndMemberLinkTests(),
   runDistinctPayerAndMemberDashboardTests(),
+  runMemberHubSimplificationTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);
