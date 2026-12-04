@@ -27,6 +27,7 @@ import { decodeQrFromImage } from '../utils/qrDecoder';
 import { MerchantQrisInfo, BankAccount, EWalletAccount, SavedQrisAccount } from '../types';
 import { StorageService } from '../services/storage';
 import { FirebaseService } from '../services/firebase';
+import { PaymentHubService } from '../services/paymentHubService';
 
 interface QrisSettingsModalProps {
   currentPayload: string;
@@ -177,6 +178,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
     // Always update parent with the newly saved QRIS
     onSavePayload(newAcc.payload, info, newAcc);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
 
     // Reset form
     setNewQrisPayload('');
@@ -202,6 +204,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     const def = updated.find((a) => a.id === id);
     if (def) {
       onSavePayload(def.payload, inspectMerchantQris(def.payload));
+      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
       setSaveFeedback(`✓ "${def.name}" dijadikan QRIS Utama.`);
       setTimeout(() => setSaveFeedback(null), 2500);
     }
@@ -220,6 +223,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     if (def) {
       onSavePayload(def.payload, inspectMerchantQris(def.payload));
     }
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
     if (target) {
       setSaveFeedback(`QRIS "${target.name}" telah dihapus.`);
       setTimeout(() => setSaveFeedback(null), 2500);
@@ -238,6 +242,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     StorageService.updateQrisAccount(id, { name: editingName.trim() });
     setQrisAccounts(StorageService.getQrisAccounts());
     setEditingQrisId(null);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
   };
 
   // Add Bank Account
@@ -260,6 +265,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     const updated = [...bankAccounts, newAcc];
     setBankAccounts(updated);
     StorageService.saveBankAccounts(updated);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
     setNewBankNumber('');
     setNewBankHolder('');
     setCustomBankName('');
@@ -269,6 +275,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     const updated = bankAccounts.filter((b) => b.id !== id);
     setBankAccounts(updated);
     StorageService.saveBankAccounts(updated);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
   };
 
   // Add E-Wallet
@@ -290,6 +297,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     const updated = [...eWallets, newWallet];
     setEWallets(updated);
     StorageService.saveEWallets(updated);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
     setNewWalletNumber('');
     setNewWalletHolder('');
     setCustomWalletType('');
@@ -299,6 +307,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
     const updated = eWallets.filter((w) => w.id !== id);
     setEWallets(updated);
     StorageService.saveEWallets(updated);
+    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
   };
 
   // Save everything to local & Cloud
@@ -334,6 +343,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
       StorageService.saveQrisAccounts(currentQris);
 
       await StorageService.syncUserSettingsToCloud();
+      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
 
       const user = FirebaseService.getCurrentUser();
       const accountNote = user?.email ? ` (${user.email})` : '';

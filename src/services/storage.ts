@@ -37,6 +37,7 @@ const LEGACY_KEYS = {
 
 const BASE_KEYS = {
   SESSIONS: 'sessions',
+  SESSION_BACKUPS: 'session_backups',
   ACTIVE_SESSION: 'active_session',
   DEFAULT_QRIS: 'default_qris',
   DEFAULT_QRIS_MERCHANT: 'default_qris_merchant',
@@ -114,6 +115,179 @@ function offloadLegacyReceiptImages(sessions: BillSession[]): BillSession[] {
     return sessChanged ? { ...sess, receipts } : sess;
   });
   return changed ? cleaned : sessions;
+}
+
+export function isSessionMeaningfullyPopulated(s?: Partial<BillSession> | null): boolean {
+  if (!s || typeof s !== 'object') return false;
+  const hasReceipts = Array.isArray(s.receipts) && s.receipts.length > 0;
+  const hasItems =
+    hasReceipts &&
+    s.receipts!.some(
+      (r) =>
+        (Array.isArray(r?.items) && r.items.length > 0) ||
+        (typeof r?.grandTotal === 'number' && r.grandTotal > 0)
+    );
+  const hasMembers = Array.isArray(s.members) && s.members.length > 0;
+  return Boolean(hasItems || hasReceipts || (hasMembers && s.paymentHub?.shareToken));
+}
+
+function mergePaymentStatusesSafely(
+  olderStatuses?: Record<string, PaymentStatus>,
+  newerStatuses?: Record<string, PaymentStatus>,
+  payerMemberId?: string
+): Record<string, PaymentStatus> | undefined {
+  if (!olderStatuses && !newerStatuses) return undefined;
+  const merged: Record<string, PaymentStatus> = {
+    ...(olderStatuses || {}),
+    ...(newerStatuses || {}),
+  };
+  if (payerMemberId) {
+    merged[payerMemberId] = 'manually_paid';
+  }
+  return merged;
+}
+
+/**
+ * Prevents accidental zero/empty regression on a BillSession:
+ * - Never lets a candidate with empty receipts overwrite a populated session unless `allowReceiptRemoval` is true.
+ * - Preserves non-empty members, discounts, paymentHub metadata, and monotonic updatedAt.
+ */
+export function guardSessionAntiRegression(
+  candidate: BillSession,
+  existing?: BillSession | null,
+  options?: { allowReceiptRemoval?: boolean }
+): BillSession {
+  if (!existing || existing.id !== candidate.id) {
+    return candidate;
+  }
+
+  const candidateReceipts = Array.isArray(candidate.receipts) ? candidate.receipts : [];
+  const existingReceipts = Array.isArray(existing.receipts) ? existing.receipts : [];
+  const candidateMembers = Array.isArray(candidate.members) ? candidate.members : [];
+  const existingMembers = Array.isArray(existing.members) ? existing.members : [];
+
+  const receiptsWipedUnexpectedly =
+    !options?.allowReceiptRemoval &&
+    existingReceipts.length > 0 &&
+    candidateReceipts.length === 0;
+
+  const membersWipedUnexpectedly =
+    !options?.allowReceiptRemoval &&
+    existingMembers.length > 0 &&
+    candidateMembers.length === 0;
+
+  // Check if individual items inside receipts were accidentally dropped when receipt count stayed same
+  let repairedReceipts = receiptsWipedUnexpectedly ? existingReceipts : candidateReceipts;
+  if (!receiptsWipedUnexpectedly && existingReceipts.length > 0 && candidateReceipts.length > 0) {
+    const existingById = new Map(existingReceipts.map((r) => [r.id, r]));
+    repairedReceipts = candidateReceipts.map((r) => {
+      const prev = existingById.get(r.id);
+      if (
+        prev &&
+        Array.isArray(prev.items) &&
+        prev.items.length > 0 &&
+        (!Array.isArray(r.items) || r.items.length === 0) &&
+        (prev.grandTotal || 0) > 0 &&
+        (r.grandTotal || 0) === 0
+      ) {
+        return {
+          ...prev,
+          ...r,
+          items: prev.items,
+          grandTotal: prev.grandTotal,
+          tax: prev.tax,
+          serviceCharge: prev.serviceCharge,
+          additionalFees: prev.additionalFees,
+          discount: prev.discount,
+          charges: prev.charges ?? prev.charges,
+        };
+      }
+      return r;
+    });
+  }
+
+  const preservedPaymentHub =
+    candidate.paymentHub?.shareToken
+      ? {
+          ...(existing.paymentHub || {}),
+          ...candidate.paymentHub,
+          payerKey: candidate.paymentHub.payerKey || existing.paymentHub?.payerKey,
+        }
+      : existing.paymentHub;
+
+  const preservedDiscounts =
+    candidate.memberGlobalDiscounts && Object.keys(candidate.memberGlobalDiscounts).length > 0
+      ? candidate.memberGlobalDiscounts
+      : existing.memberGlobalDiscounts;
+
+  const preservedGlobalDiscount =
+    typeof candidate.globalDiscount === 'number' && candidate.globalDiscount > 0
+      ? candidate.globalDiscount
+      : receiptsWipedUnexpectedly
+        ? existing.globalDiscount
+        : candidate.globalDiscount;
+
+  const repaired =
+    receiptsWipedUnexpectedly ||
+    membersWipedUnexpectedly ||
+    repairedReceipts !== candidateReceipts;
+
+  return {
+    ...existing,
+    ...candidate,
+    name: candidate.name?.trim() ? candidate.name : existing.name,
+    members: membersWipedUnexpectedly ? existingMembers : candidateMembers,
+    receipts: repairedReceipts,
+    ...(preservedDiscounts ? { memberGlobalDiscounts: preservedDiscounts } : {}),
+    ...(preservedGlobalDiscount !== undefined ? { globalDiscount: preservedGlobalDiscount } : {}),
+    ...(preservedPaymentHub ? { paymentHub: preservedPaymentHub } : {}),
+    paymentStatuses: mergePaymentStatusesSafely(
+      existing.paymentStatuses,
+      candidate.paymentStatuses,
+      candidate.payerMemberId || existing.payerMemberId
+    ),
+    createdAt: Math.min(
+      candidate.createdAt || existing.createdAt || Date.now(),
+      existing.createdAt || candidate.createdAt || Date.now()
+    ),
+    updatedAt: Math.max(candidate.updatedAt || 0, existing.updatedAt || 0),
+    ...(repaired && candidate.syncState === 'synced' ? { syncState: 'pending_sync' as const } : {}),
+  };
+}
+
+export function mergeCloudAndLocalSessions(
+  localSessions: BillSession[],
+  cloudSessions: BillSession[]
+): BillSession[] {
+  const sessionMap = new Map<string, BillSession>();
+  for (const s of localSessions) {
+    if (s && s.id) {
+      sessionMap.set(s.id, s);
+    }
+  }
+  for (const cloud of cloudSessions) {
+    if (!cloud || !cloud.id) continue;
+    const existing = sessionMap.get(cloud.id);
+    if (!existing) {
+      sessionMap.set(cloud.id, { ...cloud, syncState: 'synced' });
+      continue;
+    }
+    const cloudUpdated = cloud.updatedAt || 0;
+    const localUpdated = existing.updatedAt || 0;
+    if (existing.syncState === 'pending_sync' && localUpdated > cloudUpdated) {
+      sessionMap.set(cloud.id, guardSessionAntiRegression(existing, cloud));
+    } else if (cloudUpdated >= localUpdated) {
+      sessionMap.set(
+        cloud.id,
+        guardSessionAntiRegression({ ...cloud, syncState: 'synced' }, existing)
+      );
+    } else {
+      sessionMap.set(cloud.id, guardSessionAntiRegression(existing, cloud));
+    }
+  }
+  return Array.from(sessionMap.values()).sort(
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+  );
 }
 
 // One-time safe migration from shared v1 keys into identity-isolated namespaces
@@ -243,10 +417,51 @@ function writeCachedJson<T>(fullKey: string, value: T): void {
   stringReadCache.set(fullKey, raw);
 }
 
+function readSessionBackupsForIdentity(googleUid: string | null): Record<string, BillSession> {
+  try {
+    const fullKey = nsKey(BASE_KEYS.SESSION_BACKUPS, googleUid);
+    const parsed = readCachedJson<Record<string, BillSession>>(fullKey, {});
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function updateSessionBackupsForIdentity(
+  sessions: BillSession[],
+  googleUid: string | null,
+  deletedSessionIds?: Set<string>
+): void {
+  try {
+    const fullKey = nsKey(BASE_KEYS.SESSION_BACKUPS, googleUid);
+    const existing = { ...readSessionBackupsForIdentity(googleUid) };
+    if (deletedSessionIds) {
+      for (const id of deletedSessionIds) {
+        delete existing[id];
+      }
+    }
+    for (const sess of sessions) {
+      if (!sess || !sess.id) continue;
+      if (isSessionMeaningfullyPopulated(sess)) {
+        const prev = existing[sess.id];
+        existing[sess.id] = prev ? guardSessionAntiRegression(sess, prev) : sess;
+      }
+    }
+    // Bound backup map size to 40 most recently updated sessions to respect localStorage quota
+    const entries = Object.entries(existing)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, 40);
+    writeCachedJson(fullKey, Object.fromEntries(entries));
+  } catch {
+    // Best-effort backup snapshot
+  }
+}
+
 function readSessionsForIdentity(googleUid: string | null): BillSession[] {
   try {
     const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
     const data = localStorage.getItem(fullKey);
+    const backups = readSessionBackupsForIdentity(googleUid);
     if (!data) {
       jsonParseCache.delete(fullKey);
       cleanSessionsCheckedRaw.delete(fullKey);
@@ -258,7 +473,9 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
     }
     const parsed = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
-    const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed));
+    const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed)).map((s) =>
+      backups[s.id] ? guardSessionAntiRegression(s, backups[s.id]) : s
+    );
     if (cleaned !== parsed) {
       const cleanedRaw = JSON.stringify(cleaned);
       localStorage.setItem(fullKey, cleanedRaw);
@@ -274,14 +491,36 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
   }
 }
 
-function writeSessionsForIdentity(sessions: BillSession[], googleUid: string | null): void {
+function writeSessionsForIdentity(
+  sessions: BillSession[],
+  googleUid: string | null,
+  options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
+): void {
   try {
     const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
-    const cleaned = offloadLegacyReceiptImages(filterOutDemos(sessions));
-    const raw = JSON.stringify(cleaned);
+    const prevList = readSessionsForIdentity(googleUid);
+    const prevById = new Map(prevList.map((s) => [s.id, s]));
+    const backups = readSessionBackupsForIdentity(googleUid);
+
+    const guarded = offloadLegacyReceiptImages(filterOutDemos(sessions)).map((sess) => {
+      const allowReceiptRemoval = options?.allowReceiptRemovalSessionId === sess.id;
+      if (allowReceiptRemoval) {
+        return sess;
+      }
+      const existing = prevById.get(sess.id) || backups[sess.id];
+      return existing ? guardSessionAntiRegression(sess, existing) : sess;
+    });
+
+    const raw = JSON.stringify(guarded);
     localStorage.setItem(fullKey, raw);
-    jsonParseCache.set(fullKey, { raw, parsed: cleaned });
+    jsonParseCache.set(fullKey, { raw, parsed: guarded });
     cleanSessionsCheckedRaw.set(fullKey, raw);
+
+    updateSessionBackupsForIdentity(
+      guarded,
+      googleUid,
+      options?.deletedSessionId ? new Set([options.deletedSessionId]) : undefined
+    );
   } catch (e) {
     console.error('Failed to persist sessions locally:', e);
   }
@@ -419,20 +658,42 @@ export const StorageService = {
     return readSessionsForIdentity(activeGoogleUid);
   },
 
-  saveSessions(sessions: BillSession[]): void {
-    writeSessionsForIdentity(sessions, activeGoogleUid);
+  saveSessions(
+    sessions: BillSession[],
+    options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
+  ): void {
+    writeSessionsForIdentity(sessions, activeGoogleUid, options);
+  },
+
+  mergeCloudSnapshot(cloudSessions: BillSession[]): BillSession[] {
+    const cleanedCloud = filterOutDemos(cloudSessions);
+    const localSessions = this.getSessions();
+    const merged = mergeCloudAndLocalSessions(localSessions, cleanedCloud);
+    this.saveSessions(merged);
+    return merged;
   },
 
   // Save or update a single session (local + Firebase Cloud Firestore if authenticated)
   saveSession(
     session: BillSession,
-    options?: { skipCloudSync?: boolean; syncState?: BillSession['syncState'] }
+    options?: {
+      skipCloudSync?: boolean;
+      syncState?: BillSession['syncState'];
+      allowReceiptRemoval?: boolean;
+    }
   ): void {
     const sessions = [...this.getSessions()];
     const index = sessions.findIndex((s) => s.id === session.id);
+    const existing = index !== -1 ? sessions[index] : readSessionBackupsForIdentity(activeGoogleUid)[session.id];
+    const guarded = guardSessionAntiRegression(session, existing, {
+      allowReceiptRemoval: options?.allowReceiptRemoval,
+    });
     const updated: BillSession = {
-      ...session,
-      updatedAt: options?.skipCloudSync && session.updatedAt ? session.updatedAt : Date.now(),
+      ...guarded,
+      updatedAt:
+        options?.skipCloudSync && guarded.updatedAt
+          ? guarded.updatedAt
+          : Math.max(Date.now(), guarded.updatedAt || 0),
       syncState:
         options?.syncState ?? (activeGoogleUid ? 'pending_sync' : 'local_only'),
     };
@@ -442,7 +703,10 @@ export const StorageService = {
     } else {
       sessions.unshift(updated);
     }
-    this.saveSessions(sessions);
+    this.saveSessions(
+      sessions,
+      options?.allowReceiptRemoval ? { allowReceiptRemovalSessionId: updated.id } : undefined
+    );
     this.setActiveSession(updated);
 
     if (activeGoogleUid && !options?.skipCloudSync) {
@@ -485,7 +749,7 @@ export const StorageService = {
   // Remove a session from local namespace & activeSession only (used after atomic cloud delete + hub deactivation)
   deleteSessionLocalOnly(sessionId: string): void {
     const sessions = this.getSessions().filter((s) => s.id !== sessionId);
-    this.saveSessions(sessions);
+    this.saveSessions(sessions, { deletedSessionId: sessionId });
     const active = this.getActiveSession();
     if (active?.id === sessionId) {
       removeCachedKey(nsKey(BASE_KEYS.ACTIVE_SESSION));
@@ -505,17 +769,20 @@ export const StorageService = {
     }
   },
 
-  // Synchronize between Google Cloud Firestore and local identity cache
-  async syncFromCloud(): Promise<BillSession[]> {
+  // Synchronize between Google Cloud Firestore and local identity cache (with explicit error feedback)
+  async syncFromCloudWithResult(): Promise<{ sessions: BillSession[]; error?: string }> {
     if (!activeGoogleUid) {
-      return this.getSessions();
+      return { sessions: this.getSessions() };
     }
     try {
       const fb = await getFirebaseService();
-      const cloudSessions = await fb.getSessions(activeGoogleUid);
+      const cloudRes = await fb.getSessionsWithResult(activeGoogleUid);
       const localSessions = this.getSessions();
-      const cleanedCloud = filterOutDemos(cloudSessions);
+      if (cloudRes.error) {
+        return { sessions: localSessions, error: cloudRes.error };
+      }
 
+      const cleanedCloud = filterOutDemos(cloudRes.sessions);
       const pendingLocal = localSessions.filter(
         (s) => s.syncState === 'pending_sync' && (!s.userId || s.userId === activeGoogleUid)
       );
@@ -523,33 +790,29 @@ export const StorageService = {
         const cloudById = new Map(cleanedCloud.map((c) => [c.id, c]));
         const toPush = pendingLocal.filter((l) => {
           const c = cloudById.get(l.id);
-          return !c || (l.updatedAt || 0) > (c.updatedAt || 0);
+          return !c || (l.updatedAt || 0) > (c.updatedAt || 0) ||
+            (isSessionMeaningfullyPopulated(l) && !isSessionMeaningfullyPopulated(c));
         });
         if (toPush.length > 0) {
           await fb.saveSessionsBatch(toPush);
         }
       }
 
-      const sessionMap = new Map<string, BillSession>();
-      for (const s of localSessions) {
-        sessionMap.set(s.id, s);
-      }
-      for (const s of cleanedCloud) {
-        const existing = sessionMap.get(s.id);
-        if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
-          sessionMap.set(s.id, { ...s, syncState: 'synced' });
-        }
-      }
-
-      const merged = Array.from(sessionMap.values()).sort(
-        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
-      );
+      const merged = mergeCloudAndLocalSessions(localSessions, cleanedCloud);
       this.saveSessions(merged);
-      return merged;
-    } catch (err) {
+      return { sessions: merged };
+    } catch (err: any) {
       console.error('Cloud sync error:', err);
-      return this.getSessions();
+      return {
+        sessions: this.getSessions(),
+        error: err?.message || 'Gagal sinkronisasi dengan cloud.',
+      };
     }
+  },
+
+  async syncFromCloud(): Promise<BillSession[]> {
+    const res = await this.syncFromCloudWithResult();
+    return res.sessions;
   },
 
   // Get active session
@@ -808,6 +1071,7 @@ export const StorageService = {
     qrisPayload: string | null;
     qrisName: string | null;
     qrisAccount: SavedQrisAccount | null;
+    activeQrisAccounts: SavedQrisAccount[];
     allQrisAccounts: SavedQrisAccount[];
   } {
     const allBanks = this.getBankAccounts();
@@ -848,24 +1112,81 @@ export const StorageService = {
 
     const formattedInfo = this.formatPaymentSummary(activeBanks, activeWallets);
 
+    let activeQrisAccounts: SavedQrisAccount[] = [];
+    if (Array.isArray(session?.selectedQrisIds)) {
+      isCustomSelection = true;
+      const selectedQrisSet = new Set(session.selectedQrisIds);
+      activeQrisAccounts = allQris.filter((q) => selectedQrisSet.has(q.id));
+      if (
+        activeQrisAccounts.length === 0 &&
+        session.selectedQrisIds.length > 0 &&
+        session?.merchantQrisPayload
+      ) {
+        activeQrisAccounts = [
+          {
+            id: session.selectedQrisId || session.selectedQrisIds[0],
+            name: session.merchantQrisName || 'QRIS Utama',
+            payload: session.merchantQrisPayload,
+            merchantName: session.merchantQrisInfo?.merchantName || session.merchantQrisName || 'QRIS',
+            createdAt: 0,
+          },
+        ];
+      }
+    } else {
+      let chosenSingle: SavedQrisAccount | null = null;
+      if (session?.selectedQrisId) {
+        chosenSingle = allQris.find((q) => q.id === session.selectedQrisId) || null;
+      }
+      if (!chosenSingle && session?.merchantQrisPayload) {
+        chosenSingle = allQris.find((q) => q.payload === session.merchantQrisPayload) || null;
+      }
+      if (!chosenSingle) {
+        chosenSingle = this.getDefaultQrisAccount();
+      }
+      if (chosenSingle) {
+        activeQrisAccounts = [chosenSingle];
+      } else if (session?.merchantQrisPayload || this.getDefaultQris()) {
+        const legacyPayload = session?.merchantQrisPayload || this.getDefaultQris();
+        if (legacyPayload) {
+          activeQrisAccounts = [
+            {
+              id: session?.selectedQrisId || 'qris_default',
+              name: session?.merchantQrisName || 'QRIS Utama',
+              payload: legacyPayload,
+              merchantName: session?.merchantQrisInfo?.merchantName || session?.merchantQrisName || 'QRIS',
+              createdAt: 0,
+            },
+          ];
+        }
+      }
+    }
+
     let selectedQrisAccount: SavedQrisAccount | null = null;
     if (session?.selectedQrisId) {
-      selectedQrisAccount = allQris.find((q) => q.id === session.selectedQrisId) || null;
+      selectedQrisAccount =
+        activeQrisAccounts.find((q) => q.id === session.selectedQrisId) ||
+        allQris.find((q) => q.id === session.selectedQrisId) ||
+        null;
+    }
+    if (!selectedQrisAccount && activeQrisAccounts.length > 0) {
+      selectedQrisAccount = activeQrisAccounts[0];
     }
     if (!selectedQrisAccount && session?.merchantQrisPayload) {
       selectedQrisAccount = allQris.find((q) => q.payload === session.merchantQrisPayload) || null;
     }
-    if (!selectedQrisAccount) {
+    if (!selectedQrisAccount && !Array.isArray(session?.selectedQrisIds)) {
       selectedQrisAccount = this.getDefaultQrisAccount();
     }
 
     const availableQris =
-      selectedQrisAccount?.payload || session?.merchantQrisPayload || this.getDefaultQris() || null;
+      selectedQrisAccount?.payload ||
+      (!Array.isArray(session?.selectedQrisIds) ? session?.merchantQrisPayload || this.getDefaultQris() : null) ||
+      null;
     const availableQrisName =
       selectedQrisAccount?.name ||
       session?.merchantQrisName ||
       (selectedQrisAccount?.merchantName ? `QRIS (${selectedQrisAccount.merchantName})` : 'QRIS');
-    const hasQris = Boolean(availableQris);
+    const hasQris = activeQrisAccounts.length > 0 || Boolean(availableQris);
     const includeQris = session?.includeQris === false ? false : hasQris;
 
     const fallbackInfo = isCustomSelection
@@ -882,6 +1203,7 @@ export const StorageService = {
       qrisPayload: includeQris ? availableQris : null,
       qrisName: includeQris ? availableQrisName : null,
       qrisAccount: selectedQrisAccount,
+      activeQrisAccounts: includeQris ? activeQrisAccounts : [],
       allQrisAccounts: allQris,
     };
   },

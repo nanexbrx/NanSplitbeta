@@ -161,6 +161,20 @@ function runStaticRulesAudit(
         String(databaseRules.rules?.hub_registry?.$ownerUid?.$shareToken?.members?.['.write'] || '').includes('hub_payer_sessions') &&
         String(databaseRules.rules?.hub_proofs?.$ownerUid?.$shareToken?.['.read'] || '').includes('hub_payer_sessions'),
     ],
+    [
+      'firestore.rules & database.rules.json support multi-QRIS, Payer method catalog, and AI retry lifecycle fields',
+      firestoreRules.includes("'selectedQrisIds'") &&
+        firestoreRules.includes("'qrisOptions'") &&
+        firestoreRules.includes("'availableQrisAccounts'") &&
+        firestoreRules.includes("'enabledQrisIds'") &&
+        firestoreRules.includes("'availableBankAccounts'") &&
+        firestoreRules.includes("'enabledBankIds'") &&
+        firestoreRules.includes("'availableEWallets'") &&
+        firestoreRules.includes("'enabledWalletIds'") &&
+        Boolean(proofSlotRule?.aiJobState?.['.validate']) &&
+        Boolean(proofSlotRule?.aiRetryCount?.['.validate']) &&
+        Boolean(proofSlotRule?.aiNextRetryAt?.['.validate']),
+    ],
   ];
 
   let failed = 0;
@@ -219,7 +233,7 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
   ];
   const allowed = [
     ...required,
-    'location', 'payerMemberId', 'payerName', 'qrisMerchantName',
+    'location', 'payerMemberId', 'payerName', 'qrisMerchantName', 'qrisOptions',
     'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
   ];
   if (
@@ -242,6 +256,7 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
     !isOptStr(data, 'payerName', 100) ||
     typeof data.hasQris !== 'boolean' ||
     !isOptStr(data, 'qrisMerchantName', 120) ||
+    ('qrisOptions' in data && data.qrisOptions != null && (!Array.isArray(data.qrisOptions) || data.qrisOptions.length > 10)) ||
     typeof data.createdAt !== 'number' ||
     typeof data.updatedAt !== 'number'
   ) {
@@ -317,7 +332,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
   ];
   const allowed = [
     ...required,
-    'qrisPayload', 'preGlobalTotal', 'globalDiscountShare',
+    'qrisPayload', 'qrisOptions', 'preGlobalTotal', 'globalDiscountShare',
     'totalItemSubtotal', 'totalTax', 'totalService', 'totalDiscount', 'totalFees',
   ];
   if (
@@ -336,6 +351,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
     typeof data.finalTotal !== 'number' || data.finalTotal < 0 ||
     !['unpaid', 'qr_generated', 'manually_paid'].includes(data.paymentStatus) ||
     !isOptStr(data, 'qrisPayload', 1024) ||
+    ('qrisOptions' in data && data.qrisOptions != null && (!Array.isArray(data.qrisOptions) || data.qrisOptions.length > 10)) ||
     !isOptNum(data, 'totalItemSubtotal') ||
     !isOptNum(data, 'totalTax') ||
     !isOptNum(data, 'totalService') ||
@@ -473,6 +489,7 @@ function evaluateBatchCommit(
             'eWallets',
             'hasQris',
             'qrisMerchantName',
+            'qrisOptions',
             'updatedAt',
           ]);
           for (const k of changedKeys) {
@@ -562,7 +579,7 @@ function evaluateBatchCommit(
               changedKeys.add(k);
             }
           }
-          const allowedPayerDetailKeys = new Set(['paymentStatus', 'qrisPayload', 'updatedAt']);
+          const allowedPayerDetailKeys = new Set(['paymentStatus', 'qrisPayload', 'qrisOptions', 'updatedAt']);
           for (const k of changedKeys) {
             if (!allowedPayerDetailKeys.has(k)) {
               return { allowed: false, reason: `permission-denied: payer cannot update detail field ${k}`, docAccessLookups };
@@ -649,6 +666,17 @@ function evaluateBatchCommit(
       }
       if (op.data.shareToken !== shareToken || op.data.ownerUid !== hubBefore.ownerUid) {
         return { allowed: false, reason: 'permission-denied: payer_config owner/token mismatch', docAccessLookups };
+      }
+      const cfgRequired = ['shareToken', 'ownerUid', 'includeQris', 'bankAccounts', 'eWallets', 'updatedAt'];
+      const cfgAllowed = [
+        ...cfgRequired,
+        'staticQrisPayload', 'qrisMerchantName', 'qrisOptions',
+        'availableQrisAccounts', 'enabledQrisIds',
+        'availableBankAccounts', 'enabledBankIds',
+        'availableEWallets', 'enabledWalletIds',
+      ];
+      if (!hasExactKeys(op.data, cfgRequired, cfgAllowed)) {
+        return { allowed: false, reason: 'permission-denied: invalid payer_config schema keys', docAccessLookups };
       }
       continue;
     }
@@ -1785,6 +1813,85 @@ async function runPayloadReproductionTests() {
     false
   );
   console.log('PASS: Regression 18, 19 & 20 - Payer capability proof, status/destination edits pass while member escalation & bill tampering are denied');
+
+  // Scenario 21: Multi-QRIS qrisOptions & full Payer methods catalog (available* / enabled*Ids)
+  const sampleQrisOpts = [
+    { id: 'qris_1', name: 'QRIS Utama', merchantName: 'Toko NanSplit' },
+    { id: 'qris_2', name: 'QRIS Cadangan', merchantName: 'Warung Kopi' },
+  ];
+  const sampleMemberQrisOpts = [
+    { qrisId: 'qris_1', name: 'QRIS Utama', merchantName: 'Toko NanSplit', payload: '0002010102125405500006304ABCD' },
+    { qrisId: 'qris_2', name: 'QRIS Cadangan', merchantName: 'Warung Kopi', payload: '0002010102125405500006304EF01' },
+  ];
+  const fullCatalogConfig = {
+    shareToken: token,
+    ownerUid,
+    staticQrisPayload: '00020101021163041234',
+    qrisMerchantName: 'Toko NanSplit',
+    includeQris: true,
+    qrisOptions: sampleQrisOpts,
+    availableQrisAccounts: [
+      { id: 'qris_1', name: 'QRIS Utama', merchantName: 'Toko NanSplit', payload: '00020101021163041234', isDefault: true },
+      { id: 'qris_2', name: 'QRIS Cadangan', merchantName: 'Warung Kopi', payload: '00020101021163045678' },
+    ],
+    enabledQrisIds: ['qris_1', 'qris_2'],
+    availableBankAccounts: [
+      { id: 'bank_1', bankName: 'BCA', accountNumber: '12345678', accountHolder: 'Adnan' },
+      { id: 'bank_2', bankName: 'Mandiri', accountNumber: '87654321', accountHolder: 'Adnan' },
+    ],
+    enabledBankIds: ['bank_1'],
+    availableEWallets: [
+      { id: 'ew_1', walletType: 'GoPay', accountNumber: '08123456', accountHolder: 'Adnan' },
+    ],
+    enabledWalletIds: ['ew_1'],
+    bankAccounts: [{ id: 'bank_1', bankName: 'BCA', accountNumber: '12345678', accountHolder: 'Adnan' }],
+    eWallets: [{ id: 'ew_1', walletType: 'GoPay', accountNumber: '08123456', accountHolder: 'Adnan' }],
+    updatedAt: now + 7000,
+  };
+  const multiQrisPayerUpdate = evaluateBatchCommit(dbWithVerifiedPayer, payerAuth, [
+    {
+      type: 'update',
+      path: `payment_hubs/${token}`,
+      data: {
+        ...hubWithSummary,
+        hasQris: true,
+        qrisMerchantName: 'Toko NanSplit',
+        qrisOptions: sampleQrisOpts,
+        bankAccounts: fullCatalogConfig.bankAccounts,
+        eWallets: fullCatalogConfig.eWallets,
+        updatedAt: now + 7000,
+      },
+    },
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/member_details/${m2Doc.memberId}`,
+      data: {
+        ...m2Doc,
+        qrisPayload: sampleMemberQrisOpts[0].payload,
+        qrisOptions: sampleMemberQrisOpts,
+        updatedAt: now + 7000,
+      },
+    },
+    {
+      type: 'update',
+      path: `payment_hubs/${token}/payer_config/methods`,
+      data: fullCatalogConfig,
+    },
+  ]);
+  assert.equal(multiQrisPayerUpdate.allowed, true, `Scenario 21 failed: ${multiQrisPayerUpdate.reason}`);
+
+  // Member cannot write payer_config/methods
+  assert.equal(
+    evaluateBatchCommit(dbWithVerifiedPayer, memberAuth, [
+      {
+        type: 'update',
+        path: `payment_hubs/${token}/payer_config/methods`,
+        data: fullCatalogConfig,
+      },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 21 - Multi-QRIS qrisOptions & full Payer catalog config pass for Payer while Member escalation is denied');
 }
 
 async function runExpressionBudgetAudit(firestoreRules: string) {
@@ -1866,7 +1973,7 @@ async function runExpressionBudgetAudit(firestoreRules: string) {
     8 * fns.isOptionalString +
     fns.isOptionalBool +
     4 * fns.isOptionalMap +
-    2 * fns.isOptionalListBounded +
+    3 * fns.isOptionalListBounded +
     (fns.isValidBankAccountList + fns.isValidBankAccount + 2 * fns.isValidBankAccountTail) +
     (fns.isValidEWalletList + fns.isValidEWallet + 1 * fns.isValidBankAccountTail);
 

@@ -46,6 +46,10 @@ interface HomeScreenProps {
   sessions: BillSession[];
   activeSession: BillSession | null;
   currentUser?: FirebaseUser | null;
+  cloudSyncStatus?: 'synced' | 'syncing' | 'offline';
+  cloudSyncError?: string | null;
+  authNeedsRelogin?: boolean;
+  onRetryCloudSync?: () => void;
   onLoginGoogle?: () => void;
   onNewSplit: () => void;
   onResumeSession: (session: BillSession) => void;
@@ -57,6 +61,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   sessions,
   activeSession,
   currentUser,
+  cloudSyncStatus,
+  cloudSyncError,
+  authNeedsRelogin,
+  onRetryCloudSync,
   onLoginGoogle,
   onNewSplit,
   onResumeSession,
@@ -123,6 +131,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </div>
 
+      {/* Cloud Sync Error / Token Refresh Notice (never wipes local bill data) */}
+      {(authNeedsRelogin || cloudSyncError) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="font-extrabold text-amber-950 text-xs sm:text-sm">
+                {authNeedsRelogin
+                  ? 'Sesi Google Perlu Diperbarui (Data Bill Lokal Tetap Aman)'
+                  : 'Sinkronisasi Cloud Sedang Tertunda (Data Bill Lokal Tetap Aman)'}
+              </h3>
+              <p className="text-[11px] sm:text-xs text-amber-900 mt-0.5 leading-relaxed">
+                {cloudSyncError ||
+                  'Koneksi ke Firestore sedang terganggu. Seluruh data Bill terakhir Anda tetap dipertahankan tanpa direset.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onRetryCloudSync && (
+              <button
+                type="button"
+                onClick={onRetryCloudSync}
+                disabled={cloudSyncStatus === 'syncing'}
+                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs transition-colors shadow-2xs"
+              >
+                {cloudSyncStatus === 'syncing' ? 'Menyinkronkan...' : 'Sinkronkan Ulang'}
+              </button>
+            )}
+            {authNeedsRelogin && onLoginGoogle && (
+              <button
+                type="button"
+                onClick={onLoginGoogle}
+                className="px-3.5 py-2 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-xl text-xs transition-colors shadow-2xs"
+              >
+                Masuk Ulang Google
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Google Cloud Account Persistence Banner */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">
@@ -136,7 +185,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   ? `Akun Google Terhubung: ${currentUser.displayName || currentUser.email}`
                   : 'Sinkronisasi Otomatis dengan Akun Google'}
               </h3>
-              {currentUser && (
+              {currentUser && !authNeedsRelogin && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                   Aktif

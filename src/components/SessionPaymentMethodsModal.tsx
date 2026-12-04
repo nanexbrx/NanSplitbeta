@@ -24,7 +24,8 @@ interface SessionPaymentMethodsModalProps {
     selectedBankAccountIds: string[],
     selectedEWalletIds: string[],
     includeQris?: boolean,
-    selectedQrisId?: string
+    selectedQrisId?: string,
+    selectedQrisIds?: string[]
   ) => void;
   onOpenPaymentSettings?: () => void;
 }
@@ -42,6 +43,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   const [selectedBankIds, setSelectedBankIds] = useState<Set<string>>(new Set());
   const [selectedWalletIds, setSelectedWalletIds] = useState<Set<string>>(new Set());
   const [selectedQrisId, setSelectedQrisId] = useState<string>('');
+  const [selectedQrisIds, setSelectedQrisIds] = useState<Set<string>>(new Set());
   const [includeQris, setIncludeQris] = useState<boolean>(true);
   const [copiedText, setCopiedText] = useState(false);
 
@@ -62,6 +64,16 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
     const defaultAcc = StorageService.getDefaultQrisAccount();
     const initialQrisId = session?.selectedQrisId || defaultAcc?.id || qrisList[0]?.id || '';
     setSelectedQrisId(initialQrisId);
+
+    if (Array.isArray(session?.selectedQrisIds)) {
+      setSelectedQrisIds(new Set(session.selectedQrisIds));
+    } else if (session?.selectedQrisId) {
+      setSelectedQrisIds(new Set([session.selectedQrisId]));
+    } else if (initialQrisId) {
+      setSelectedQrisIds(new Set([initialQrisId]));
+    } else {
+      setSelectedQrisIds(new Set());
+    }
 
     // If session already has a custom selection
     if (session?.selectedBankAccountIds !== undefined) {
@@ -111,9 +123,33 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
     setSelectedWalletIds(next);
   };
 
+  const toggleQris = (id: string) => {
+    const next = new Set(selectedQrisIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    setSelectedQrisIds(next);
+    if (next.has(id) && !selectedQrisId) {
+      setSelectedQrisId(id);
+    } else if (!next.has(selectedQrisId)) {
+      const firstRemaining = Array.from(next)[0] || '';
+      setSelectedQrisId(firstRemaining);
+    }
+  };
+
   const handleSelectAll = () => {
     setSelectedBankIds(new Set(allBanks.map((b) => b.id)));
     setSelectedWalletIds(new Set(allWallets.map((w) => w.id)));
+    if (allQrisAccounts.length > 0) {
+      setIncludeQris(true);
+      const allIds = new Set(allQrisAccounts.map((q) => q.id));
+      setSelectedQrisIds(allIds);
+      if (!selectedQrisId) {
+        setSelectedQrisId(allQrisAccounts[0].id);
+      }
+    }
   };
 
   const handleSelectOnlyDefault = () => {
@@ -121,18 +157,33 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
     const defaultWallets = allWallets.filter((w) => w.isDefault).map((w) => w.id);
     setSelectedBankIds(new Set(defaultBanks.length > 0 ? defaultBanks : allBanks.slice(0, 1).map((b) => b.id)));
     setSelectedWalletIds(new Set(defaultWallets.length > 0 ? defaultWallets : allWallets.slice(0, 1).map((w) => w.id)));
+    const defaultQ = allQrisAccounts.find((q) => q.isDefault) || allQrisAccounts[0];
+    if (defaultQ) {
+      setIncludeQris(true);
+      setSelectedQrisId(defaultQ.id);
+      setSelectedQrisIds(new Set([defaultQ.id]));
+    }
   };
 
   const handleClearAll = () => {
     setSelectedBankIds(new Set());
     setSelectedWalletIds(new Set());
+    setSelectedQrisIds(new Set());
+    setIncludeQris(false);
   };
 
   // Preview the active selected methods
   const activeBanks = allBanks.filter((b) => selectedBankIds.has(b.id));
   const activeWallets = allWallets.filter((w) => selectedWalletIds.has(w.id));
-  const totalActive = activeBanks.length + activeWallets.length;
-  const totalAvailable = allBanks.length + allWallets.length;
+  const activeQrisCount = includeQris
+    ? allQrisAccounts.length > 0
+      ? allQrisAccounts.filter((q) => selectedQrisIds.has(q.id)).length
+      : hasQris
+        ? 1
+        : 0
+    : 0;
+  const totalActive = activeQrisCount + activeBanks.length + activeWallets.length;
+  const totalAvailable = (allQrisAccounts.length > 0 ? allQrisAccounts.length : hasQris ? 1 : 0) + allBanks.length + allWallets.length;
 
   const previewFormattedText = StorageService.formatPaymentSummary(activeBanks, activeWallets);
 
@@ -144,7 +195,19 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   };
 
   const handleSave = () => {
-    onSave(Array.from(selectedBankIds), Array.from(selectedWalletIds), includeQris, selectedQrisId);
+    const nextQrisIds = Array.from(selectedQrisIds);
+    const primaryId =
+      (selectedQrisId && nextQrisIds.includes(selectedQrisId) ? selectedQrisId : nextQrisIds[0]) ||
+      selectedQrisId ||
+      '';
+    const effectiveIncludeQris = includeQris && (allQrisAccounts.length === 0 || nextQrisIds.length > 0);
+    onSave(
+      Array.from(selectedBankIds),
+      Array.from(selectedWalletIds),
+      effectiveIncludeQris,
+      primaryId,
+      nextQrisIds
+    );
     onClose();
   };
 
@@ -237,7 +300,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               <div className="space-y-2 pt-1 border-t border-slate-200/60">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                    Pilih Akun QRIS untuk Sesi Ini:
+                    Pilih Akun QRIS untuk Sesi Ini (bisa lebih dari satu):
                   </span>
                   {onOpenPaymentSettings && (
                     <button
@@ -253,30 +316,40 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                 {allQrisAccounts.length > 0 ? (
                   <div className="space-y-1.5">
                     {allQrisAccounts.map((q) => {
-                      const isSelected = selectedQrisId === q.id || (!selectedQrisId && q.isDefault);
+                      const isSelected = selectedQrisIds.has(q.id);
+                      const isPrimary = selectedQrisId === q.id || (isSelected && !selectedQrisIds.has(selectedQrisId) && Array.from(selectedQrisIds)[0] === q.id);
 
                       return (
                         <div
                           key={q.id}
-                          onClick={() => setSelectedQrisId(q.id)}
-                          className={`p-2.5 rounded-xl border text-xs cursor-pointer flex items-center justify-between gap-2.5 transition-all ${
+                          onClick={() => toggleQris(q.id)}
+                          className={`p-2.5 rounded-xl border text-xs cursor-pointer flex items-center justify-between gap-2.5 transition-all select-none ${
                             isSelected
-                              ? 'bg-indigo-50/80 border-indigo-400 ring-2 ring-indigo-500/20'
-                              : 'bg-white border-slate-200 hover:bg-slate-50'
+                              ? 'bg-indigo-50/80 border-indigo-400 ring-1 ring-indigo-500/20'
+                              : 'bg-white border-slate-200 hover:bg-slate-50 opacity-75 hover:opacity-100'
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            {isSelected ? (
-                              <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                            ) : (
-                              <Circle className="w-4 h-4 text-slate-300 shrink-0" />
-                            )}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'border border-slate-300 bg-white text-transparent'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[3]" />
+                            </div>
                             <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-slate-900 truncate">{q.name}</span>
                                 {q.isDefault && (
                                   <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-slate-100 text-slate-600 rounded">
                                     Default
+                                  </span>
+                                )}
+                                {isPrimary && isSelected && (
+                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-indigo-100 text-indigo-700 rounded">
+                                    Utama Sesi
                                   </span>
                                 )}
                               </div>
@@ -285,6 +358,24 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                                 {q.merchantCity ? ` • ${q.merchantCity}` : ''}
                               </div>
                             </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isSelected && !isPrimary && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedQrisId(q.id);
+                                }}
+                                className="text-[10px] font-bold text-indigo-600 hover:underline px-1.5 py-0.5 rounded bg-white border border-indigo-200"
+                              >
+                                Jadikan Utama
+                              </button>
+                            )}
+                            <span className={`text-xs font-semibold ${isSelected ? 'text-indigo-600' : 'text-slate-400'}`}>
+                              {isSelected ? 'Dipakai' : 'Lewati'}
+                            </span>
                           </div>
                         </div>
                       );

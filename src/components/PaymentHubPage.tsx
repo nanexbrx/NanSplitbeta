@@ -26,6 +26,8 @@ import {
   UserCheck,
   Sparkles,
   ArrowDown,
+  Landmark,
+  Wallet,
 } from 'lucide-react';
 import {
   PayerAccessState,
@@ -49,6 +51,7 @@ import { AppErrorBoundary } from './AppErrorBoundary';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import { PayerPaymentDashboard } from './PayerPaymentDashboard';
 import { PayerPaymentMethodsModal } from './PayerPaymentMethodsModal';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 import {
   buildPureImageShareData,
   buildQrisShareFileName,
@@ -326,6 +329,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [detailRetryNonce, setDetailRetryNonce] = useState(0);
 
   const [copiedHubLink, setCopiedHubLink] = useState(false);
+  const [selectedMemberQrisId, setSelectedMemberQrisId] = useState<string>('');
   const [qrisVerified, setQrisVerified] = useState(false);
   const [qrisError, setQrisError] = useState<string | null>(null);
   const [sharingQris, setSharingQris] = useState(false);
@@ -518,6 +522,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             existing.reviewedAt !== prev.reviewedAt ||
             existing.aiHintStatus !== prev.aiHintStatus ||
             existing.aiLastError !== prev.aiLastError ||
+            existing.aiJobState !== prev.aiJobState ||
+            existing.aiRetryCount !== prev.aiRetryCount ||
+            existing.aiNextRetryAt !== prev.aiNextRetryAt ||
             Boolean(existing.verificationReport) !== Boolean(prev.verificationReport)
           ) {
             return existing;
@@ -646,13 +653,11 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setLoadingPayerProofs(true);
     setPayerProofsError(null);
 
-    PaymentHubService.fetchPayerMethodsConfig(shareToken)
-      .then((cfg) => {
-        if (!cancelled && cfg) {
-          setPayerMethodsConfig(cfg);
-        }
-      })
-      .catch(() => {});
+    const unsubMethods = PaymentHubService.subscribePayerMethodsConfig(shareToken, (cfg) => {
+      if (!cancelled) {
+        setPayerMethodsConfig(cfg);
+      }
+    });
 
     const unsubProofs = PaymentHubService.subscribePayerProofs(
       hub.ownerUid,
@@ -672,17 +677,79 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     return () => {
       cancelled = true;
+      unsubMethods();
       unsubProofs();
     };
   }, [isVerifiedPayerMode, hub?.ownerUid, shareToken]);
+
+  const activeHubQrisOptions = useMemo(() => {
+    if (Array.isArray(hub?.qrisOptions) && hub.qrisOptions.length > 0) {
+      return hub.qrisOptions;
+    }
+    if (hub?.hasQris) {
+      return [
+        {
+          id: 'qris_default',
+          name: hub.qrisMerchantName || 'QRIS Pembayaran',
+          merchantName: hub.qrisMerchantName || undefined,
+        },
+      ];
+    }
+    return [];
+  }, [hub?.qrisOptions, hub?.hasQris, hub?.qrisMerchantName]);
+
+  const activeMemberQrisOptions = useMemo(() => {
+    if (Array.isArray(memberDetail?.qrisOptions) && memberDetail.qrisOptions.length > 0) {
+      return memberDetail.qrisOptions;
+    }
+    if (hub?.hasQris && memberDetail?.qrisPayload) {
+      return [
+        {
+          qrisId: 'qris_default',
+          name: hub.qrisMerchantName || 'QRIS Pembayaran',
+          merchantName: hub.qrisMerchantName || undefined,
+          payload: memberDetail.qrisPayload,
+        },
+      ];
+    }
+    return [];
+  }, [memberDetail?.qrisOptions, memberDetail?.qrisPayload, hub?.hasQris, hub?.qrisMerchantName]);
+
+  useEffect(() => {
+    if (activeMemberQrisOptions.length === 0) {
+      if (selectedMemberQrisId) setSelectedMemberQrisId('');
+      return;
+    }
+    const stillExists = activeMemberQrisOptions.some((q) => q.qrisId === selectedMemberQrisId);
+    if (!stillExists) {
+      setSelectedMemberQrisId(activeMemberQrisOptions[0].qrisId);
+    }
+  }, [activeMemberQrisOptions, selectedMemberQrisId]);
+
+  const selectedMemberQrisOption = useMemo(() => {
+    if (activeMemberQrisOptions.length === 0) return null;
+    return (
+      activeMemberQrisOptions.find((q) => q.qrisId === selectedMemberQrisId) ||
+      activeMemberQrisOptions[0]
+    );
+  }, [activeMemberQrisOptions, selectedMemberQrisId]);
+
+  const activeMemberQrisPayload =
+    selectedMemberQrisOption?.payload || (hub?.hasQris ? memberDetail?.qrisPayload : null) || null;
+  const activeMemberQrisMerchantName =
+    selectedMemberQrisOption?.merchantName ||
+    selectedMemberQrisOption?.name ||
+    hub?.qrisMerchantName ||
+    hub?.sessionName ||
+    '';
 
   // Render scannable dynamic QRIS canvas when in Member Mode for the selected member
   useEffect(() => {
     let cancelled = false;
     setQrisVerified(false);
     setQrisError(null);
-    if (isVerifiedPayerMode) return;
-    const payload = memberDetail?.qrisPayload;
+    if (isVerifiedPayerMode || !hub?.hasQris) return;
+    const payload = activeMemberQrisPayload;
     const total = memberDetail?.finalTotal ?? 0;
     const isPayer = Boolean(memberDetail?.isPayer);
     if (!payload || total <= 0 || isPayer) return;
@@ -732,13 +799,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isVerifiedPayerMode, memberDetail?.qrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
+  }, [isVerifiedPayerMode, hub?.hasQris, activeMemberQrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
 
   // Pre-build framed QRIS PNG File in the background so iOS navigator.share({ files }) runs synchronously inside user gesture
   useEffect(() => {
     setQrisShareNotice(null);
-    if (isVerifiedPayerMode) return;
-    const payload = memberDetail?.qrisPayload;
+    if (isVerifiedPayerMode || !hub?.hasQris) return;
+    const payload = activeMemberQrisPayload;
     const total = memberDetail?.finalTotal ?? 0;
     const isPayer = Boolean(memberDetail?.isPayer);
     if (!payload || total <= 0 || isPayer || !qrisVerified) {
@@ -747,7 +814,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     const memberName = memberDetail?.memberName || 'Anggota';
     const currency = hub?.currency || 'IDR';
-    const fallbackMerchantName = hub?.qrisMerchantName || hub?.sessionName || '';
+    const fallbackMerchantName = activeMemberQrisMerchantName;
     const cacheKey = `${payload}|${Math.round(total)}|${memberName}|${currency}|${fallbackMerchantName}`;
 
     if (
@@ -790,13 +857,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     };
   }, [
     isVerifiedPayerMode,
-    memberDetail?.qrisPayload,
+    hub?.hasQris,
+    activeMemberQrisPayload,
+    activeMemberQrisMerchantName,
     memberDetail?.finalTotal,
     memberDetail?.memberName,
     memberDetail?.isPayer,
     hub?.currency,
-    hub?.qrisMerchantName,
-    hub?.sessionName,
     qrisVerified,
   ]);
 
@@ -812,15 +879,15 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   };
 
   const handleDownloadQrisPng = async () => {
-    if (!memberDetail?.qrisPayload || sharingQris) return;
+    if (!activeMemberQrisPayload || sharingQris) return;
     setQrisShareNotice(null);
 
-    const memberName = memberDetail.memberName || 'Anggota';
-    const total = memberDetail.finalTotal ?? 0;
+    const memberName = memberDetail?.memberName || 'Anggota';
+    const total = memberDetail?.finalTotal ?? 0;
     const currency = hub?.currency || 'IDR';
-    const fallbackMerchantName = hub?.qrisMerchantName || hub?.sessionName || '';
+    const fallbackMerchantName = activeMemberQrisMerchantName;
     const fileName = buildQrisShareFileName(memberName, total);
-    const cacheKey = `${memberDetail.qrisPayload}|${Math.round(total)}|${memberName}|${currency}|${fallbackMerchantName}`;
+    const cacheKey = `${activeMemberQrisPayload}|${Math.round(total)}|${memberName}|${currency}|${fallbackMerchantName}`;
 
     const deliverFallbackDownload = (blob: Blob, targetFileName: string) => {
       triggerPngBlobDownload(blob, targetFileName);
@@ -893,7 +960,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         } else {
           const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
           const blob = await createFramedQrisPngBlob({
-            payload: memberDetail.qrisPayload,
+            payload: activeMemberQrisPayload,
             memberName,
             amount: total,
             currency,
@@ -1407,6 +1474,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             onRetryMemberDetail={() => setDetailRetryNonce((n) => n + 1)}
             onOpenReceiptPhoto={handleOpenReceiptPhoto}
             onOpenMethodsModal={() => setShowPayerMethodsModal(true)}
+            methodsConfig={payerMethodsConfig}
             onHubUpdated={(nextHub) => {
               setHub(nextHub);
               setDetailRetryNonce((n) => n + 1);
@@ -1724,124 +1792,246 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   )}
                 </div>
 
-                {/* 4. Informasi & Tujuan Pembayaran (QRIS ONLY) */}
-                <section
-                  ref={destinationsSectionRef}
-                  className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
-                >
-                  <div>
-                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                      Informasi &amp; Tujuan Pembayaran
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      {hub.hasQris
-                        ? 'Pindai atau bagikan QRIS di bawah untuk membayar sesuai nominal tagihan Anda.'
-                        : 'QRIS pembayaran belum tersedia untuk tagihan ini.'}
-                    </p>
-                  </div>
+                {/* 4. Informasi & Tujuan Pembayaran (Read-Only Metode Pembayaran Aktif dari Payer) */}
+                {(() => {
+                  const safeBankAccounts = Array.isArray(hub.bankAccounts) ? hub.bankAccounts : [];
+                  const safeEWallets = Array.isArray(hub.eWallets) ? hub.eWallets : [];
+                  const hasActiveQris = Boolean(hub.hasQris && activeHubQrisOptions.length > 0);
+                  const hasAnyActiveMethod =
+                    hasActiveQris || safeBankAccounts.length > 0 || safeEWallets.length > 0;
 
-                  {hub.hasQris ? (
-                    <div className="max-w-md mx-auto w-full bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
-                      <div className="flex items-center justify-between w-full gap-2">
-                        <span className="text-xs font-extrabold text-indigo-700 flex items-center gap-1.5 min-w-0">
-                          <QrCode className="w-4 h-4 shrink-0" />
-                          <span className="truncate">QRIS Pembayaran</span>
-                        </span>
-                        <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain shrink-0" />
+                  return (
+                    <section
+                      ref={destinationsSectionRef}
+                      className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
+                    >
+                      <div>
+                        <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                          Informasi &amp; Tujuan Pembayaran
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          {hasAnyActiveMethod
+                            ? 'Pilih metode pembayaran yang telah diaktifkan Payer di bawah ini untuk menyelesaikan tagihan Anda.'
+                            : 'Belum ada metode pembayaran yang diaktifkan Payer untuk tagihan ini.'}
+                        </p>
                       </div>
 
-                      {!memberDetail ? (
-                        <div className="py-6 px-3 text-center space-y-2.5 w-full">
-                          <p className="text-xs text-slate-600 leading-relaxed">
-                            Pilih nama Anda di <strong>Tagihan Pribadi Anda</strong> di atas agar kode QRIS menampilkan nominal pas tagihan Anda secara otomatis.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => scrollToRef(personalCardRef)}
-                            className="min-h-[40px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5 rotate-180" />
-                            <span>Pilih Nama Saya</span>
-                          </button>
+                      {!hasAnyActiveMethod ? (
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                          Belum ada metode pembayaran yang diaktifkan Payer. Hubungi Payer secara langsung untuk konfirmasi tujuan transfer.
                         </div>
-                      ) : memberDetail.isPayer || memberDetail.finalTotal <= 0 ? (
-                        <p className="text-xs text-slate-600 py-4 text-center">
-                          Tidak ada tagihan yang perlu dibayar untuk anggota ini.
-                        </p>
-                      ) : qrisError ? (
-                        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center w-full">
-                          {qrisError}
-                        </div>
-                      ) : memberDetail.qrisPayload ? (
-                        <>
-                          <div className="w-full max-w-[228px] aspect-square mx-auto bg-white p-2 rounded-xl border border-slate-200 overflow-hidden flex items-center justify-center">
-                            <canvas
-                              ref={qrisCanvasRef}
-                              className="block w-full h-full max-w-full max-h-full"
-                            />
-                          </div>
-                          <div className="text-center w-full">
-                            <div className="text-base font-black font-mono tabular-nums text-slate-900">
-                              {formatCurrency(memberDetail.finalTotal, hub.currency)}
-                            </div>
-                            {hub.qrisMerchantName && (
-                              <div className="text-[11px] text-slate-500 truncate">
-                                {hub.qrisMerchantName}
-                              </div>
-                            )}
-                          </div>
-                          {qrisVerified && (
-                            <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded">
-                              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                              <span>Nominal otomatis terisi di QR</span>
-                            </div>
-                          )}
-                          <div className="w-full p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-left space-y-0.5">
-                            <div className="text-[11px] font-black text-indigo-900">
-                              ⚡ BAYAR LANGSUNG DARI APP BANK!
-                            </div>
-                            <p className="text-[11px] text-indigo-900/85 leading-snug">
-                              QRIS ini bisa langsung dishare ke aplikasi bank atau e-wallet kamu untuk langsung melakukan pembayaran!.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleDownloadQrisPng}
-                            disabled={sharingQris}
-                            className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                          >
-                            {sharingQris ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <QrCode className="w-4 h-4" />
-                            )}
-                            <span>Bayar dengan QRIS</span>
-                          </button>
-                          {qrisShareNotice && (
-                            <p
-                              role="status"
-                              className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border w-full ${
-                                qrisShareNotice.tone === 'warning'
-                                  ? 'bg-amber-50 text-amber-900 border-amber-200'
-                                  : 'bg-white text-slate-700 border-indigo-200'
-                              }`}
-                            >
-                              {qrisShareNotice.message}
-                            </p>
-                          )}
-                        </>
                       ) : (
-                        <p className="text-xs text-slate-500 py-4 text-center">
-                          QRIS personal sedang disiapkan.
-                        </p>
+                        <div className="space-y-4">
+                          {/* QRIS Aktif (Read-only) */}
+                          {hasActiveQris && (
+                            <div className="max-w-md mx-auto w-full bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center space-y-3">
+                              <div className="flex items-center justify-between w-full gap-2">
+                                <span className="text-xs font-extrabold text-indigo-700 flex items-center gap-1.5 min-w-0">
+                                  <QrCode className="w-4 h-4 shrink-0" />
+                                  <span className="truncate">
+                                    {activeHubQrisOptions.length > 1
+                                      ? `QRIS Pembayaran (${activeHubQrisOptions.length} Tersedia)`
+                                      : 'QRIS Pembayaran'}
+                                  </span>
+                                </span>
+                                <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-4 w-auto object-contain shrink-0" />
+                              </div>
+
+                              {activeHubQrisOptions.length > 1 && (
+                                <div className="w-full flex flex-wrap gap-1.5 justify-center">
+                                  {activeHubQrisOptions.map((q) => {
+                                    const isSelectedQris =
+                                      (selectedMemberQrisOption?.qrisId || activeHubQrisOptions[0]?.id) === q.id;
+                                    return (
+                                      <button
+                                        key={q.id}
+                                        type="button"
+                                        onClick={() => setSelectedMemberQrisId(q.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                          isSelectedQris
+                                            ? 'bg-indigo-600 text-white border-indigo-600'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {q.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {!memberDetail ? (
+                                <div className="py-5 px-3 text-center space-y-2.5 w-full">
+                                  <p className="text-xs text-slate-600 leading-relaxed">
+                                    Pilih nama Anda di <strong>Tagihan Pribadi Anda</strong> di atas agar kode QRIS menampilkan nominal pas tagihan Anda secara otomatis.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => scrollToRef(personalCardRef)}
+                                    className="min-h-[40px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5 rotate-180" />
+                                    <span>Pilih Nama Saya</span>
+                                  </button>
+                                </div>
+                              ) : memberDetail.isPayer || memberDetail.finalTotal <= 0 ? (
+                                <p className="text-xs text-slate-600 py-4 text-center">
+                                  Tidak ada tagihan yang perlu dibayar untuk anggota ini.
+                                </p>
+                              ) : qrisError ? (
+                                <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 text-center w-full">
+                                  {qrisError}
+                                </div>
+                              ) : activeMemberQrisPayload ? (
+                                <>
+                                  <div className="w-full max-w-[228px] aspect-square mx-auto bg-white p-2 rounded-xl border border-slate-200 overflow-hidden flex items-center justify-center">
+                                    <canvas
+                                      ref={qrisCanvasRef}
+                                      className="block w-full h-full max-w-full max-h-full"
+                                    />
+                                  </div>
+                                  <div className="text-center w-full">
+                                    <div className="text-base font-black font-mono tabular-nums text-slate-900">
+                                      {formatCurrency(memberDetail.finalTotal, hub.currency)}
+                                    </div>
+                                    {activeMemberQrisMerchantName && (
+                                      <div className="text-[11px] text-slate-500 truncate">
+                                        {activeMemberQrisMerchantName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {qrisVerified && (
+                                    <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded">
+                                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Nominal otomatis terisi di QR</span>
+                                    </div>
+                                  )}
+                                  <div className="w-full p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-left space-y-0.5">
+                                    <div className="text-[11px] font-black text-indigo-900">
+                                      ⚡ BAYAR LANGSUNG DARI APP BANK!
+                                    </div>
+                                    <p className="text-[11px] text-indigo-900/85 leading-snug">
+                                      QRIS ini bisa langsung dishare ke aplikasi bank atau e-wallet kamu untuk langsung melakukan pembayaran!.
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleDownloadQrisPng}
+                                    disabled={sharingQris}
+                                    className="w-full min-h-[44px] py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                                  >
+                                    {sharingQris ? (
+                                      <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : (
+                                      <QrCode className="w-4 h-4" />
+                                    )}
+                                    <span>Bayar dengan QRIS</span>
+                                  </button>
+                                  {qrisShareNotice && (
+                                    <p
+                                      role="status"
+                                      className={`text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border w-full ${
+                                        qrisShareNotice.tone === 'warning'
+                                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                          : 'bg-white text-slate-700 border-indigo-200'
+                                      }`}
+                                    >
+                                      {qrisShareNotice.message}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                <p className="text-xs text-slate-500 py-4 text-center">
+                                  QRIS personal sedang disiapkan.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Rekening Bank Aktif (Read-Only) */}
+                          {safeBankAccounts.length > 0 && (
+                            <div className="space-y-2.5">
+                              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                                <Landmark className="w-4 h-4 text-indigo-600 shrink-0" />
+                                <span>Transfer Rekening Bank</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {safeBankAccounts.map((bank) => (
+                                  <div
+                                    key={bank.id}
+                                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                                  >
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex items-center gap-2">
+                                        <PaymentMethodLogo name={bank.bankName} category="bank" size="sm" />
+                                        <span className="text-xs font-extrabold text-slate-900 truncate">
+                                          {bank.bankName}
+                                        </span>
+                                      </div>
+                                      <div className="text-sm font-black font-mono tabular-nums text-slate-900 truncate">
+                                        {bank.accountNumber}
+                                      </div>
+                                      <div className="text-[11px] text-slate-600 truncate">
+                                        a.n. {bank.accountHolder}
+                                      </div>
+                                    </div>
+                                    <CopyTextButton
+                                      text={bank.accountNumber}
+                                      label="Salin"
+                                      copiedLabel="Tersalin"
+                                      compactIconOnly
+                                      title={`Salin nomor rekening ${bank.bankName}`}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* E-Wallet Aktif (Read-Only) */}
+                          {safeEWallets.length > 0 && (
+                            <div className="space-y-2.5">
+                              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                                <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <span>Transfer E-Wallet</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {safeEWallets.map((ew) => (
+                                  <div
+                                    key={ew.id}
+                                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                                  >
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex items-center gap-2">
+                                        <PaymentMethodLogo name={ew.walletType} category="ewallet" size="sm" />
+                                        <span className="text-xs font-extrabold text-slate-900 truncate">
+                                          {ew.walletType}
+                                        </span>
+                                      </div>
+                                      <div className="text-sm font-black font-mono tabular-nums text-slate-900 truncate">
+                                        {ew.accountNumber}
+                                      </div>
+                                      <div className="text-[11px] text-slate-600 truncate">
+                                        a.n. {ew.accountHolder}
+                                      </div>
+                                    </div>
+                                    <CopyTextButton
+                                      text={ew.accountNumber}
+                                      label="Salin"
+                                      copiedLabel="Tersalin"
+                                      compactIconOnly
+                                      title={`Salin nomor ${ew.walletType}`}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       )}
-                    </div>
-                  ) : (
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                      QRIS belum diaktifkan pada tagihan ini. Hubungi Payer secara langsung untuk konfirmasi tujuan pembayaran.
-                    </div>
-                  )}
-                </section>
+                    </section>
+                  );
+                })()}
 
                 {/* 5. Status Pembayaran Pribadi & 6. Rincian Pesanan */}
                 {selectedMemberId && memberDetail && memberDetail.memberId === selectedMemberId && (
@@ -1891,7 +2081,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                if (hub.hasQris && memberDetail.qrisPayload && qrisVerified) {
+                                if (hub.hasQris && activeMemberQrisPayload && qrisVerified) {
                                   void handleDownloadQrisPng();
                                 } else {
                                   scrollToRef(destinationsSectionRef);
@@ -1928,9 +2118,17 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           {ownSubmittedProofForSelected && (
                             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                               <div className="text-xs text-slate-700 flex items-center gap-1.5 flex-wrap font-semibold">
-                                {verifyingProofAi ||
-                                (submittedProofLifecycle.isAnalyzing &&
-                                  !submittedProofLifecycle.isFinal) ? (
+                                {ownSubmittedProofForSelected.aiJobState === 'retrying_auto' ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
+                                    <span className="text-amber-900">
+                                      Layanan AI sedang sibuk, mencoba kembali otomatis...
+                                    </span>
+                                  </>
+                                ) : verifyingProofAi ||
+                                  ownSubmittedProofForSelected.aiJobState === 'analyzing' ||
+                                  (submittedProofLifecycle.isAnalyzing &&
+                                    !submittedProofLifecycle.isFinal) ? (
                                   <>
                                     <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
                                     <span>Sedang Memeriksa Bukti Pembayaran.</span>
@@ -1973,6 +2171,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                             hub.currency || 'IDR'
                                           )}`
                                         : ''}
+                                    </span>
+                                  </>
+                                ) : ownSubmittedProofForSelected.aiJobState === 'pending_reanalysis' ? (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                    <span>
+                                      Menunggu Verifikasi Pemilik / Payer · Pemeriksaan otomatis menunggu analisis ulang Payer
                                     </span>
                                   </>
                                 ) : (

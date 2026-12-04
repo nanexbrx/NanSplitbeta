@@ -23,6 +23,7 @@ import QRCode from 'qrcode';
 import { BankAccount, EWalletAccount, MerchantQrisInfo } from '../types';
 import { StorageService } from '../services/storage';
 import { FirebaseService } from '../services/firebase';
+import { PaymentHubService } from '../services/paymentHubService';
 import { inspectMerchantQris } from '../services/qrisEngine';
 import { decodeQrFromImage } from '../utils/qrDecoder';
 
@@ -278,6 +279,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         defaultQrisMerchantName: merchantInfo?.merchantName || undefined,
         bankPaymentInfo: formattedInfo,
       });
+      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
 
       setCloudFeedback('Data Rekening, E-Wallet & QRIS Statis Berhasil Disimpan ke Google Cloud!');
 

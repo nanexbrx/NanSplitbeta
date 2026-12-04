@@ -111,12 +111,40 @@ export interface PaymentHubConfig {
   lastSyncedAt?: number;
 }
 
+export interface PublicQrisOption {
+  id: string;
+  name: string;
+  merchantName?: string | null;
+}
+
+export interface PublicMemberQrisOption {
+  qrisId: string;
+  name: string;
+  merchantName?: string | null;
+  payload: string;
+}
+
+export interface PayerQrisCatalogEntry {
+  id: string;
+  name: string;
+  merchantName?: string | null;
+  payload: string;
+  isDefault?: boolean;
+}
+
 export interface PayerHubMethodsConfig {
   shareToken: string;
   ownerUid: string;
   staticQrisPayload?: string | null;
   qrisMerchantName?: string | null;
   includeQris: boolean;
+  qrisOptions?: PublicQrisOption[];
+  availableQrisAccounts?: PayerQrisCatalogEntry[];
+  enabledQrisIds?: string[];
+  availableBankAccounts?: BankAccount[];
+  enabledBankIds?: string[];
+  availableEWallets?: EWalletAccount[];
+  enabledWalletIds?: string[];
   bankAccounts: BankAccount[];
   eWallets: EWalletAccount[];
   updatedAt: number;
@@ -169,6 +197,7 @@ export interface PublicPaymentHubSummary {
   eWallets: EWalletAccount[];
   hasQris: boolean;
   qrisMerchantName?: string | null;
+  qrisOptions?: PublicQrisOption[];
   createdAt: number;
   updatedAt: number;
 }
@@ -186,6 +215,7 @@ export interface PublicMemberPaymentDetail {
   finalTotal: number;
   paymentStatus: PaymentStatus;
   qrisPayload?: string | null;
+  qrisOptions?: PublicMemberQrisOption[];
   receiptBreakdowns: MemberReceiptBreakdown[];
   totalItemSubtotal: number;
   totalTax: number;
@@ -373,6 +403,9 @@ export interface TransferProofSubmission {
   aiHintStatus: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
   aiLastError?: string | null;
   aiInProgress?: boolean;
+  aiJobState?: 'analyzing' | 'retrying_auto' | 'pending_reanalysis' | 'completed' | null;
+  aiRetryCount?: number | null;
+  aiNextRetryAt?: number | null;
   submittedAt: number;
   reviewedByUid?: string | null;
   reviewedAt?: number | null;
@@ -431,6 +464,7 @@ export interface BillSession {
   merchantQrisInfo?: MerchantQrisInfo;
   merchantQrisName?: string; // Custom label / name of the chosen QRIS for this session
   selectedQrisId?: string; // ID of the saved QRIS selected for this session
+  selectedQrisIds?: string[]; // Multiple active QRIS IDs enabled for this session / Payment Hub
   includeQris?: boolean; // Option to include or exclude QRIS in this bill session
   paymentStatuses: Record<string, PaymentStatus>; // memberId -> status
   bankPaymentInfo?: string; // e.g. BCA 123456789 a.n. Nama

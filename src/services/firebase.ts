@@ -18,11 +18,14 @@ import {
 } from 'firebase/firestore';
 import {
   getAuth,
+  initializeAuth,
+  inMemoryPersistence,
   signInWithPopup,
   signInAnonymously,
   GoogleAuthProvider,
   signOut,
   onAuthStateChanged,
+  type Auth,
   User,
 } from 'firebase/auth';
 import { getDatabase } from 'firebase/database';
@@ -35,7 +38,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { BillSession, BankAccount, EWalletAccount } from '../types';
 
-// Initialize Firebase App singleton
+// Initialize Firebase App singleton (Owner / NanSplit primary IndexedDB persistence)
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseProjectId = firebaseConfig.projectId;
 export const firebaseApiKey = firebaseConfig.apiKey;
@@ -43,6 +46,24 @@ export const firebaseAppId = firebaseConfig.appId;
 export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
 export const auth = getAuth(firebaseApp);
+
+// Isolated in-memory Auth instance for anonymous Payment Hub visitors & Payers.
+// Prevents signInAnonymously() from overwriting the owner's Google session in IndexedDB.
+let visitorAuthInstance: Auth | null = null;
+function getOrCreateVisitorAuth(): Auth {
+  if (visitorAuthInstance) return visitorAuthInstance;
+  const visitorApp =
+    getApps().find((appItem) => appItem.name === 'nansplit_visitor') ||
+    initializeApp(firebaseConfig, 'nansplit_visitor');
+  try {
+    visitorAuthInstance = initializeAuth(visitorApp, {
+      persistence: inMemoryPersistence,
+    });
+  } catch {
+    visitorAuthInstance = getAuth(visitorApp);
+  }
+  return visitorAuthInstance;
+}
 
 function createFirestoreClient(): Firestore {
   const settings = { experimentalForceLongPolling: true };
@@ -375,12 +396,31 @@ export const FirebaseService = {
     return isGoogleOwnerUser(auth.currentUser) ? auth.currentUser : null;
   },
 
+  getPublicHubAuthUser(): User | null {
+    const primaryUser: User | null = auth.currentUser;
+    if (isGoogleOwnerUser(primaryUser)) {
+      return primaryUser;
+    }
+    if (visitorAuthInstance?.currentUser) {
+      return visitorAuthInstance.currentUser;
+    }
+    const fallbackPrimary: User | null = auth.currentUser;
+    if (fallbackPrimary?.isAnonymous) {
+      return fallbackPrimary;
+    }
+    return null;
+  },
+
   async ensureAnonymousVisitorAuth(): Promise<User> {
-    if (auth.currentUser) {
+    if (isGoogleOwnerUser(auth.currentUser)) {
       return auth.currentUser;
     }
+    const vAuth = getOrCreateVisitorAuth();
+    if (vAuth.currentUser) {
+      return vAuth.currentUser;
+    }
     const result = await withTimeout(
-      signInAnonymously(auth),
+      signInAnonymously(vAuth),
       12000,
       'membuat sesi pengunjung sementara'
     );
@@ -397,7 +437,7 @@ export const FirebaseService = {
   },
 
   async getAuthIdToken(forceRefresh = false): Promise<string | null> {
-    const user = auth.currentUser || (await this.ensureAnonymousVisitorAuth());
+    const user = this.getPublicHubAuthUser() || (await this.ensureAnonymousVisitorAuth());
     if (!user) return null;
     return withTimeout(
       user.getIdToken(forceRefresh),
@@ -407,19 +447,21 @@ export const FirebaseService = {
   },
 
   async refreshSessionTokenSilently(): Promise<void> {
-    const user = auth.currentUser;
-    if (!user) return;
+    const publicUser = this.getPublicHubAuthUser();
+    if (!publicUser) return;
     try {
-      await withTimeout(user.getIdToken(true), 6000, 'memperbarui token sesi');
+      await withTimeout(publicUser.getIdToken(true), 6000, 'memperbarui token sesi');
     } catch (err: any) {
       const code = String(err?.code || '').toLowerCase();
       if (
-        user.isAnonymous &&
+        publicUser.isAnonymous &&
         (code === 'auth/user-token-expired' ||
           code === 'auth/invalid-user-token' ||
           code === 'auth/user-disabled')
       ) {
-        await signOut(auth).catch(() => {});
+        if (visitorAuthInstance && visitorAuthInstance.currentUser === publicUser) {
+          await signOut(visitorAuthInstance).catch(() => {});
+        }
       }
     }
   },
@@ -428,6 +470,20 @@ export const FirebaseService = {
     return onAuthStateChanged(auth, (fbUser) => {
       callback(isGoogleOwnerUser(fbUser) ? fbUser : null);
     });
+  },
+
+  subscribePublicHubAuth(callback: (user: User | null) => void): () => void {
+    const vAuth = getOrCreateVisitorAuth();
+    const emitCurrent = () => {
+      callback(this.getPublicHubAuthUser());
+    };
+    emitCurrent();
+    const unsubPrimary = onAuthStateChanged(auth, emitCurrent);
+    const unsubVisitor = onAuthStateChanged(vAuth, emitCurrent);
+    return () => {
+      unsubPrimary();
+      unsubVisitor();
+    };
   },
 
   // Test Firestore connection
@@ -535,10 +591,13 @@ export const FirebaseService = {
     }
   },
 
-  // Fetch recent sessions for the authenticated user from Firestore
-  async getSessions(filterUserId?: string): Promise<BillSession[]> {
-    const activeUserId = filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
-    if (!activeUserId) return [];
+  // Fetch recent sessions for the authenticated user from Firestore with explicit error state
+  async getSessionsWithResult(
+    filterUserId?: string
+  ): Promise<{ sessions: BillSession[]; error?: string }> {
+    const activeUserId =
+      filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
+    if (!activeUserId) return { sessions: [] };
     try {
       const q = query(
         collection(db, SESSIONS_COLLECTION),
@@ -552,16 +611,27 @@ export const FirebaseService = {
         sessions.push({ ...data, syncState: 'synced' });
       });
       sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      return sessions;
+      return { sessions };
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, SESSIONS_COLLECTION);
-      return [];
+      const info = handleFirestoreError(error, OperationType.LIST, SESSIONS_COLLECTION);
+      return { sessions: [], error: info.error };
     }
   },
 
+  // Fetch recent sessions for the authenticated user from Firestore
+  async getSessions(filterUserId?: string): Promise<BillSession[]> {
+    const res = await this.getSessionsWithResult(filterUserId);
+    return res.sessions;
+  },
+
   // Real-time listener for authenticated user's sessions
-  subscribeSessions(callback: (sessions: BillSession[]) => void, filterUserId?: string): () => void {
-    const targetUser = filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
+  subscribeSessions(
+    callback: (sessions: BillSession[]) => void,
+    filterUserId?: string,
+    onError?: (errorMessage: string) => void
+  ): () => void {
+    const targetUser =
+      filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
     if (!targetUser) {
       return () => {};
     }
@@ -583,11 +653,13 @@ export const FirebaseService = {
           callback(list);
         },
         (err) => {
-          handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+          const info = handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+          onError?.(info.error);
         }
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+      const info = handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
+      onError?.(info.error);
       return () => {};
     }
   },

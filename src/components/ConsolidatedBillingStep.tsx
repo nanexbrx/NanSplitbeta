@@ -475,7 +475,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     selectedBankAccountIds: string[],
     selectedEWalletIds: string[],
     includeQris?: boolean,
-    selectedQrisId?: string
+    selectedQrisId?: string,
+    selectedQrisIds?: string[]
   ) => {
     const allBanks = StorageService.getBankAccounts();
     const allWallets = StorageService.getEWallets();
@@ -484,9 +485,17 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     const activeWallets = allWallets.filter((w) => selectedEWalletIds.includes(w.id));
     const formattedInfo = StorageService.formatPaymentSummary(activeBanks, activeWallets);
 
-    const chosenQris = selectedQrisId
-      ? allQris.find((q) => q.id === selectedQrisId)
-      : null;
+    const normalizedQrisIds = Array.isArray(selectedQrisIds)
+      ? selectedQrisIds
+      : selectedQrisId
+        ? [selectedQrisId]
+        : session.selectedQrisIds;
+
+    const chosenQris =
+      (selectedQrisId ? allQris.find((q) => q.id === selectedQrisId) : null) ||
+      (normalizedQrisIds && normalizedQrisIds.length > 0
+        ? allQris.find((q) => normalizedQrisIds.includes(q.id))
+        : null);
 
     onUpdateSession({
       ...session,
@@ -495,7 +504,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
       bankAccounts: activeBanks,
       eWallets: activeWallets,
       bankPaymentInfo: formattedInfo,
-      selectedQrisId: selectedQrisId !== undefined ? selectedQrisId : session.selectedQrisId,
+      selectedQrisId: chosenQris?.id || (selectedQrisId !== undefined ? selectedQrisId : session.selectedQrisId),
+      selectedQrisIds: normalizedQrisIds,
       merchantQrisPayload: chosenQris ? chosenQris.payload : (session.merchantQrisPayload || StorageService.getDefaultQris()),
       merchantQrisName: chosenQris ? chosenQris.name : session.merchantQrisName,
       includeQris: includeQris !== undefined ? includeQris : session.includeQris,
@@ -761,6 +771,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                   onUpdateSession({
                     ...session,
                     includeQris: !sessionPaymentMethods.includeQris,
+                    updatedAt: Date.now(),
                   })
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-all border ${
@@ -776,7 +787,12 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               >
                 <QrCode className="w-3.5 h-3.5" />
                 <span>
-                  QRIS: {sessionPaymentMethods.includeQris ? (sessionPaymentMethods.qrisName || 'Aktif') : 'Nonaktif'}
+                  QRIS:{' '}
+                  {sessionPaymentMethods.includeQris
+                    ? sessionPaymentMethods.activeQrisAccounts.length > 1
+                      ? `${sessionPaymentMethods.activeQrisAccounts.length} QRIS Aktif`
+                      : sessionPaymentMethods.qrisName || 'Aktif'
+                    : 'Nonaktif'}
                 </span>
               </button>
 
@@ -1247,7 +1263,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     type="button"
                     onClick={() => {
                       if (!sessionPaymentMethods.includeQris) {
-                        onUpdateSession({ ...session, includeQris: true });
+                        onUpdateSession({ ...session, includeQris: true, updatedAt: Date.now() });
                       }
                       setSelectedMemberForQris(member);
                     }}

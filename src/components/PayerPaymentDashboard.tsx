@@ -32,6 +32,7 @@ import {
 import {
   FieldMatchState,
   PayerAccessState,
+  PayerHubMethodsConfig,
   PaymentStatus,
   ProofIndicatorCategory,
   ProofVerificationReport,
@@ -77,6 +78,7 @@ type MemberFilterTab = 'all' | 'paid' | 'pending' | 'unpaid';
 
 interface PayerPaymentDashboardProps {
   hub: PublicPaymentHubSummary;
+  methodsConfig?: PayerHubMethodsConfig | null;
   isHubClosed: boolean;
   payerKey: string;
   payerAccess: PayerAccessState;
@@ -121,6 +123,7 @@ function formatDateTimeShort(ts?: number | null): string {
 
 export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   hub,
+  methodsConfig = null,
   isHubClosed,
   payerKey,
   payerAccess,
@@ -433,6 +436,12 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   const handleRunAiForProof = async (proof: TransferProofSubmission, expectedAmount: number) => {
     setBusyKey(`ai_${proof.proofId}`);
     setActionError(null);
+    onProofUpdated({
+      ...proof,
+      aiInProgress: true,
+      aiJobState: 'analyzing',
+      aiLastError: null,
+    });
     try {
       const updated = await PaymentHubService.requestAiVerificationAsPayer({
         ownerUid: hub.ownerUid,
@@ -442,6 +451,12 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         currency,
         expectedAmount,
         trigger: proof.verificationReport ? 'manual_retry' : 'auto',
+        onStatusChange: (partial) => {
+          onProofUpdated({
+            ...proof,
+            ...partial,
+          });
+        },
         sessionContext: {
           sessionName: hub.sessionName,
           billDates: hub.date ? [hub.date] : [],
@@ -893,34 +908,70 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             </button>
           </div>
         ) : (
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 flex-wrap text-xs">
-            <span className="text-slate-600 flex items-center gap-1.5">
-              {isAiBusy || lifecycle.isAnalyzing ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                  <span>Sedang menjalankan analisis AI...</span>
-                </>
-              ) : (
-                <>
-                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+          (() => {
+            const isRetryingAuto = proof.aiJobState === 'retrying_auto';
+            const isAnalyzingNow =
+              isAiBusy || proof.aiJobState === 'analyzing' || lifecycle.isAnalyzing;
+            const isPendingReanalysis =
+              proof.aiJobState === 'pending_reanalysis' ||
+              (!isAnalyzingNow && !isRetryingAuto && Boolean(proof.aiLastError));
+            return (
+              <div
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 flex-wrap text-xs ${
+                  isRetryingAuto
+                    ? 'bg-amber-50/80 border-amber-200'
+                    : isAnalyzingNow
+                      ? 'bg-indigo-50/70 border-indigo-200'
+                      : isPendingReanalysis
+                        ? 'bg-amber-50/70 border-amber-200'
+                        : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <span className="text-slate-700 flex items-center gap-1.5 min-w-0">
+                  {isRetryingAuto ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
+                      <span className="font-semibold text-amber-950">
+                        Layanan AI sedang sibuk, mencoba kembali otomatis...
+                        {proof.aiRetryCount ? ` (Percobaan ${proof.aiRetryCount}/3)` : ''}
+                      </span>
+                    </>
+                  ) : isAnalyzingNow ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
+                      <span className="font-semibold text-indigo-950">
+                        Menganalisis bukti pembayaran...
+                      </span>
+                    </>
+                  ) : isPendingReanalysis ? (
+                    <>
+                      <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="break-words text-amber-950">
+                        <strong>Menunggu analisis ulang</strong>
+                        {proof.aiLastError ? ` — ${proof.aiLastError}` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>Analisis AI belum dijalankan untuk bukti ini.</span>
+                    </>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  disabled={isAnalyzingNow || isRetryingAuto}
+                  onClick={() => handleRunAiForProof(proof, expectedAmount)}
+                  className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 font-bold text-[11px] rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3 h-3" />
                   <span>
-                    {proof.aiLastError
-                      ? `Analisis AI tertunda: ${proof.aiLastError}`
-                      : 'Analisis AI belum dijalankan untuk bukti ini.'}
+                    {isPendingReanalysis ? 'Coba Lagi Analisis' : 'Jalankan Analisa AI'}
                   </span>
-                </>
-              )}
-            </span>
-            <button
-              type="button"
-              disabled={isAiBusy}
-              onClick={() => handleRunAiForProof(proof, expectedAmount)}
-              className="min-h-[38px] px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-[11px] rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>{proof.aiLastError ? 'Coba Analisa AI' : 'Jalankan Analisa AI'}</span>
-            </button>
-          </div>
+                </button>
+              </div>
+            );
+          })()
         )}
 
         {/* Manual Payer Verification Decision */}
@@ -1664,7 +1715,18 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
                     <QrCode className="w-4 h-4 text-indigo-600" />
-                    <span>QRIS Dinamis</span>
+                    <span>
+                      QRIS Dinamis (
+                      {Array.isArray(hub.qrisOptions)
+                        ? hub.qrisOptions.length
+                        : hub.hasQris
+                          ? 1
+                          : 0}
+                      {methodsConfig?.availableQrisAccounts?.length
+                        ? `/${methodsConfig.availableQrisAccounts.length}`
+                        : ''}{' '}
+                      Aktif)
+                    </span>
                   </span>
                   <span
                     className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${
@@ -1676,11 +1738,28 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                     {hub.hasQris ? 'Aktif' : 'Nonaktif'}
                   </span>
                 </div>
-                <p className="text-xs text-slate-600">
-                  {hub.hasQris
-                    ? `Merchant: ${hub.qrisMerchantName || hub.sessionName}. Nominal tagihan otomatis disematkan untuk setiap anggota.`
-                    : 'QRIS belum diaktifkan pada Payment Hub ini.'}
-                </p>
+                {hub.hasQris ? (
+                  Array.isArray(hub.qrisOptions) && hub.qrisOptions.length > 0 ? (
+                    <div className="space-y-1 text-xs text-slate-700">
+                      {hub.qrisOptions.map((q) => (
+                        <div key={q.id} className="truncate font-semibold text-slate-800">
+                          • {q.name}
+                          {q.merchantName && q.merchantName !== q.name
+                            ? ` (${q.merchantName})`
+                            : ''}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-600">
+                      Merchant: {hub.qrisMerchantName || hub.sessionName}. Nominal tagihan otomatis disematkan untuk setiap anggota.
+                    </p>
+                  )
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    QRIS belum diaktifkan pada Payment Hub ini.
+                  </p>
+                )}
               </div>
 
               {/* Bank Accounts Card */}
@@ -1688,11 +1767,21 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
                     <Landmark className="w-4 h-4 text-indigo-600" />
-                    <span>Rekening Bank ({bankAccounts.length})</span>
+                    <span>
+                      Rekening Bank ({bankAccounts.length}
+                      {methodsConfig?.availableBankAccounts?.length
+                        ? `/${methodsConfig.availableBankAccounts.length}`
+                        : ''}{' '}
+                      Aktif)
+                    </span>
                   </span>
                 </div>
                 {bankAccounts.length === 0 ? (
-                  <p className="text-xs text-slate-500">Belum ada rekening bank terdaftar.</p>
+                  <p className="text-xs text-slate-500">
+                    {methodsConfig?.availableBankAccounts?.length
+                      ? 'Semua rekening bank dinonaktifkan untuk tagihan ini.'
+                      : 'Belum ada rekening bank terdaftar.'}
+                  </p>
                 ) : (
                   <div className="space-y-1.5">
                     {bankAccounts.map((b) => (
@@ -1715,11 +1804,21 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
                     <Wallet className="w-4 h-4 text-emerald-600" />
-                    <span>E-Wallet ({eWallets.length})</span>
+                    <span>
+                      E-Wallet ({eWallets.length}
+                      {methodsConfig?.availableEWallets?.length
+                        ? `/${methodsConfig.availableEWallets.length}`
+                        : ''}{' '}
+                      Aktif)
+                    </span>
                   </span>
                 </div>
                 {eWallets.length === 0 ? (
-                  <p className="text-xs text-slate-500">Belum ada e-wallet terdaftar.</p>
+                  <p className="text-xs text-slate-500">
+                    {methodsConfig?.availableEWallets?.length
+                      ? 'Semua e-wallet dinonaktifkan untuk tagihan ini.'
+                      : 'Belum ada e-wallet terdaftar.'}
+                  </p>
                 ) : (
                   <div className="space-y-1.5">
                     {eWallets.map((w) => (

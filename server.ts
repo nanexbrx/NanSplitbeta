@@ -95,43 +95,165 @@ function extractProofJson(rawText: string): RawAiProofVerificationInput {
   }
 }
 
-function classifyProofAiError(err: any): {
-  code: 'missing_key' | 'auth' | 'rate_limited' | 'overloaded' | 'timeout' | 'unknown';
+export type ProofAiErrorCode =
+  | 'missing_key'
+  | 'auth'
+  | 'quota_exhausted'
+  | 'rate_limited'
+  | 'overloaded'
+  | 'timeout'
+  | 'network_error'
+  | 'model_unavailable'
+  | 'invalid_json'
+  | 'unknown';
+
+function extractRetryAfterMs(err: any): number | undefined {
+  try {
+    const headerVal =
+      typeof err?.headers?.get === 'function'
+        ? err.headers.get('retry-after')
+        : err?.headers?.['retry-after'] ?? err?.response?.headers?.['retry-after'];
+    if (headerVal) {
+      const sec = Number(String(headerVal).trim());
+      if (Number.isFinite(sec) && sec > 0) {
+        return Math.min(20000, Math.round(sec * 1000));
+      }
+      const dateMs = Date.parse(String(headerVal));
+      if (Number.isFinite(dateMs) && dateMs > Date.now()) {
+        return Math.min(20000, dateMs - Date.now());
+      }
+    }
+    const msg = String(err?.message || '');
+    const secMatch = msg.match(/retry(?:\s+in|\s+after)?\s+(\d+(?:\.\d+)?)\s*s/i);
+    if (secMatch) {
+      const sec = Number(secMatch[1]);
+      if (Number.isFinite(sec) && sec > 0) {
+        return Math.min(20000, Math.round(sec * 1000));
+      }
+    }
+  } catch {
+    // Ignore header parse failures
+  }
+  return undefined;
+}
+
+export function classifyProofAiError(err: any): {
+  code: ProofAiErrorCode;
+  retryable: boolean;
+  retryAfterMs?: number;
   userMessage: string;
 } {
-  const status = Number(err?.status || 0);
+  const status = Number(err?.status || err?.statusCode || 0);
   const msg = String(err?.message || '');
   const upper = msg.toUpperCase();
   const lower = msg.toLowerCase();
+  const retryAfterMs = extractRetryAfterMs(err);
 
-  if (status === 401 || status === 403 || upper.includes('API_KEY_INVALID') || upper.includes('PERMISSION_DENIED')) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    upper.includes('API_KEY_INVALID') ||
+    upper.includes('PERMISSION_DENIED') ||
+    lower.includes('api key not valid')
+  ) {
     return {
       code: 'auth',
+      retryable: false,
       userMessage: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa GEMINI_API_KEY di Settings > Secrets.',
     };
   }
-  if (status === 429 || upper.includes('RESOURCE_EXHAUSTED') || lower.includes('quota')) {
+  if (
+    status === 404 ||
+    (upper.includes('NOT_FOUND') && (lower.includes('model') || lower.includes('models/')))
+  ) {
+    return {
+      code: 'model_unavailable',
+      retryable: false,
+      userMessage: 'Model AI Gemini yang diminta sedang tidak tersedia. Sistem akan mencoba model cadangan atau silakan review manual.',
+    };
+  }
+  if (
+    lower.includes('billing') ||
+    lower.includes('free tier') ||
+    lower.includes('daily quota') ||
+    lower.includes('quota exceeded for metric') ||
+    lower.includes('insufficient quota')
+  ) {
+    return {
+      code: 'quota_exhausted',
+      retryable: false,
+      userMessage: 'Kuota API Gemini untuk proyek ini telah habis. Silakan review bukti secara manual atau perbarui kuota API.',
+    };
+  }
+  if (status === 429 || upper.includes('RESOURCE_EXHAUSTED') || lower.includes('rate limit') || lower.includes('quota')) {
     return {
       code: 'rate_limited',
-      userMessage: 'Kuota permintaan AI Gemini sementara tercapai. Tunggu sebentar lalu klik Coba Lagi Analisis.',
+      retryable: true,
+      retryAfterMs: retryAfterMs ?? 2500,
+      userMessage: 'Batas permintaan AI Gemini sementara tercapai. Sistem sedang menjadwalkan analisis ulang otomatis.',
     };
   }
   if (err?.name === 'AbortError' || lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
     return {
       code: 'timeout',
-      userMessage: 'Analisis AI bukti transfer melewati batas waktu tunggu. Klik Coba Lagi Analisis.',
+      retryable: true,
+      retryAfterMs: 1200,
+      userMessage: 'Analisis AI bukti transfer melewati batas waktu tunggu. Sistem dapat mencoba ulang otomatis atau periksa manual.',
     };
   }
-  if (status === 503 || upper.includes('UNAVAILABLE') || lower.includes('high demand')) {
+  if (
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('INTERNAL') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('service unavailable')
+  ) {
     return {
       code: 'overloaded',
-      userMessage: 'Model AI Gemini sedang mengalami beban tinggi sementara. Klik Coba Lagi Analisis dalam beberapa detik.',
+      retryable: true,
+      retryAfterMs: retryAfterMs ?? 1800,
+      userMessage: 'Layanan AI Gemini sedang sibuk sementara. Anda dapat menunggu percobaan ulang otomatis atau verifikasi manual.',
+    };
+  }
+  if (
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('network')
+  ) {
+    return {
+      code: 'network_error',
+      retryable: true,
+      retryAfterMs: 1400,
+      userMessage: 'Koneksi ke layanan AI Gemini sempat terputus sementara. Silakan coba ulang dalam beberapa saat.',
+    };
+  }
+  if (lower.includes('format json') || err instanceof SyntaxError) {
+    return {
+      code: 'invalid_json',
+      retryable: true,
+      retryAfterMs: 800,
+      userMessage: 'Respons AI belum terstruktur lengkap. Sistem mencoba model cadangan atau silakan review bukti secara manual.',
     };
   }
   return {
     code: 'unknown',
+    retryable: true,
+    retryAfterMs: 1500,
     userMessage: 'Layanan AI verifikasi bukti sedang tidak tersedia. Klik Coba Lagi Analisis atau periksa bukti secara manual.',
   };
+}
+
+function computeAiBackoffMs(attempt: number, serverRetryAfterMs?: number, remainingBudgetMs = 20000): number {
+  const expBase = Math.min(8000, 900 * Math.pow(2, Math.max(0, attempt - 1)));
+  const jitter = Math.floor(Math.random() * 450);
+  const candidate = Math.max(expBase + jitter, serverRetryAfterMs ? Math.min(12000, serverRetryAfterMs) : 0);
+  return Math.max(350, Math.min(candidate, Math.max(350, remainingBudgetMs - 4500)));
 }
 
 async function analyzeTransferProofReadOnly(params: {
@@ -143,7 +265,9 @@ async function analyzeTransferProofReadOnly(params: {
   aiHint: Record<string, any> | null;
   verificationReport: ProofVerificationReport | null;
   aiHintStatus: 'available' | 'unavailable';
-  errorCode?: 'missing_key' | 'auth' | 'rate_limited' | 'overloaded' | 'timeout' | 'unknown';
+  errorCode?: ProofAiErrorCode;
+  retryable?: boolean;
+  retryAfterMs?: number;
   errorMessage?: string;
 }> {
   const { jpegBuffer, sha256, context, signal } = params;
@@ -154,6 +278,7 @@ async function analyzeTransferProofReadOnly(params: {
       verificationReport: null,
       aiHintStatus: 'unavailable',
       errorCode: 'missing_key',
+      retryable: false,
       errorMessage: 'GEMINI_API_KEY belum dikonfigurasi di server.',
     };
   }
@@ -396,23 +521,49 @@ Extract ALL visible fields accurately (return null if NOT clearly shown):
           if (rawText) {
             parsedRaw = extractProofJson(rawText);
             break;
+          } else {
+            lastError = new Error('Respons AI kosong dari model Gemini');
           }
         } catch (err: any) {
           const effectiveErr = timedOut ? new Error('AI proof verification timeout') : err;
           lastError = effectiveErr;
           const classified = classifyProofAiError(effectiveErr);
           console.warn(
-            `[AI Proof Verify] ${target.name} (schema=${target.useSchema}, attempt=${attempt}) failed:`,
+            `[AI Proof Verify] ${target.name} (schema=${target.useSchema}, attempt=${attempt}, code=${classified.code}) failed:`,
             effectiveErr?.status || '',
             effectiveErr?.message || 'unknown'
           );
-          if (classified.code === 'auth' || signal?.aborted) {
+          if (
+            classified.code === 'auth' ||
+            classified.code === 'missing_key' ||
+            classified.code === 'quota_exhausted' ||
+            signal?.aborted
+          ) {
             stopFallback = true;
             break;
           }
-          if (attempt < target.maxAttempts && (classified.code === 'overloaded' || classified.code === 'rate_limited')) {
-            await new Promise((r) => setTimeout(r, 600));
-            continue;
+          if (
+            attempt < target.maxAttempts &&
+            classified.retryable &&
+            (classified.code === 'overloaded' ||
+              classified.code === 'rate_limited' ||
+              classified.code === 'network_error' ||
+              classified.code === 'timeout')
+          ) {
+            const remBudget = deadlineAt - Date.now();
+            if (remBudget > 5500) {
+              const waitMs = computeAiBackoffMs(attempt, classified.retryAfterMs, remBudget);
+              await new Promise((r) => setTimeout(r, waitMs));
+              continue;
+            }
+          }
+          // Before jumping to fallback model on transient rate_limit/overload, pause briefly with jitter
+          if (classified.code === 'rate_limited' || classified.code === 'overloaded') {
+            const remBudget = deadlineAt - Date.now();
+            if (remBudget > 6500) {
+              const waitMs = Math.min(1800, computeAiBackoffMs(1, classified.retryAfterMs, remBudget));
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
           }
           break;
         } finally {
@@ -431,6 +582,8 @@ Extract ALL visible fields accurately (return null if NOT clearly shown):
         verificationReport: null,
         aiHintStatus: 'unavailable',
         errorCode: classified.code,
+        retryable: classified.retryable,
+        retryAfterMs: classified.retryAfterMs,
         errorMessage: classified.userMessage,
       };
     }
@@ -454,6 +607,8 @@ Extract ALL visible fields accurately (return null if NOT clearly shown):
       verificationReport: null,
       aiHintStatus: 'unavailable',
       errorCode: classified.code,
+      retryable: classified.retryable,
+      retryAfterMs: classified.retryAfterMs,
       errorMessage: classified.userMessage,
     };
   }
@@ -883,7 +1038,7 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedFirebaseUserOrVis
   };
   res.on('close', handleClose);
 
-  const { aiHint, verificationReport, aiHintStatus, errorCode, errorMessage } =
+  const { aiHint, verificationReport, aiHintStatus, errorCode, retryable, retryAfterMs, errorMessage } =
     await analyzeTransferProofReadOnly({
       jpegBuffer: decodedJpeg.buffer,
       sha256: decodedJpeg.sha256,
@@ -894,15 +1049,21 @@ app.post('/api/payment-hub/analyze-proof-hint', requireVerifiedFirebaseUserOrVis
     });
 
   if (aiHintStatus !== 'available' || !aiHint || !verificationReport) {
-    // IMPORTANT: Never return HTTP 503 or 403 here — AI Studio nginx intercepts 502/503/504/403
+    // IMPORTANT: Never return HTTP 502/503/504/403 here — AI Studio nginx intercepts those
     // and replaces JSON payloads with HTML warmup/forbidden pages (HTTP 200).
-    const httpStatus = errorCode === 'rate_limited' ? 429 : 500;
+    const httpStatus =
+      errorCode === 'rate_limited' || errorCode === 'quota_exhausted' ? 429 : 500;
     return res.status(httpStatus).json({
       success: false,
       aiHint: null,
       verificationReport: null,
-      aiHintStatus: errorCode === 'rate_limited' ? 'rate_limited' : 'unavailable',
+      aiHintStatus:
+        errorCode === 'rate_limited' || errorCode === 'quota_exhausted'
+          ? 'rate_limited'
+          : 'unavailable',
       errorCode: errorCode || 'unknown',
+      retryable: Boolean(retryable),
+      retryAfterMs: retryAfterMs ?? null,
       error:
         errorMessage ||
         'Layanan AI verifikasi bukti sedang tidak tersedia. Klik Coba Lagi Analisis atau periksa bukti secara manual.',
@@ -988,7 +1149,7 @@ app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrV
   };
   res.on('close', handleClose);
 
-  const { aiHint, verificationReport, aiHintStatus, errorCode, errorMessage } =
+  const { aiHint, verificationReport, aiHintStatus, errorCode, retryable, retryAfterMs, errorMessage } =
     await analyzeTransferProofReadOnly({
       jpegBuffer: decodedJpeg.buffer,
       sha256: decodedJpeg.sha256,
@@ -999,13 +1160,19 @@ app.post('/api/payment-hub/visitor-verify-proof', requireVerifiedFirebaseUserOrV
     });
 
   if (aiHintStatus !== 'available' || !aiHint || !verificationReport) {
-    const httpStatus = errorCode === 'rate_limited' ? 429 : 500;
+    const httpStatus =
+      errorCode === 'rate_limited' || errorCode === 'quota_exhausted' ? 429 : 500;
     return res.status(httpStatus).json({
       success: false,
       aiHint: null,
       verificationReport: null,
-      aiHintStatus: errorCode === 'rate_limited' ? 'rate_limited' : 'unavailable',
+      aiHintStatus:
+        errorCode === 'rate_limited' || errorCode === 'quota_exhausted'
+          ? 'rate_limited'
+          : 'unavailable',
       errorCode: errorCode || 'unknown',
+      retryable: Boolean(retryable),
+      retryAfterMs: retryAfterMs ?? null,
       error:
         errorMessage ||
         'Pemeriksaan AI otomatis sedang sibuk. Bukti tetap terkirim ke pemilik tagihan.',
@@ -1730,7 +1897,13 @@ async function startServer() {
 export { app };
 export default app;
 
-if (!isVercelServerless) {
+const isDirectServerEntry =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === 'string' &&
+  /(?:^|[\\/])server\.(?:ts|js|mjs|cjs)$/.test(process.argv[1]);
+
+if (!isVercelServerless && isDirectServerEntry && process.env.NANSPLIT_NO_LISTEN !== 'true') {
   startServer().catch((err) => {
     console.error('Failed to start server:', err);
     process.exit(1);

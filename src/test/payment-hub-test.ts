@@ -2026,7 +2026,7 @@ async function runPaymentHubEnhancementTests() {
   assert.equal(hubPageSrc.includes('navigator.share'), true);
   assert.equal(hubPageSrc.includes('runAutomaticVisitorAiCheck'), true);
   assert.equal(hubPageSrc.includes('setPreviewingSubmittedProof'), true);
-  assert.equal(hubPageSrc.includes('<PaymentMethodLogo'), false, 'Bank/E-Wallet logos must be removed from simplified Member view');
+  assert.equal(hubPageSrc.includes('<PaymentMethodLogo'), true, 'Active Bank/E-Wallet logos render read-only in Member view');
   const payerDashLogoSrc = fs.readFileSync(path.join(rootDir, 'src/components/PayerPaymentDashboard.tsx'), 'utf8');
   assert.equal(payerDashLogoSrc.includes('<PaymentMethodLogo'), true, 'Payer Dashboard preserves PaymentMethodLogo for Bank/E-Wallet management');
   assert.equal(hubPageSrc.includes('Foto Struk Belanja'), true);
@@ -2569,7 +2569,7 @@ async function runFinalLayoutAndAiSyncTests() {
   const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
 
   assert.equal(
-    appSrc.includes('cloudMatch.updatedAt'),
+    appSrc.includes('mergedMatch.updatedAt') || appSrc.includes('cloudMatch.updatedAt'),
     true,
     'App.tsx must sync activeSession when newer Firestore session arrives'
   );
@@ -4676,16 +4676,21 @@ async function runMemberHubSimplificationTests() {
   );
   assert.equal(getNextSelectedMemberId('mem_1', 'mem_1'), null, 'Clicking Ganti Nama clears selectedMemberId to null');
 
-  // 2. Removed redundant sections from Member Mode
-  assert.equal(memberModeSrc.includes('Transfer Rekening Bank'), false, 'Bank & E-Wallet list must be removed from Member Mode');
+  // 2. Removed redundant member sections while enabling strictly read-only active methods
+  assert.equal(memberModeSrc.includes('Transfer Rekening Bank'), true, 'Active Bank Accounts must render read-only in Member Mode');
+  assert.equal(memberModeSrc.includes('Transfer E-Wallet'), true, 'Active E-Wallets must render read-only in Member Mode');
+  assert.equal(memberModeSrc.includes('Belum ada metode pembayaran yang diaktifkan Payer'), true);
+  assert.equal(memberModeSrc.includes('updateHubPaymentMethodsAsPayer'), false, 'Member Mode must NEVER include Payer method editing logic');
   assert.equal(memberModeSrc.includes('Petunjuk Pembayaran'), false, 'Petunjuk Pembayaran must be removed from Member Mode');
   assert.equal(memberModeSrc.includes('Ringkasan Pembayaran Bersama'), false, 'Ringkasan Pembayaran Bersama must be removed from Member Mode');
   assert.equal(memberModeSrc.includes('Bukti Pembayaran Saya &amp; Status AI'), false, 'Duplicate Bukti Pembayaran Saya & Status AI box must be removed');
 
-  // 3. QRIS-only payment section preserved cleanly
+  // 3. Multi-QRIS + active Bank + E-Wallet section preserved cleanly & read-only
   assert.equal(memberModeSrc.includes('QRIS Pembayaran'), true);
   assert.equal(memberModeSrc.includes('Bayar dengan QRIS'), true);
   assert.equal(memberModeSrc.includes('⚡ BAYAR LANGSUNG DARI APP BANK!'), true);
+  assert.equal(memberModeSrc.includes('<PaymentMethodLogo'), true);
+  assert.equal(memberModeSrc.includes('CopyTextButton'), true);
 
   // 4. Merged LUNAS proof preview inside green card (no duplicate text button!)
   assert.equal(memberModeSrc.includes('Pembayaran Berhasil / Lunas'), true);
@@ -4745,6 +4750,482 @@ async function runMemberHubSimplificationTests() {
   console.log('ALL MEMBER PAYMENT HUB SIMPLIFICATION & FLOW TESTS PASSED.');
 }
 
+async function runPriority1BillPreservationTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    guardSessionAntiRegression,
+    mergeCloudAndLocalSessions,
+    isSessionMeaningfullyPopulated,
+  } = await import('../services/storage');
+
+  const populatedSession: any = {
+    id: 'sess_p1_keep',
+    name: 'Makan Malam Tim',
+    date: '2026-12-02',
+    currency: 'IDR',
+    userId: 'owner_google_uid',
+    payerMemberId: 'mem_1',
+    members: [
+      { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+    ],
+    receipts: [
+      {
+        id: 'rec_1',
+        name: 'Struk Ramen',
+        merchantName: 'Ichiran',
+        date: '2026-12-02',
+        grandTotal: 250000,
+        tax: 25000,
+        serviceCharge: 0,
+        additionalFees: 0,
+        discount: 15000,
+        items: [
+          {
+            id: 'itm_1',
+            name: 'Ramen',
+            quantity: 2,
+            unitPrice: 120000,
+            totalPrice: 240000,
+            allocations: [
+              { memberId: 'mem_1', portions: 1 },
+              { memberId: 'mem_2', portions: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+    globalDiscount: 10000,
+    memberGlobalDiscounts: { mem_2: 5000 },
+    paymentStatuses: { mem_1: 'manually_paid', mem_2: 'unpaid' },
+    paymentHub: {
+      shareToken: 'Tok3n_' + 'P'.repeat(30),
+      payerKey: 'Payer_' + 'K'.repeat(30),
+      isActive: true,
+      publishedAt: 1796000000000,
+      updatedAt: 1796000000000,
+    },
+    createdAt: 1796000000000,
+    updatedAt: 1796000005000,
+  };
+
+  assert.equal(isSessionMeaningfullyPopulated(populatedSession), true);
+
+  // 1. Accidental zero/empty wipe candidate MUST preserve populated receipts, members, discounts, and hub metadata
+  const regressedEmptyCandidate: any = {
+    ...populatedSession,
+    name: '',
+    members: [],
+    receipts: [],
+    globalDiscount: 0,
+    memberGlobalDiscounts: {},
+    paymentHub: undefined,
+    updatedAt: 1796001800000, // ~30 mins later
+    syncState: 'synced',
+  };
+
+  const guarded = guardSessionAntiRegression(regressedEmptyCandidate, populatedSession);
+  assert.equal(guarded.receipts.length, 1, 'Receipts must NOT be wiped to empty');
+  assert.equal(guarded.receipts[0].grandTotal, 250000, 'Receipt grandTotal must NOT drop to 0');
+  assert.equal(guarded.members.length, 2, 'Members must NOT be wiped to empty');
+  assert.equal(guarded.name, 'Makan Malam Tim', 'Populated bill name must be preserved');
+  assert.equal(guarded.globalDiscount, 10000, 'Global discount must be preserved');
+  assert.equal(guarded.memberGlobalDiscounts?.mem_2, 5000);
+  assert.equal(guarded.paymentHub?.shareToken, populatedSession.paymentHub.shareToken);
+  assert.equal(guarded.syncState, 'pending_sync', 'Repaired regression triggers safe pending_sync recovery');
+
+  // 2. Receipt with items dropped to 0 total inside existing receipt is also repaired
+  const zeroItemCandidate: any = {
+    ...populatedSession,
+    receipts: [{ ...populatedSession.receipts[0], items: [], grandTotal: 0 }],
+    updatedAt: 1796001800000,
+  };
+  const guardedItems = guardSessionAntiRegression(zeroItemCandidate, populatedSession);
+  assert.equal(guardedItems.receipts[0].items.length, 1);
+  assert.equal(guardedItems.receipts[0].grandTotal, 250000);
+
+  // 3. Explicit user deletion IS allowed when allowReceiptRemoval === true
+  const explicitDelete = guardSessionAntiRegression(
+    { ...populatedSession, receipts: [] },
+    populatedSession,
+    { allowReceiptRemoval: true }
+  );
+  assert.equal(explicitDelete.receipts.length, 0);
+
+  // 4. mergeCloudAndLocalSessions resists partial/regressed cloud payload overwriting local bill
+  const merged = mergeCloudAndLocalSessions([populatedSession], [regressedEmptyCandidate]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].receipts.length, 1);
+  assert.equal(merged[0].receipts[0].grandTotal, 250000);
+
+  // 5. Structural isolation & recovery checks in firebase.ts, App.tsx & HomeScreen.tsx
+  const rootDir = path.resolve(process.cwd());
+  const firebaseSrc = fs.readFileSync(path.join(rootDir, 'src/services/firebase.ts'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+  const homeSrc = fs.readFileSync(path.join(rootDir, 'src/components/HomeScreen.tsx'), 'utf8');
+  assert.equal(firebaseSrc.includes('nansplit_visitor'), true, 'Public Hub visitor auth uses isolated secondary app');
+  assert.equal(appSrc.includes('Data Bill lokal tetap aman tersimpan'), true, 'App preserves local Bill data on auth expiry');
+  assert.equal(homeSrc.includes('Sinkronkan Ulang') && homeSrc.includes('Masuk Ulang Google'), true, 'Non-destructive recovery banner must exist in HomeScreen');
+
+  console.log('ALL PRIORITY 1 BILL DATA PRESERVATION & AUTH ISOLATION TESTS PASSED.');
+}
+
+async function runPriority2PaymentMethodsIntegrationTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const {
+    buildSanitizedQrisCatalogEntries,
+    buildPublicQrisOptionsFromCatalog,
+    buildMemberQrisOptionsForAmount,
+    buildHubAndDetailPayloads,
+  } = await import('../services/paymentHubService');
+  const { validateOriginalCRC, calcCRC16, parseTLV, findTag } = await import('../services/qrisEngine');
+  const { PayerPaymentMethodsModal } = await import('../components/PayerPaymentMethodsModal');
+
+  const validStaticQrisA =
+    '00020101021126580013ID.CO.BRI.WWW011893600002000123456702150000000000000010303UMI5204549953033605802ID5912WARUNG MAKAN6007JAKARTA6105123406304';
+  const qrisPayloadA = validStaticQrisA + calcCRC16(validStaticQrisA);
+  const baseB = validStaticQrisA.replace('WARUNG MAKAN', 'KOPI NANSPLT');
+  const qrisPayloadB = baseB + calcCRC16(baseB);
+
+  assert.equal(validateOriginalCRC(qrisPayloadA).isValid, true);
+  assert.equal(validateOriginalCRC(qrisPayloadB).isValid, true);
+
+  // 1. Multi-QRIS catalog & per-member dynamic generation
+  const catalog = buildSanitizedQrisCatalogEntries(
+    [
+      { id: 'q_main', name: 'QRIS Utama', merchantName: 'WARUNG MAKAN', payload: qrisPayloadA, isDefault: true },
+      { id: 'q_cafe', name: 'QRIS Kopi', merchantName: 'KOPI NANSPLT', payload: qrisPayloadB, isDefault: false },
+    ],
+    qrisPayloadA,
+    'WARUNG MAKAN'
+  );
+  assert.equal(catalog.length, 2);
+
+  const hubOptions = buildPublicQrisOptionsFromCatalog(catalog);
+  assert.equal(hubOptions.length, 2);
+  assert.equal('payload' in hubOptions[0], false, 'Hub summary qrisOptions must not leak raw static payloads unnecessarily');
+
+  const memberOpts = buildMemberQrisOptionsForAmount(catalog, 67500, false);
+  assert.equal(memberOpts.length, 2);
+  for (const opt of memberOpts) {
+    assert.equal(validateOriginalCRC(opt.payload).isValid, true);
+    const tag54 = findTag(parseTLV(opt.payload), '54');
+    assert.equal(tag54?.value, '67500');
+  }
+  assert.deepEqual(buildMemberQrisOptionsForAmount(catalog, 67500, true), [], 'Payer must receive empty member QRIS options');
+  assert.deepEqual(buildMemberQrisOptionsForAmount(catalog, 0, false), []);
+
+  // 2. buildHubAndDetailPayloads preserves Bill calculations while exposing multi-QRIS + banks + e-wallets
+  const token = 'Tok3n_MultiMethod_' + 'M'.repeat(22);
+  const sessionWithMultiMethods: any = {
+    id: 'sess_multi_p2',
+    name: 'Patungan Multi Metode',
+    date: '2026-12-02',
+    currency: 'IDR',
+    payerMemberId: 'mem_1',
+    includeQris: true,
+    selectedQrisId: 'q_main',
+    selectedQrisIds: ['q_main', 'q_cafe'],
+    merchantQrisPayload: qrisPayloadA,
+    merchantQrisName: 'WARUNG MAKAN',
+    bankAccounts: [
+      { id: 'b1', bankName: 'BCA', accountNumber: '11223344', accountHolder: 'Adnan', isDefault: true },
+      { id: 'b2', bankName: 'Mandiri', accountNumber: '55667788', accountHolder: 'Adnan' },
+    ],
+    selectedBankAccountIds: ['b1'],
+    eWallets: [
+      { id: 'w1', walletType: 'GoPay', accountNumber: '0812345678', accountHolder: 'Adnan', isDefault: true },
+    ],
+    selectedEWalletIds: ['w1'],
+    members: [
+      { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+    ],
+    receipts: [
+      {
+        id: 'rec_1',
+        name: 'Struk',
+        merchantName: 'Warung',
+        date: '2026-12-02',
+        grandTotal: 135000,
+        items: [
+          {
+            id: 'i1',
+            name: 'Paket Makan',
+            quantity: 2,
+            unitPrice: 67500,
+            totalPrice: 135000,
+            allocations: [
+              { memberId: 'mem_1', portions: 1 },
+              { memberId: 'mem_2', portions: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+    paymentStatuses: { mem_1: 'manually_paid', mem_2: 'unpaid' },
+    createdAt: 1796000000000,
+    updatedAt: 1796000000000,
+  };
+
+  if (typeof (globalThis as any).localStorage === 'undefined') {
+    const store = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+  }
+  const { StorageService } = await import('../services/storage');
+  const prevQris = StorageService.getQrisAccounts();
+  let builtMulti: ReturnType<typeof buildHubAndDetailPayloads>;
+  try {
+    StorageService.saveQrisAccounts([
+      { id: 'q_main', name: 'QRIS Utama', merchantName: 'WARUNG MAKAN', payload: qrisPayloadA, isDefault: true, createdAt: 1000 },
+      { id: 'q_cafe', name: 'QRIS Kopi', merchantName: 'KOPI NANSPLT', payload: qrisPayloadB, isDefault: false, createdAt: 1000 },
+    ]);
+    builtMulti = buildHubAndDetailPayloads(
+      sessionWithMultiMethods,
+      'owner_1',
+      token,
+      true,
+      new Map()
+    );
+  } finally {
+    StorageService.saveQrisAccounts(prevQris);
+  }
+  assert.equal(builtMulti.hubSummary.grandTotal, 135000);
+  assert.equal(builtMulti.hubSummary.qrisOptions?.length, 2);
+  assert.equal(builtMulti.hubSummary.bankAccounts.length, 1);
+  assert.equal(builtMulti.hubSummary.eWallets.length, 1);
+  const budiDetail = builtMulti.memberDetails.find((m) => m.memberId === 'mem_2');
+  assert.equal(budiDetail?.finalTotal, 67500);
+  assert.equal(budiDetail?.qrisOptions?.length, 2);
+
+  // 3. PayerPaymentMethodsModal SSR displays full NanSplit catalog with Aktif/Nonaktif toggles & Dari NanSplit badges
+  const modalHtml = renderToString(
+    React.createElement(PayerPaymentMethodsModal, {
+      isOpen: true,
+      hub: builtMulti.hubSummary,
+      methodsConfig: {
+        shareToken: token,
+        ownerUid: 'owner_1',
+        staticQrisPayload: qrisPayloadA,
+        qrisMerchantName: 'WARUNG MAKAN',
+        includeQris: true,
+        qrisOptions: builtMulti.hubSummary.qrisOptions,
+        availableQrisAccounts: catalog,
+        enabledQrisIds: ['q_main', 'q_cafe'],
+        availableBankAccounts: sessionWithMultiMethods.bankAccounts,
+        enabledBankIds: ['b1'],
+        availableEWallets: sessionWithMultiMethods.eWallets,
+        enabledWalletIds: ['w1'],
+        bankAccounts: [sessionWithMultiMethods.bankAccounts[0]],
+        eWallets: sessionWithMultiMethods.eWallets,
+        updatedAt: 1796000000000,
+      },
+      onClose: () => {},
+      onSaved: () => {},
+    })
+  );
+  assert.equal(modalHtml.includes('Dari NanSplit'), true);
+  assert.equal(modalHtml.includes('Mandiri'), true, 'Disabled NanSplit bank remains visible to Payer for toggling');
+  assert.equal(modalHtml.includes('QRIS Kopi'), true);
+  assert.equal(modalHtml.includes('Aktif'), true);
+  assert.equal(modalHtml.includes('Nonaktif'), true);
+
+  // 4. Live sync hooks exist in QRIS/Payment Settings modals & PaymentHubPage
+  const rootDir = path.resolve(process.cwd());
+  const qrisModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/QrisSettingsModal.tsx'), 'utf8');
+  const paySettingsSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentSettingsModal.tsx'), 'utf8');
+  const hubPageSrc = fs.readFileSync(path.join(rootDir, 'src/components/PaymentHubPage.tsx'), 'utf8');
+  assert.equal(qrisModalSrc.includes('syncOwnerPaymentCatalogToActiveHubs'), true);
+  assert.equal(paySettingsSrc.includes('syncOwnerPaymentCatalogToActiveHubs'), true);
+  assert.equal(hubPageSrc.includes('subscribePayerMethodsConfig'), true);
+
+  console.log('ALL PRIORITY 2 PAYMENT METHODS INTEGRATION & MULTI-QRIS TESTS PASSED.');
+}
+
+async function runPriority3GeminiOverloadResilienceTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { classifyProofAiError } = await import('../../server');
+  const { ProofAutoVerificationQueue } = await import('../services/paymentHubService');
+  const { PayerPaymentDashboard } = await import('../components/PayerPaymentDashboard');
+
+  // 1. Error classifier correctly classifies 429, 503/504 overload, timeout, quota_exhausted, and auth
+  const rate429 = classifyProofAiError({ status: 429, message: 'RESOURCE_EXHAUSTED retry in 3s' });
+  assert.equal(rate429.code, 'rate_limited');
+  assert.equal(rate429.retryable, true);
+  assert.equal((rate429.retryAfterMs || 0) >= 2500, true);
+
+  const overload503 = classifyProofAiError({ status: 503, message: 'The model is overloaded / high demand' });
+  assert.equal(overload503.code, 'overloaded');
+  assert.equal(overload503.retryable, true);
+
+  const timeoutErr = classifyProofAiError({ name: 'AbortError', message: 'Request timed out' });
+  assert.equal(timeoutErr.code, 'timeout');
+  assert.equal(timeoutErr.retryable, true);
+
+  const quotaDailyErr = classifyProofAiError({ status: 429, message: 'Daily quota exceeded for metric' });
+  assert.equal(quotaDailyErr.code, 'quota_exhausted');
+  assert.equal(quotaDailyErr.retryable, false);
+
+  const auth401 = classifyProofAiError({ status: 401, message: 'API_KEY_INVALID' });
+  assert.equal(auth401.code, 'auth');
+  assert.equal(auth401.retryable, false);
+
+  // 2. Single-flight ProofAutoVerificationQueue.shouldProcessProof deduplication & overload loop prevention
+  const proofAlreadyDone: any = {
+    proofId: 'prf_done_1',
+    memberId: 'mem_2',
+    status: 'approved',
+    aiHintStatus: 'available',
+    verificationReport: { verdict: 'likely_valid', autoApprovedApplied: true },
+  };
+  assert.equal(ProofAutoVerificationQueue.shouldProcessProof(proofAlreadyDone), false);
+
+  const proofOverloadedNeedsManualRetry: any = {
+    proofId: 'prf_retry_1',
+    memberId: 'mem_2',
+    status: 'pending_review',
+    aiHintStatus: 'rate_limited',
+    aiJobState: 'pending_reanalysis',
+    aiRetryCount: 2,
+  };
+  assert.equal(
+    ProofAutoVerificationQueue.shouldProcessProof(proofOverloadedNeedsManualRetry),
+    false,
+    'Auto-queue must NOT spin repeatedly on pending_reanalysis/rate_limited proofs (manual Payer retry only)'
+  );
+
+  const freshProof: any = {
+    proofId: 'prf_fresh_1',
+    memberId: 'mem_2',
+    status: 'pending_review',
+    aiHintStatus: 'not_requested',
+    submittedAt: Date.now() - 30_000,
+  };
+  assert.equal(ProofAutoVerificationQueue.shouldProcessProof(freshProof), true);
+
+  // 3. PayerPaymentDashboard SSR renders retry/reanalysis states clearly while preserving manual approval/rejection
+  const token = 'Tok3n_OverloadUI_' + 'O'.repeat(23);
+  const payerKey = 'Payer_Overload_' + 'K'.repeat(23);
+  const sampleHub: any = {
+    shareToken: token,
+    sessionId: 'sess_ai_1',
+    ownerUid: 'owner_ai',
+    sessionName: 'Test AI Overload',
+    date: '2026-12-02',
+    currency: 'IDR',
+    grandTotal: 100000,
+    isActive: true,
+    payerMemberId: 'mem_1',
+    payerName: 'Adnan',
+    membersSummary: [
+      { memberId: 'mem_1', name: 'Adnan', color: '#4F46E5', finalTotal: 50000, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 50000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [],
+    bankAccounts: [],
+    eWallets: [],
+    hasQris: false,
+    createdAt: 1796000000000,
+    updatedAt: 1796000000000,
+  };
+  const retryingProof: any = {
+    proofId: 'prf_retrying_1',
+    shareToken: token,
+    sessionId: 'sess_ai_1',
+    ownerUid: 'owner_ai',
+    memberId: 'mem_2',
+    memberName: 'Budi',
+    visitorUid: 'vis_budi',
+    slotId: 'slot_1',
+    imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    mimeType: 'image/jpeg',
+    sizeBytes: 35000,
+    payloadSha256: 'c'.repeat(64),
+    status: 'pending_review',
+    aiHintStatus: 'rate_limited',
+    aiJobState: 'retrying_auto',
+    aiRetryCount: 1,
+    submittedAt: 1796000001000,
+  };
+
+  const retryingDashHtml = renderToString(
+    React.createElement(PayerPaymentDashboard, {
+      hub: sampleHub,
+      isHubClosed: false,
+      payerKey,
+      payerAccess: { status: 'authorized', payerKey, visitorUid: 'vis_payer' },
+      proofs: [retryingProof],
+      publicProofRefs: {
+        mem_2: {
+          proofId: retryingProof.proofId,
+          visitorUid: retryingProof.visitorUid,
+          slotId: retryingProof.slotId,
+          status: 'pending_review',
+          submittedAt: retryingProof.submittedAt,
+        },
+      },
+      loadingProofs: false,
+      proofsError: null,
+      selectedMemberId: 'mem_2',
+      memberDetail: {
+        shareToken: token,
+        sessionId: 'sess_ai_1',
+        ownerUid: 'owner_ai',
+        memberId: 'mem_2',
+        memberName: 'Budi',
+        color: '#10B981',
+        isPayer: false,
+        finalTotal: 50000,
+        paymentStatus: 'unpaid',
+        receiptBreakdowns: [],
+        updatedAt: 1796000000000,
+      },
+      loadingDetail: false,
+      detailError: null,
+      onSelectMember: () => {},
+      onRetryMemberDetail: () => {},
+      onOpenReceiptPhoto: () => {},
+      onOpenMethodsModal: () => {},
+      onHubUpdated: () => {},
+      onClosedStateUpdated: () => {},
+      onProofUpdated: () => {},
+      onOpenProofViewer: () => {},
+      onCopyMemberLink: () => {},
+      copiedMemberLink: false,
+    })
+  );
+  assert.equal(retryingDashHtml.includes('Layanan AI sedang sibuk, mencoba kembali otomatis...'), true);
+  assert.equal(retryingDashHtml.includes('Setujui &amp; Tandai LUNAS'), true);
+  assert.equal(retryingDashHtml.includes('Tolak'), true);
+
+  // 4. Verify server.ts Gemini handler avoids returning HTTP 502/503/504/403
+  const rootDir = path.resolve(process.cwd());
+  const serverSrc = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('statusCode: 502'), false);
+  assert.equal(serverSrc.includes('statusCode: 503'), false);
+  assert.equal(serverSrc.includes('statusCode: 504'), false);
+  assert.equal(serverSrc.includes('status(502)'), false);
+  assert.equal(serverSrc.includes('status(503)'), false);
+  assert.equal(serverSrc.includes('status(504)'), false);
+
+  console.log('ALL PRIORITY 3 GEMINI OVERLOAD RESILIENCE & RETRY LIFECYCLE TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -4761,6 +5242,9 @@ Promise.all([
   runPayerAndMemberLinkTests(),
   runDistinctPayerAndMemberDashboardTests(),
   runMemberHubSimplificationTests(),
+  runPriority1BillPreservationTests(),
+  runPriority2PaymentMethodsIntegrationTests(),
+  runPriority3GeminiOverloadResilienceTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

@@ -21,9 +21,7 @@ import {
   onValue as rtdbOnValue,
   type Database,
 } from 'firebase/database';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
-  auth,
   db,
   rtdb,
   firebaseApp,
@@ -82,6 +80,7 @@ import {
   EWalletAccount,
   PayerAccessState,
   PayerHubMethodsConfig,
+  PayerQrisCatalogEntry,
   PaymentStatus,
   ProofAnalysisHistoryEntry,
   ProofReviewStatus,
@@ -89,8 +88,11 @@ import {
   PublicHubMemberSummary,
   PublicHubReceiptMeta,
   PublicMemberPaymentDetail,
+  PublicMemberQrisOption,
   PublicPaymentHubSummary,
   PublicProofRef,
+  PublicQrisOption,
+  SavedQrisAccount,
   TransferProofAiHint,
   TransferProofSubmission,
 } from '../types';
@@ -116,6 +118,8 @@ interface SharedProofStream {
   destroyed: boolean;
 }
 const sharedOwnerProofStreams = new Map<string, SharedProofStream>();
+const inFlightAiProofJobs = new Map<string, Promise<any>>();
+const CLIENT_AI_MAX_AUTO_RETRIES = 2;
 
 function setBoundedCache(cache: Map<string, string>, key: string, val: string, maxEntries = 60) {
   if (cache.has(key)) {
@@ -236,6 +240,8 @@ export function reconcileHubUpdatesIntoSession(params: {
   let nextEWallets = session.eWallets;
   let nextSelectedBankIds = session.selectedBankAccountIds;
   let nextSelectedWalletIds = session.selectedEWalletIds;
+  let nextSelectedQrisIds = session.selectedQrisIds;
+  let nextSelectedQrisId = session.selectedQrisId;
   let nextBankPaymentInfo = session.bankPaymentInfo;
   let nextMerchantQrisPayload = session.merchantQrisPayload;
   let nextMerchantQrisName = session.merchantQrisName;
@@ -277,22 +283,40 @@ export function reconcileHubUpdatesIntoSession(params: {
       const targetWallets = Array.isArray(methodsConfig.eWallets)
         ? methodsConfig.eWallets
         : [];
+      const targetBankIds = Array.isArray(methodsConfig.enabledBankIds)
+        ? methodsConfig.enabledBankIds
+        : targetBanks.map((b) => b.id);
+      const targetWalletIds = Array.isArray(methodsConfig.enabledWalletIds)
+        ? methodsConfig.enabledWalletIds
+        : targetWallets.map((w) => w.id);
+      const targetQrisIds = Array.isArray(methodsConfig.enabledQrisIds)
+        ? methodsConfig.enabledQrisIds
+        : Array.isArray(methodsConfig.qrisOptions)
+          ? methodsConfig.qrisOptions.map((q) => q.id)
+          : undefined;
       const banksChanged =
         JSON.stringify(targetBanks) !== JSON.stringify(session.bankAccounts || []);
       const walletsChanged =
         JSON.stringify(targetWallets) !== JSON.stringify(session.eWallets || []);
       const qrisPayloadNext = methodsConfig.staticQrisPayload || '';
       const qrisNameNext = methodsConfig.qrisMerchantName || session.merchantQrisName;
-      const includeQrisNext = Boolean(methodsConfig.includeQris && qrisPayloadNext);
+      const includeQrisNext = Boolean(methodsConfig.includeQris && (qrisPayloadNext || (targetQrisIds && targetQrisIds.length > 0)));
 
       if (banksChanged) {
         nextBankAccounts = targetBanks;
-        nextSelectedBankIds = targetBanks.map((b) => b.id);
+        nextSelectedBankIds = targetBankIds;
         changed = true;
       }
       if (walletsChanged) {
         nextEWallets = targetWallets;
-        nextSelectedWalletIds = targetWallets.map((w) => w.id);
+        nextSelectedWalletIds = targetWalletIds;
+        changed = true;
+      }
+      if (targetQrisIds && JSON.stringify(targetQrisIds) !== JSON.stringify(session.selectedQrisIds || [])) {
+        nextSelectedQrisIds = targetQrisIds;
+        if (targetQrisIds[0]) {
+          nextSelectedQrisId = targetQrisIds[0];
+        }
         changed = true;
       }
       if (banksChanged || walletsChanged) {
@@ -329,6 +353,16 @@ export function reconcileHubUpdatesIntoSession(params: {
         nextEWallets = targetWallets;
         nextSelectedWalletIds = targetWallets.map((w) => w.id);
         changed = true;
+      }
+      if (Array.isArray(hubSummary.qrisOptions)) {
+        const targetQrisIds = hubSummary.qrisOptions.map((q) => q.id);
+        if (JSON.stringify(targetQrisIds) !== JSON.stringify(session.selectedQrisIds || [])) {
+          nextSelectedQrisIds = targetQrisIds;
+          if (targetQrisIds[0]) {
+            nextSelectedQrisId = targetQrisIds[0];
+          }
+          changed = true;
+        }
       }
       if (banksChanged || walletsChanged) {
         nextBankPaymentInfo = StorageService.formatPaymentSummary(
@@ -383,6 +417,8 @@ export function reconcileHubUpdatesIntoSession(params: {
       eWallets: nextEWallets,
       selectedBankAccountIds: nextSelectedBankIds,
       selectedEWalletIds: nextSelectedWalletIds,
+      selectedQrisIds: nextSelectedQrisIds,
+      selectedQrisId: nextSelectedQrisId,
       bankPaymentInfo: nextBankPaymentInfo,
       merchantQrisPayload: nextMerchantQrisPayload,
       merchantQrisName: nextMerchantQrisName,
@@ -800,6 +836,18 @@ export function parsePublicHubSummaryFromRestFields(
     eWallets: Array.isArray(raw.eWallets) ? raw.eWallets : [],
     hasQris: Boolean(raw.hasQris),
     qrisMerchantName: typeof raw.qrisMerchantName === 'string' ? raw.qrisMerchantName : null,
+    ...(Array.isArray(raw.qrisOptions)
+      ? {
+          qrisOptions: raw.qrisOptions
+            .filter((q: any) => q && typeof q === 'object' && typeof q.id === 'string')
+            .slice(0, 10)
+            .map((q: any) => ({
+              id: String(q.id),
+              name: typeof q.name === 'string' ? q.name : 'QRIS',
+              ...(typeof q.merchantName === 'string' ? { merchantName: q.merchantName } : {}),
+            })),
+        }
+      : {}),
     createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
   };
@@ -837,6 +885,25 @@ export function parseMemberDetailFromRestFields(
     finalTotal: typeof raw.finalTotal === 'number' && Number.isFinite(raw.finalTotal) ? raw.finalTotal : 0,
     paymentStatus: raw.paymentStatus || 'unpaid',
     qrisPayload: typeof raw.qrisPayload === 'string' ? raw.qrisPayload : null,
+    ...(Array.isArray(raw.qrisOptions)
+      ? {
+          qrisOptions: raw.qrisOptions
+            .filter(
+              (q: any) =>
+                q &&
+                typeof q === 'object' &&
+                typeof q.qrisId === 'string' &&
+                typeof q.payload === 'string'
+            )
+            .slice(0, 10)
+            .map((q: any) => ({
+              qrisId: String(q.qrisId),
+              name: typeof q.name === 'string' ? q.name : 'QRIS',
+              ...(typeof q.merchantName === 'string' ? { merchantName: q.merchantName } : {}),
+              payload: String(q.payload),
+            })),
+        }
+      : {}),
     receiptBreakdowns: Array.isArray(raw.receiptBreakdowns) ? raw.receiptBreakdowns : [],
     totalItemSubtotal:
       typeof raw.totalItemSubtotal === 'number' && Number.isFinite(raw.totalItemSubtotal)
@@ -1495,9 +1562,10 @@ async function writePublicProofRefBestEffort(params: {
   try {
     const activeRtdb = await resolveActiveRtdb();
     const path = `hub_proof_refs/${ownerUid}/${shareToken}/${memberId}`;
+    const publicUser = FirebaseService.getPublicHubAuthUser();
     const token =
       params.idToken ??
-      (auth.currentUser ? await auth.currentUser.getIdToken(false).catch(() => null) : null);
+      (publicUser ? await publicUser.getIdToken(false).catch(() => null) : null);
 
     if (token && cachedActiveRtdbUrl) {
       try {
@@ -2356,6 +2424,7 @@ export function diagnosePaymentHubCreateRules(
     'payerMemberId',
     'payerName',
     'qrisMerchantName',
+    'qrisOptions',
     'preGlobalGrandTotal',
     'receiptDiscountTotal',
     'globalDiscount',
@@ -2899,6 +2968,7 @@ export function diagnosePaymentHubCreateRules(
   const detailAllowed = [
     ...detailReq,
     'qrisPayload',
+    'qrisOptions',
     'totalItemSubtotal',
     'totalTax',
     'totalService',
@@ -3106,6 +3176,75 @@ export function validateHubPayloadsLocally(
   return report.failedValidators.map((f) => `${f.validator} (${f.path}): ${f.reason}`);
 }
 
+export function buildSanitizedQrisCatalogEntries(
+  accounts: Array<SavedQrisAccount | PayerQrisCatalogEntry>,
+  legacyPayload?: string | null,
+  legacyName?: string | null
+): PayerQrisCatalogEntry[] {
+  const seen = new Set<string>();
+  const out: PayerQrisCatalogEntry[] = [];
+  for (let i = 0; i < (accounts || []).length && out.length < 15; i++) {
+    const raw = accounts[i];
+    if (!raw || typeof raw.payload !== 'string' || !raw.payload.trim()) continue;
+    const payload = raw.payload.trim().slice(0, 1024);
+    const id = sanitizeDocId(raw.id, `qris_${i + 1}`, 80);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const name = nonEmptyBounded(raw.name || raw.merchantName, `QRIS ${i + 1}`, 120);
+    const merchantName = optionalNonEmptyStr(raw.merchantName, 120) || name;
+    out.push({
+      id,
+      name,
+      merchantName,
+      payload,
+      ...(typeof raw.isDefault === 'boolean' ? { isDefault: raw.isDefault } : {}),
+    });
+  }
+  if (out.length === 0 && typeof legacyPayload === 'string' && legacyPayload.trim()) {
+    const cleanPayload = legacyPayload.trim().slice(0, 1024);
+    const cleanName = nonEmptyBounded(legacyName, 'QRIS Utama', 120);
+    out.push({
+      id: 'qris_default',
+      name: cleanName,
+      merchantName: cleanName,
+      payload: cleanPayload,
+      isDefault: true,
+    });
+  }
+  return out;
+}
+
+export function buildPublicQrisOptionsFromCatalog(
+  entries: PayerQrisCatalogEntry[]
+): PublicQrisOption[] {
+  return entries.slice(0, 10).map((q) => ({
+    id: q.id,
+    name: q.name,
+    ...(q.merchantName ? { merchantName: q.merchantName } : {}),
+  }));
+}
+
+export function buildMemberQrisOptionsForAmount(
+  activeEntries: PayerQrisCatalogEntry[],
+  amount: number,
+  isPayer: boolean
+): PublicMemberQrisOption[] {
+  if (isPayer || !Number.isFinite(amount) || amount <= 0) return [];
+  const options: PublicMemberQrisOption[] = [];
+  for (const entry of activeEntries.slice(0, 10)) {
+    const res = generateMemberPaymentQris(entry.payload, amount);
+    if (res.success && res.payload && res.payload.length <= 1024) {
+      options.push({
+        qrisId: entry.id,
+        name: entry.name,
+        ...(entry.merchantName ? { merchantName: entry.merchantName } : {}),
+        payload: res.payload,
+      });
+    }
+  }
+  return options;
+}
+
 export function buildHubAndDetailPayloads(
   session: BillSession,
   ownerUid: string,
@@ -3185,7 +3324,15 @@ export function buildHubAndDetailPayloads(
     ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
   }));
 
-  const hasQris = Boolean(methods.includeQris && methods.qrisPayload);
+  const activeQrisEntries = methods.includeQris
+    ? buildSanitizedQrisCatalogEntries(
+        methods.activeQrisAccounts || [],
+        methods.qrisPayload,
+        methods.qrisName || session.merchantQrisName
+      )
+    : [];
+  const qrisOptions = buildPublicQrisOptionsFromCatalog(activeQrisEntries);
+  const hasQris = Boolean(methods.includeQris && activeQrisEntries.length > 0);
   const safeLocation = optionalNonEmptyStr(session.location, 200);
   const safePayerMemberId = session.payerMemberId
     ? (() => {
@@ -3196,7 +3343,14 @@ export function buildHubAndDetailPayloads(
     : undefined;
   const safePayerName = optionalNonEmptyStr(payerMember?.name, 100);
   const safeQrisMerchantName = hasQris
-    ? boundedStr(methods.qrisName || session.merchantQrisName, 'QRIS', 120)
+    ? boundedStr(
+        activeQrisEntries[0]?.merchantName ||
+          activeQrisEntries[0]?.name ||
+          methods.qrisName ||
+          session.merchantQrisName,
+        'QRIS',
+        120
+      )
     : undefined;
 
   const hubSummary: PublicPaymentHubSummary = {
@@ -3221,6 +3375,7 @@ export function buildHubAndDetailPayloads(
     eWallets,
     hasQris,
     ...(safeQrisMerchantName ? { qrisMerchantName: safeQrisMerchantName } : {}),
+    ...(qrisOptions.length > 0 ? { qrisOptions } : {}),
     createdAt: finitePositiveInt(existingCreatedAt || session.paymentHub?.publishedAt, now),
     updatedAt: now,
   };
@@ -3286,10 +3441,15 @@ export function buildHubAndDetailPayloads(
       };
     });
 
+    const memberAmount = finiteRoundedNonNeg(m.finalTotal);
+    const memberQrisOptions = hasQris
+      ? buildMemberQrisOptionsForAmount(activeQrisEntries, memberAmount, Boolean(m.isPayer))
+      : [];
     const safeQris =
-      hasQris && typeof m.qrisPayload === 'string' && m.qrisPayload.length > 0 && m.qrisPayload.length <= 1024
+      memberQrisOptions[0]?.payload ||
+      (hasQris && typeof m.qrisPayload === 'string' && m.qrisPayload.length > 0 && m.qrisPayload.length <= 1024
         ? m.qrisPayload
-        : undefined;
+        : undefined);
 
     return {
       shareToken,
@@ -3301,9 +3461,10 @@ export function buildHubAndDetailPayloads(
       isPayer: Boolean(m.isPayer),
       preGlobalTotal: finiteRoundedNonNeg(m.preGlobalTotal),
       globalDiscountShare: finiteRoundedNonNeg(m.globalDiscountShare),
-      finalTotal: finiteRoundedNonNeg(m.finalTotal),
+      finalTotal: memberAmount,
       paymentStatus: normalizePaymentStatus(m.paymentStatus),
       ...(safeQris ? { qrisPayload: safeQris } : {}),
+      ...(memberQrisOptions.length > 0 ? { qrisOptions: memberQrisOptions } : {}),
       receiptBreakdowns: safeBreakdowns,
       totalItemSubtotal: finiteNonNeg(m.totalItemSubtotal),
       totalTax: finiteNonNeg(m.totalTax),
@@ -4077,21 +4238,79 @@ export const PaymentHubService = {
 
       options?.onStage?.('Mengaktifkan akses Payer khusus...');
       const resolvedMethodsSnapshot = StorageService.resolveSessionPaymentMethods(sessionWithHub);
+      const allOwnerQris = buildSanitizedQrisCatalogEntries(
+        StorageService.getQrisAccounts(),
+        resolvedMethodsSnapshot.qrisPayload,
+        hubSummary.qrisMerchantName
+      );
+      // Merge any active QRIS entries from resolvedMethodsSnapshot if not in catalog
+      const qrisCatalogIds = new Set(allOwnerQris.map((q) => q.id));
+      for (const act of resolvedMethodsSnapshot.activeQrisAccounts || []) {
+        const sanitized = buildSanitizedQrisCatalogEntries([act]);
+        if (sanitized[0] && !qrisCatalogIds.has(sanitized[0].id) && allOwnerQris.length < 15) {
+          allOwnerQris.push(sanitized[0]);
+          qrisCatalogIds.add(sanitized[0].id);
+        }
+      }
+      const allOwnerBanks: BankAccount[] = StorageService.getBankAccounts()
+        .slice(0, 10)
+        .map((b, idx) => ({
+          id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
+          bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
+          accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
+          accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
+          ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
+        }));
+      for (const b of hubSummary.bankAccounts) {
+        if (!allOwnerBanks.some((ob) => ob.id === b.id) && allOwnerBanks.length < 10) {
+          allOwnerBanks.push(b);
+        }
+      }
+      const allOwnerWallets: EWalletAccount[] = StorageService.getEWallets()
+        .slice(0, 10)
+        .map((w, idx) => ({
+          id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
+          walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
+          accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
+          accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
+          ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
+        }));
+      for (const w of hubSummary.eWallets) {
+        if (!allOwnerWallets.some((ow) => ow.id === w.id) && allOwnerWallets.length < 10) {
+          allOwnerWallets.push(w);
+        }
+      }
+      const enabledQrisIds = hubSummary.hasQris
+        ? (hubSummary.qrisOptions && hubSummary.qrisOptions.length > 0
+            ? hubSummary.qrisOptions.map((q) => q.id)
+            : allOwnerQris[0]
+              ? [allOwnerQris[0].id]
+              : [])
+        : [];
       const payerStaticQris =
         resolvedMethodsSnapshot.qrisPayload &&
         resolvedMethodsSnapshot.qrisPayload.length <= 1024
           ? resolvedMethodsSnapshot.qrisPayload
-          : null;
-      const payerConfigPayload: PayerHubMethodsConfig = {
+          : allOwnerQris.find((q) => enabledQrisIds.includes(q.id))?.payload ||
+            allOwnerQris[0]?.payload ||
+            null;
+      const payerConfigPayload: PayerHubMethodsConfig = sanitizeForFirestore({
         shareToken,
         ownerUid: user.uid,
         staticQrisPayload: payerStaticQris,
-        qrisMerchantName: hubSummary.qrisMerchantName || null,
-        includeQris: Boolean(resolvedMethodsSnapshot.includeQris && payerStaticQris),
+        qrisMerchantName: hubSummary.qrisMerchantName || allOwnerQris[0]?.merchantName || null,
+        includeQris: Boolean(hubSummary.hasQris),
+        qrisOptions: hubSummary.qrisOptions || [],
+        availableQrisAccounts: allOwnerQris,
+        enabledQrisIds,
+        availableBankAccounts: allOwnerBanks,
+        enabledBankIds: hubSummary.bankAccounts.map((b) => b.id),
+        availableEWallets: allOwnerWallets,
+        enabledWalletIds: hubSummary.eWallets.map((w) => w.id),
         bankAccounts: hubSummary.bankAccounts,
         eWallets: hubSummary.eWallets,
         updatedAt: now,
-      };
+      });
 
       const payerCredentialWrites: FirestoreRestCommitWrite[] = [
         {
@@ -4790,7 +5009,7 @@ export const PaymentHubService = {
     shareToken: string,
     memberId: string
   ): Promise<TransferProofSubmission | null> {
-    const currentUser = auth.currentUser;
+    const currentUser = FirebaseService.getPublicHubAuthUser();
     if (!currentUser || !ownerUid || !shareToken || !memberId) {
       return null;
     }
@@ -4912,13 +5131,13 @@ export const PaymentHubService = {
         .catch(() => {});
     };
 
-    const initialUid = visitorUidOverride || auth.currentUser?.uid || '';
+    const initialUid = visitorUidOverride || FirebaseService.getPublicHubAuthUser()?.uid || '';
     if (initialUid) {
       attachForUid(initialUid);
     }
     if (!visitorUidOverride) {
       try {
-        unsubscribeAuth = onAuthStateChanged(auth, (u) => {
+        unsubscribeAuth = FirebaseService.subscribePublicHubAuth((u) => {
           if (u?.uid) {
             attachForUid(u.uid);
           }
@@ -4990,184 +5209,251 @@ export const PaymentHubService = {
     reportSignature: string | null;
   }> {
     const { shareToken, proof, hub, memberDetail } = params;
-    const imageBase64 = proof.imageDataUrl || '';
-    if (!imageBase64.startsWith('data:image/jpeg;base64,')) {
-      throw new Error('Gambar bukti transfer tidak tersedia untuk diperiksa AI.');
+    const jobKey = `visitor:${proof.ownerUid}:${shareToken}:${proof.proofId}`;
+    const inFlight = inFlightAiProofJobs.get(jobKey);
+    if (inFlight) {
+      return inFlight;
     }
 
-    const receiptDates = Array.from(
-      new Set(
-        (hub.receiptsMeta || [])
-          .map((r) => (typeof r.date === 'string' ? r.date.trim() : ''))
-          .filter(Boolean)
-      )
-    );
-    const billDates = Array.from(
-      new Set(
-        [hub.date, ...receiptDates]
-          .map((d) => (typeof d === 'string' ? d.trim() : ''))
-          .filter(Boolean)
-      )
-    );
+    if (proof.aiHintStatus === 'available' && proof.verificationReport) {
+      return {
+        report: proof.verificationReport,
+        aiHint: proof.aiHint || null,
+        verificationReportJson: proof.verificationReportJson || null,
+        reportSignature: proof.reportSignature || null,
+      };
+    }
 
-    const persistVisitorAiPatchToRtdb = async (patch: Record<string, any>) => {
-      try {
-        const activeRtdb = await resolveActiveRtdb();
-        const rtdbPath = `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
-        const slotRef = rtdbRef(activeRtdb, rtdbPath);
-        const idToken = await FirebaseService.getIdToken().catch(() => null);
-
-        const writePatch = async (payload: Record<string, any>) => {
-          if (idToken && cachedActiveRtdbUrl) {
-            try {
-              await rtdbRestPatchJson({
-                rtdbBaseUrl: cachedActiveRtdbUrl,
-                path: rtdbPath,
-                payload,
-                idToken,
-                timeoutMs: 8000,
-                stageLabel: 'menyimpan hasil pemeriksaan AI',
-              });
-              return;
-            } catch (restErr: any) {
-              if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
-                throw restErr;
-              }
-            }
-          }
-          await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan hasil pemeriksaan AI');
-        };
-
-        const outcome = await patchProofAiMetadataWithFallback({
-          fullPatch: patch,
-          writePatch,
-        });
-        if (outcome.persisted === 'legacy') {
-          console.warn(
-            '[PaymentHub] Aturan RTDB belum mendukung verificationReportJson; ringkasan aiHint pengunjung tetap disimpan.'
-          );
-        } else if (outcome.persisted === 'none' && outcome.error) {
-          console.warn(
-            '[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:',
-            (outcome.error as any)?.message || outcome.error
-          );
-        }
-      } catch (rtdbErr: any) {
-        console.warn('[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:', rtdbErr?.message || rtdbErr);
+    const task = (async () => {
+      const imageBase64 = proof.imageDataUrl || '';
+      if (!imageBase64.startsWith('data:image/jpeg;base64,')) {
+        throw new Error('Gambar bukti transfer tidak tersedia untuk diperiksa AI.');
       }
-    };
 
-    const headers = await getVisitorAuthHeaders({ 'Content-Type': 'application/json' });
-    let resp: Response;
-    let data: any = {};
-    try {
-      resp = await fetchWithTimeout(
-        '/api/payment-hub/visitor-verify-proof',
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            proofId: proof.proofId,
-            shareToken,
-            sessionId: hub.sessionId,
-            ownerUid: hub.ownerUid,
-            memberId: proof.memberId,
-            imageBase64,
-            mimeType: 'image/jpeg',
-            currency: hub.currency || 'IDR',
-            expectedAmount: Math.max(0, Math.round(memberDetail.finalTotal || 0)),
-            userConsented: true,
-            context: {
-              memberName: memberDetail.memberName || proof.memberName,
-              sessionName: hub.sessionName,
-              billDates,
-              billCreatedAt: hub.createdAt || hub.date,
-              receiptDates,
-              senderNote: proof.senderNote || undefined,
-              payerName: hub.payerName || undefined,
-              qrisMerchantName: hub.qrisMerchantName || undefined,
-              bankAccounts: hub.bankAccounts || [],
-              eWallets: hub.eWallets || [],
-              currentProofId: proof.proofId,
-            },
-          }),
-        },
-        55000,
-        'pemeriksaan AI bukti transfer'
+      const receiptDates = Array.from(
+        new Set(
+          (hub.receiptsMeta || [])
+            .map((r) => (typeof r.date === 'string' ? r.date.trim() : ''))
+            .filter(Boolean)
+        )
+      );
+      const billDates = Array.from(
+        new Set(
+          [hub.date, ...receiptDates]
+            .map((d) => (typeof d === 'string' ? d.trim() : ''))
+            .filter(Boolean)
+        )
       );
 
-      const rawBody = await resp.text();
-      if (rawBody) {
+      const persistVisitorAiPatchToRtdb = async (patch: Record<string, any>) => {
         try {
-          data = JSON.parse(rawBody);
-        } catch {
-          throw new Error(`Respons pemeriksaan AI tidak valid (HTTP ${resp.status}).`);
+          const activeRtdb = await resolveActiveRtdb();
+          const rtdbPath = `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+          const slotRef = rtdbRef(activeRtdb, rtdbPath);
+          const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+
+          const writePatch = async (payload: Record<string, any>) => {
+            if (idToken && cachedActiveRtdbUrl) {
+              try {
+                await rtdbRestPatchJson({
+                  rtdbBaseUrl: cachedActiveRtdbUrl,
+                  path: rtdbPath,
+                  payload,
+                  idToken,
+                  timeoutMs: 8000,
+                  stageLabel: 'menyimpan hasil pemeriksaan AI',
+                });
+                return;
+              } catch (restErr: any) {
+                if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+                  throw restErr;
+                }
+              }
+            }
+            await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan hasil pemeriksaan AI');
+          };
+
+          const outcome = await patchProofAiMetadataWithFallback({
+            fullPatch: patch,
+            writePatch,
+          });
+          if (outcome.persisted === 'legacy') {
+            console.warn(
+              '[PaymentHub] Aturan RTDB belum mendukung verificationReportJson; ringkasan aiHint pengunjung tetap disimpan.'
+            );
+          } else if (outcome.persisted === 'none' && outcome.error) {
+            console.warn(
+              '[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:',
+              (outcome.error as any)?.message || outcome.error
+            );
+          }
+        } catch (rtdbErr: any) {
+          console.warn('[PaymentHub] Gagal menyimpan hasil AI pengunjung ke RTDB:', rtdbErr?.message || rtdbErr);
+        }
+      };
+
+      const headers = await getVisitorAuthHeaders({ 'Content-Type': 'application/json' });
+      const requestBody = JSON.stringify({
+        proofId: proof.proofId,
+        shareToken,
+        sessionId: hub.sessionId,
+        ownerUid: hub.ownerUid,
+        memberId: proof.memberId,
+        imageBase64,
+        mimeType: 'image/jpeg',
+        currency: hub.currency || 'IDR',
+        expectedAmount: Math.max(0, Math.round(memberDetail.finalTotal || 0)),
+        userConsented: true,
+        context: {
+          memberName: memberDetail.memberName || proof.memberName,
+          sessionName: hub.sessionName,
+          billDates,
+          billCreatedAt: hub.createdAt || hub.date,
+          receiptDates,
+          senderNote: proof.senderNote || undefined,
+          payerName: hub.payerName || undefined,
+          qrisMerchantName: hub.qrisMerchantName || undefined,
+          bankAccounts: hub.bankAccounts || [],
+          eWallets: hub.eWallets || [],
+          currentProofId: proof.proofId,
+        },
+      });
+
+      await persistVisitorAiPatchToRtdb({
+        aiJobState: 'analyzing',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+        aiLastError: null,
+      });
+
+      let data: any = {};
+      let lastRespStatus = 0;
+      let lastErrMsg = '';
+
+      for (let attempt = 0; attempt <= CLIENT_AI_MAX_AUTO_RETRIES; attempt++) {
+        try {
+          const resp = await fetchWithTimeout(
+            '/api/payment-hub/visitor-verify-proof',
+            { method: 'POST', headers, body: requestBody },
+            55000,
+            'pemeriksaan AI bukti transfer'
+          );
+          lastRespStatus = resp.status;
+          const rawBody = await resp.text();
+          if (rawBody) {
+            try {
+              data = JSON.parse(rawBody);
+            } catch {
+              data = {};
+              lastErrMsg = `Respons pemeriksaan AI tidak valid (HTTP ${resp.status}).`;
+            }
+          }
+          if (resp.ok && data?.success && data?.verificationReport) {
+            break;
+          }
+          const isRateLimit = resp.status === 429 || data?.errorCode === 'rate_limited';
+          const isQuotaFatal = data?.errorCode === 'quota_exhausted' || data?.errorCode === 'auth' || data?.errorCode === 'missing_key';
+          const retryable = !isQuotaFatal && resp.status !== 400 && resp.status !== 401 && Boolean(data?.retryable ?? (isRateLimit || resp.status >= 500));
+          lastErrMsg = data?.error || `Pemeriksaan AI bukti transfer belum tersedia (HTTP ${resp.status}).`;
+
+          if (!retryable || attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            await persistVisitorAiPatchToRtdb({
+              aiHintStatus: isRateLimit || isQuotaFatal ? 'rate_limited' : 'unavailable',
+              aiLastError: lastErrMsg.slice(0, 300),
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            });
+            throw new Error(lastErrMsg);
+          }
+
+          const waitMs = Math.min(
+            10000,
+            Math.max(1500, Number(data?.retryAfterMs) || 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500))
+          );
+          await persistVisitorAiPatchToRtdb({
+            aiHintStatus: isRateLimit ? 'rate_limited' : 'unavailable',
+            aiLastError: lastErrMsg.slice(0, 300),
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: Date.now() + waitMs,
+          });
+          await new Promise((r) => setTimeout(r, waitMs));
+        } catch (networkErr: any) {
+          if (lastErrMsg && networkErr?.message === lastErrMsg) {
+            throw networkErr;
+          }
+          lastErrMsg = networkErr?.message || 'Gagal terhubung ke layanan AI verifikasi bukti.';
+          if (attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            await persistVisitorAiPatchToRtdb({
+              aiHintStatus: lastRespStatus === 429 ? 'rate_limited' : 'unavailable',
+              aiLastError: lastErrMsg.slice(0, 300),
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            });
+            throw new Error(lastErrMsg);
+          }
+          const waitMs = 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500);
+          await persistVisitorAiPatchToRtdb({
+            aiHintStatus: 'unavailable',
+            aiLastError: lastErrMsg.slice(0, 300),
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: Date.now() + waitMs,
+          });
+          await new Promise((r) => setTimeout(r, waitMs));
         }
       }
-    } catch (networkErr: any) {
-      const errMsg =
-        networkErr?.message || 'Gagal terhubung ke layanan AI verifikasi bukti.';
-      await persistVisitorAiPatchToRtdb({
-        aiHintStatus: 'unavailable',
-        aiLastError: errMsg.slice(0, 300),
-      });
-      throw new Error(errMsg);
+
+      const report = data.verificationReport as ProofVerificationReport;
+      const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
+      const reportJson =
+        typeof data.verificationReportJson === 'string' &&
+        data.verificationReportJson.length > 0 &&
+        data.verificationReportJson.length <= 45000
+          ? data.verificationReportJson
+          : null;
+      const reportSignature =
+        typeof data.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+          ? data.reportSignature
+          : null;
+
+      const rtdbPatch: Record<string, any> = {
+        aiHintStatus: 'available',
+        aiHint: sanitizedHint,
+        aiLastError: null,
+        aiJobState: 'completed',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+        ...(reportJson ? { verificationReportJson: reportJson } : {}),
+        ...(reportSignature && reportJson ? { reportSignature } : {}),
+      };
+      await persistVisitorAiPatchToRtdb(rtdbPatch);
+
+      await ReceiptImageStore.saveProofVerificationReport(
+        proof.ownerUid,
+        shareToken,
+        proof.proofId,
+        report
+      ).catch(() => {});
+
+      return {
+        report,
+        aiHint: sanitizedHint,
+        verificationReportJson: reportJson,
+        reportSignature,
+      };
+    })();
+
+    inFlightAiProofJobs.set(jobKey, task);
+    try {
+      return await task;
+    } finally {
+      if (inFlightAiProofJobs.get(jobKey) === task) {
+        inFlightAiProofJobs.delete(jobKey);
+      }
     }
-
-    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
-      const errMsg = data?.error || 'Kuota pemeriksaan AI sementara tercapai.';
-      await persistVisitorAiPatchToRtdb({
-        aiHintStatus: 'rate_limited',
-        aiLastError: errMsg.slice(0, 300),
-      });
-      throw new Error(errMsg);
-    }
-
-    if (!resp.ok || !data?.success || !data?.verificationReport) {
-      const errMsg =
-        data?.error || `Pemeriksaan AI bukti transfer belum tersedia (HTTP ${resp.status}).`;
-      await persistVisitorAiPatchToRtdb({
-        aiHintStatus: 'unavailable',
-        aiLastError: errMsg.slice(0, 300),
-      });
-      throw new Error(errMsg);
-    }
-
-    const report = data.verificationReport as ProofVerificationReport;
-    const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
-    const reportJson =
-      typeof data.verificationReportJson === 'string' &&
-      data.verificationReportJson.length > 0 &&
-      data.verificationReportJson.length <= 45000
-        ? data.verificationReportJson
-        : null;
-    const reportSignature =
-      typeof data.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
-        ? data.reportSignature
-        : null;
-
-    const rtdbPatch: Record<string, any> = {
-      aiHintStatus: 'available',
-      aiHint: sanitizedHint,
-      aiLastError: null,
-      ...(reportJson ? { verificationReportJson: reportJson } : {}),
-      ...(reportSignature && reportJson ? { reportSignature } : {}),
-    };
-    await persistVisitorAiPatchToRtdb(rtdbPatch);
-
-    await ReceiptImageStore.saveProofVerificationReport(
-      proof.ownerUid,
-      shareToken,
-      proof.proofId,
-      report
-    ).catch(() => {});
-
-    return {
-      report,
-      aiHint: sanitizedHint,
-      verificationReportJson: reportJson,
-      reportSignature,
-    };
   },
 
   // Owner: normalize RTDB proofs tree in parallel with cached local reports, memoized verificationReportJson & images
@@ -5548,6 +5834,7 @@ export const PaymentHubService = {
       eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
     };
     otherProofs?: TransferProofSubmission[];
+    onStatusChange?: (partial: Partial<TransferProofSubmission>) => void;
   }): Promise<TransferProofSubmission> {
     const {
       ownerUid,
@@ -5558,286 +5845,396 @@ export const PaymentHubService = {
       trigger = 'auto',
       sessionContext,
       otherProofs = [],
+      onStatusChange,
     } = params;
     const user = FirebaseService.getCurrentUser();
     if (!user || user.uid !== ownerUid) {
       throw new Error('Hanya pemilik yang dapat menjalankan analisa AI.');
     }
-    const imageBase64 = this.getCachedProofImageDataUrl(proof);
-    if (!imageBase64) {
-      throw new Error('Data gambar bukti tidak tersedia di memori.');
+
+    if (trigger !== 'manual_retry' && proof.aiHintStatus === 'available' && proof.verificationReport) {
+      return proof;
     }
 
-    const otherProofSummaries = await Promise.all(
-      otherProofs
-        .filter((p) => p.proofId !== proof.proofId)
-        .slice(0, 25)
-        .map(async (p) => {
-          const cachedRep =
-            p.verificationReport ||
-            (await ReceiptImageStore.getProofVerificationReport(ownerUid, shareToken, p.proofId).catch(
-              () => null
-            ));
-          return {
-            proofId: p.proofId,
-            memberId: p.memberId,
-            memberName: p.memberName,
-            payloadSha256: p.payloadSha256,
-            transactionReference:
-              cachedRep?.extracted?.transactionReference ||
-              cachedRep?.extracted?.referenceNumber ||
-              cachedRep?.extracted?.transactionId ||
-              null,
-            submittedAt: p.submittedAt,
-          };
-        })
-    );
+    const jobKey = `owner:${ownerUid}:${shareToken}:${proof.proofId}`;
+    const existingJob = inFlightAiProofJobs.get(jobKey);
+    if (existingJob) {
+      return existingJob;
+    }
 
-    const persistAiStatusToRtdb = async (
-      statusToWrite: TransferProofSubmission['aiHintStatus'],
-      hintToWrite: TransferProofAiHint | null,
-      reportJsonToWrite?: string | null,
-      signatureToWrite?: string | null,
-      aiLastErrorToWrite?: string | null
-    ): Promise<void> => {
-      const activeRtdb = await resolveActiveRtdb().catch((err) => {
-        console.warn('[PaymentHub] Gagal resolve RTDB untuk catatan AI:', err?.message || err);
-        return null;
-      });
-      if (!activeRtdb) return;
-
-      const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
-      const slotRef = rtdbRef(activeRtdb, rtdbPath);
-      const idToken = await FirebaseService.getIdToken().catch(() => null);
-
-      const patch: Record<string, any> = {
-        aiHintStatus: statusToWrite,
-        aiHint: hintToWrite,
-        aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
-      };
-      if (typeof reportJsonToWrite === 'string' && reportJsonToWrite.length > 0 && reportJsonToWrite.length <= 45000) {
-        patch.verificationReportJson = reportJsonToWrite;
-      }
-      if (typeof signatureToWrite === 'string' && /^[a-f0-9]{64}$/.test(signatureToWrite) && patch.verificationReportJson) {
-        patch.reportSignature = signatureToWrite;
+    const task = (async (): Promise<TransferProofSubmission> => {
+      const imageBase64 = this.getCachedProofImageDataUrl(proof);
+      if (!imageBase64) {
+        throw new Error('Data gambar bukti tidak tersedia di memori.');
       }
 
-      const writePatch = async (payload: Record<string, any>) => {
-        if (idToken && cachedActiveRtdbUrl) {
-          try {
-            await rtdbRestPatchJson({
-              rtdbBaseUrl: cachedActiveRtdbUrl,
-              path: rtdbPath,
-              payload,
-              idToken,
-              timeoutMs: 8000,
-              stageLabel: 'menyimpan catatan AI ke RTDB',
-            });
-            return;
-          } catch (restErr: any) {
-            if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
-              throw restErr;
+      const otherProofSummaries = await Promise.all(
+        otherProofs
+          .filter((p) => p.proofId !== proof.proofId)
+          .slice(0, 25)
+          .map(async (p) => {
+            const cachedRep =
+              p.verificationReport ||
+              (await ReceiptImageStore.getProofVerificationReport(ownerUid, shareToken, p.proofId).catch(
+                () => null
+              ));
+            return {
+              proofId: p.proofId,
+              memberId: p.memberId,
+              memberName: p.memberName,
+              payloadSha256: p.payloadSha256,
+              transactionReference:
+                cachedRep?.extracted?.transactionReference ||
+                cachedRep?.extracted?.referenceNumber ||
+                cachedRep?.extracted?.transactionId ||
+                null,
+              submittedAt: p.submittedAt,
+            };
+          })
+      );
+
+      const persistAiStatusToRtdb = async (
+        statusToWrite: TransferProofSubmission['aiHintStatus'],
+        hintToWrite: TransferProofAiHint | null,
+        reportJsonToWrite?: string | null,
+        signatureToWrite?: string | null,
+        aiLastErrorToWrite?: string | null,
+        jobMeta?: {
+          aiJobState?: TransferProofSubmission['aiJobState'];
+          aiRetryCount?: number | null;
+          aiNextRetryAt?: number | null;
+        }
+      ): Promise<void> => {
+        const activeRtdb = await resolveActiveRtdb().catch((err) => {
+          console.warn('[PaymentHub] Gagal resolve RTDB untuk catatan AI:', err?.message || err);
+          return null;
+        });
+        if (!activeRtdb) return;
+
+        const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+        const slotRef = rtdbRef(activeRtdb, rtdbPath);
+        const idToken = await FirebaseService.getIdToken().catch(() => null);
+
+        const patch: Record<string, any> = {
+          aiHintStatus: statusToWrite,
+          aiHint: hintToWrite,
+          aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
+          ...(jobMeta?.aiJobState !== undefined ? { aiJobState: jobMeta.aiJobState } : {}),
+          ...(jobMeta?.aiRetryCount !== undefined ? { aiRetryCount: jobMeta.aiRetryCount } : {}),
+          ...(jobMeta?.aiNextRetryAt !== undefined ? { aiNextRetryAt: jobMeta.aiNextRetryAt } : {}),
+        };
+        if (typeof reportJsonToWrite === 'string' && reportJsonToWrite.length > 0 && reportJsonToWrite.length <= 45000) {
+          patch.verificationReportJson = reportJsonToWrite;
+        }
+        if (typeof signatureToWrite === 'string' && /^[a-f0-9]{64}$/.test(signatureToWrite) && patch.verificationReportJson) {
+          patch.reportSignature = signatureToWrite;
+        }
+
+        const writePatch = async (payload: Record<string, any>) => {
+          if (idToken && cachedActiveRtdbUrl) {
+            try {
+              await rtdbRestPatchJson({
+                rtdbBaseUrl: cachedActiveRtdbUrl,
+                path: rtdbPath,
+                payload,
+                idToken,
+                timeoutMs: 8000,
+                stageLabel: 'menyimpan catatan AI ke RTDB',
+              });
+              return;
+            } catch (restErr: any) {
+              if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+                throw restErr;
+              }
             }
           }
-        }
-        await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+          await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+        };
+
+        await patchProofAiMetadataWithFallback({
+          fullPatch: patch,
+          writePatch,
+        }).catch(() => {});
       };
 
-      const outcome = await patchProofAiMetadataWithFallback({
-        fullPatch: patch,
-        writePatch,
+      const errKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
+      const headers = await getOwnerAuthHeaders({ 'Content-Type': 'application/json' });
+      const requestBody = JSON.stringify({
+        proofId: proof.proofId,
+        shareToken,
+        sessionId: proof.sessionId,
+        ownerUid,
+        memberId: proof.memberId,
+        imageBase64,
+        mimeType: 'image/jpeg',
+        currency,
+        expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
+        userConsented: true,
+        context: {
+          memberName: proof.memberName,
+          sessionName: sessionContext?.sessionName,
+          billDates: sessionContext?.billDates || [],
+          billCreatedAt: sessionContext?.billCreatedAt,
+          receiptDates: sessionContext?.receiptDates || [],
+          dueDate: sessionContext?.dueDate,
+          senderNote: proof.senderNote || undefined,
+          payerName: sessionContext?.payerName,
+          qrisMerchantName: sessionContext?.qrisMerchantName,
+          bankAccounts: sessionContext?.bankAccounts || [],
+          eWallets: sessionContext?.eWallets || [],
+          currentProofId: proof.proofId,
+          otherProofs: otherProofSummaries,
+        },
       });
 
-      if (outcome.persisted === 'legacy') {
-        console.warn(
-          '[PaymentHub] Aturan Realtime Database masih menggunakan skema lama (field verificationReportJson/aiLastError belum terpasang di Firebase Console). Ringkasan aiHint tetap disimpan dan laporan lengkap AI tetap aktif di perangkat pemilik.'
-        );
-      } else if (outcome.persisted === 'none' && outcome.error) {
-        console.warn(
-          '[PaymentHub] Sinkronisasi catatan AI ke RTDB dilewati agar hasil analisis & Auto-Lunas tetap berjalan:',
-          formatPaymentHubError(outcome.error, 'Menyimpan catatan AI')
-        );
-      }
-    };
+      onStatusChange?.({
+        aiInProgress: true,
+        aiJobState: 'analyzing',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+        aiLastError: null,
+      });
 
-    const errKey = `${ownerUid}:${shareToken}:${proof.proofId}`;
+      let data: any = {};
+      let lastRespStatus = 0;
+      let lastErrMsg = '';
 
-    let resp: Response;
-    let data: any = {};
-    try {
-      const headers = await getOwnerAuthHeaders({ 'Content-Type': 'application/json' });
-      resp = await fetchWithTimeout(
-        '/api/payment-hub/analyze-proof-hint',
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            proofId: proof.proofId,
-            shareToken,
-            sessionId: proof.sessionId,
-            ownerUid,
-            memberId: proof.memberId,
-            imageBase64,
-            mimeType: 'image/jpeg',
-            currency,
-            expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
-            userConsented: true,
-            context: {
-              memberName: proof.memberName,
-              sessionName: sessionContext?.sessionName,
-              billDates: sessionContext?.billDates || [],
-              billCreatedAt: sessionContext?.billCreatedAt,
-              receiptDates: sessionContext?.receiptDates || [],
-              dueDate: sessionContext?.dueDate,
-              senderNote: proof.senderNote || undefined,
-              payerName: sessionContext?.payerName,
-              qrisMerchantName: sessionContext?.qrisMerchantName,
-              bankAccounts: sessionContext?.bankAccounts || [],
-              eWallets: sessionContext?.eWallets || [],
-              currentProofId: proof.proofId,
-              otherProofs: otherProofSummaries,
-            },
-          }),
-        },
-        55000,
-        'verifikasi AI bukti transfer'
-      );
-      const rawBody = await resp.text();
-      if (!rawBody) {
-        data = {};
-      } else {
+      for (let attempt = 0; attempt <= CLIENT_AI_MAX_AUTO_RETRIES; attempt++) {
         try {
-          data = JSON.parse(rawBody);
-        } catch {
-          const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim();
-          console.warn(
-            `[AI Proof Verify] Respons non-JSON dari server (HTTP ${resp.status}, content-type=${contentType || 'unknown'}).`
+          const resp = await fetchWithTimeout(
+            '/api/payment-hub/analyze-proof-hint',
+            { method: 'POST', headers, body: requestBody },
+            55000,
+            'verifikasi AI bukti transfer'
           );
-          throw new Error(
-            `Respons server AI tidak valid (HTTP ${resp.status}${
-              contentType ? `, ${contentType}` : ''
-            }). Silakan muat ulang halaman atau klik Coba Lagi Analisis.`
+          lastRespStatus = resp.status;
+          const rawBody = await resp.text();
+          if (rawBody) {
+            try {
+              data = JSON.parse(rawBody);
+            } catch {
+              const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim();
+              lastErrMsg = `Respons server AI tidak valid (HTTP ${resp.status}${
+                contentType ? `, ${contentType}` : ''
+              }). Silakan muat ulang halaman atau klik Coba Lagi Analisis.`;
+              data = {};
+            }
+          }
+
+          if (resp.ok && data?.success) {
+            break;
+          }
+
+          const isRateLimit = resp.status === 429 || data?.errorCode === 'rate_limited';
+          const isFatal =
+            data?.errorCode === 'quota_exhausted' ||
+            data?.errorCode === 'auth' ||
+            data?.errorCode === 'missing_key' ||
+            resp.status === 400 ||
+            resp.status === 401;
+          const retryable = !isFatal && Boolean(data?.retryable ?? (isRateLimit || resp.status >= 500));
+          lastErrMsg =
+            data?.error ||
+            lastErrMsg ||
+            `Analisa AI bukti transfer tidak tersedia (HTTP ${resp.status}).`;
+
+          if (!retryable || attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            const finalStatus: TransferProofSubmission['aiHintStatus'] =
+              isRateLimit || data?.errorCode === 'quota_exhausted' ? 'rate_limited' : 'unavailable';
+            proofErrorCache.set(errKey, lastErrMsg);
+            await persistAiStatusToRtdb(finalStatus, null, null, null, lastErrMsg, {
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            }).catch(() => {});
+            onStatusChange?.({
+              aiInProgress: false,
+              aiHintStatus: finalStatus,
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+              aiLastError: lastErrMsg,
+            });
+            throw new Error(lastErrMsg);
+          }
+
+          const waitMs = Math.min(
+            10000,
+            Math.max(1500, Number(data?.retryAfterMs) || 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500))
           );
+          const nextAt = Date.now() + waitMs;
+          const statusSoFar: TransferProofSubmission['aiHintStatus'] = isRateLimit ? 'rate_limited' : 'unavailable';
+          onStatusChange?.({
+            aiInProgress: true,
+            aiHintStatus: statusSoFar,
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+            aiLastError: lastErrMsg,
+          });
+          await persistAiStatusToRtdb(statusSoFar, null, null, null, lastErrMsg, {
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, waitMs));
+        } catch (networkErr: any) {
+          if (lastErrMsg && networkErr?.message === lastErrMsg) {
+            throw networkErr;
+          }
+          lastErrMsg = networkErr?.message || 'Gagal terhubung ke server AI verifikasi bukti.';
+          if (attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            const finalStatus: TransferProofSubmission['aiHintStatus'] =
+              lastRespStatus === 429 ? 'rate_limited' : 'unavailable';
+            proofErrorCache.set(errKey, lastErrMsg);
+            await persistAiStatusToRtdb(finalStatus, null, null, null, lastErrMsg, {
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            }).catch(() => {});
+            onStatusChange?.({
+              aiInProgress: false,
+              aiHintStatus: finalStatus,
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+              aiLastError: lastErrMsg,
+            });
+            throw new Error(lastErrMsg);
+          }
+
+          const waitMs = 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500);
+          const nextAt = Date.now() + waitMs;
+          onStatusChange?.({
+            aiInProgress: true,
+            aiHintStatus: 'unavailable',
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+            aiLastError: lastErrMsg,
+          });
+          await persistAiStatusToRtdb('unavailable', null, null, null, lastErrMsg, {
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, waitMs));
         }
       }
-    } catch (networkErr: any) {
-      const message = networkErr?.message || 'Gagal terhubung ke server AI verifikasi bukti.';
-      proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('unavailable', null, null, null, message).catch(() => {});
-      throw new Error(message);
-    }
 
-    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
-      const message = data?.error || 'Batas permintaan analisa AI sementara tercapai.';
-      proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('rate_limited', null, null, null, message).catch(() => {});
-      throw new Error(message);
-    }
-    if (!resp.ok || !data?.success) {
-      const message = data?.error || `Analisa AI bukti transfer tidak tersedia (HTTP ${resp.status}).`;
-      proofErrorCache.set(errKey, message);
-      await persistAiStatusToRtdb('unavailable', null, null, null, message).catch(() => {});
-      throw new Error(message);
-    }
+      proofErrorCache.delete(errKey);
 
-    proofErrorCache.delete(errKey);
+      const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
+      const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
+        sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
 
-    const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
-    const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
-      sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
+      let verificationReport: ProofVerificationReport | null =
+        data?.verificationReport && typeof data.verificationReport === 'object'
+          ? (data.verificationReport as ProofVerificationReport)
+          : null;
 
-    let verificationReport: ProofVerificationReport | null =
-      data?.verificationReport && typeof data.verificationReport === 'object'
-        ? (data.verificationReport as ProofVerificationReport)
-        : null;
+      const reportJson =
+        typeof data?.verificationReportJson === 'string' &&
+        data.verificationReportJson.length > 0 &&
+        data.verificationReportJson.length <= 45000
+          ? data.verificationReportJson
+          : null;
+      const reportSignature =
+        typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+          ? data.reportSignature
+          : null;
 
-    const reportJson =
-      typeof data?.verificationReportJson === 'string' &&
-      data.verificationReportJson.length > 0 &&
-      data.verificationReportJson.length <= 45000
-        ? data.verificationReportJson
-        : null;
-    const reportSignature =
-      typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
-        ? data.reportSignature
-        : null;
+      if (verificationReport) {
+        const prevReport = await ReceiptImageStore.getProofVerificationReport(
+          ownerUid,
+          shareToken,
+          proof.proofId
+        ).catch(() => null);
+        const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(prevReport?.analysisHistory)
+          ? prevReport!.analysisHistory!
+          : prevReport
+            ? [
+                {
+                  analyzedAt: prevReport.analyzedAt,
+                  verdict: prevReport.verdict,
+                  riskLevel:
+                    prevReport.riskLevel ||
+                    (prevReport.verdict === 'high_fraud_risk'
+                      ? 'high'
+                      : prevReport.verdict === 'likely_valid'
+                        ? 'low'
+                        : 'medium'),
+                  riskScore: prevReport.riskScore,
+                  confidenceScore: prevReport.confidenceScore,
+                  decision: prevReport.decision || 'manual_review',
+                  decisionReason: prevReport.decisionReason || prevReport.recommendedAction,
+                  trigger: 'auto',
+                  autoApprovedLunas: prevReport.autoApprovedApplied,
+                },
+              ]
+            : [];
 
-    if (verificationReport) {
-      const prevReport = await ReceiptImageStore.getProofVerificationReport(
-        ownerUid,
-        shareToken,
-        proof.proofId
-      ).catch(() => null);
-      const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(prevReport?.analysisHistory)
-        ? prevReport!.analysisHistory!
-        : prevReport
-          ? [
-              {
-                analyzedAt: prevReport.analyzedAt,
-                verdict: prevReport.verdict,
-                riskLevel:
-                  prevReport.riskLevel ||
-                  (prevReport.verdict === 'high_fraud_risk'
-                    ? 'high'
-                    : prevReport.verdict === 'likely_valid'
-                      ? 'low'
-                      : 'medium'),
-                riskScore: prevReport.riskScore,
-                confidenceScore: prevReport.confidenceScore,
-                decision: prevReport.decision || 'manual_review',
-                decisionReason: prevReport.decisionReason || prevReport.recommendedAction,
-                trigger: 'auto',
-                autoApprovedLunas: prevReport.autoApprovedApplied,
-              },
-            ]
-          : [];
+        const newEntry: ProofAnalysisHistoryEntry = {
+          analyzedAt: verificationReport.analyzedAt,
+          verdict: verificationReport.verdict,
+          riskLevel:
+            verificationReport.riskLevel ||
+            (verificationReport.verdict === 'high_fraud_risk'
+              ? 'high'
+              : verificationReport.verdict === 'likely_valid'
+                ? 'low'
+                : 'medium'),
+          riskScore: verificationReport.riskScore,
+          confidenceScore: verificationReport.confidenceScore,
+          decision: verificationReport.decision || 'manual_review',
+          decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
+          trigger,
+        };
 
-      const newEntry: ProofAnalysisHistoryEntry = {
-        analyzedAt: verificationReport.analyzedAt,
-        verdict: verificationReport.verdict,
-        riskLevel:
-          verificationReport.riskLevel ||
-          (verificationReport.verdict === 'high_fraud_risk'
-            ? 'high'
-            : verificationReport.verdict === 'likely_valid'
-              ? 'low'
-              : 'medium'),
-        riskScore: verificationReport.riskScore,
-        confidenceScore: verificationReport.confidenceScore,
-        decision: verificationReport.decision || 'manual_review',
-        decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
-        trigger,
-      };
+        verificationReport = {
+          ...verificationReport,
+          analysisHistory: [...prevHistory, newEntry].slice(-10),
+        };
 
-      verificationReport = {
-        ...verificationReport,
-        analysisHistory: [...prevHistory, newEntry].slice(-10),
-      };
-
-      await ReceiptImageStore.saveProofVerificationReport(
-        ownerUid,
-        shareToken,
-        proof.proofId,
-        verificationReport
-      ).catch(() => {});
-    }
-
-    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null).catch(
-      (err) => {
-        console.warn('[PaymentHub] Gagal sinkronisasi metadata AI ke RTDB:', err?.message || err);
+        await ReceiptImageStore.saveProofVerificationReport(
+          ownerUid,
+          shareToken,
+          proof.proofId,
+          verificationReport
+        ).catch(() => {});
       }
-    );
 
-    return {
-      ...proof,
-      aiHintStatus: nextAiStatus,
-      aiHint: sanitizedHint,
-      verificationReport,
-      verificationReportJson: reportJson,
-      reportSignature,
-      aiLastError: null,
-      aiInProgress: false,
-    };
+      await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null, {
+        aiJobState: 'completed',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+      }).catch((err) => {
+        console.warn('[PaymentHub] Gagal sinkronisasi metadata AI ke RTDB:', err?.message || err);
+      });
+
+      return {
+        ...proof,
+        aiHintStatus: nextAiStatus,
+        aiHint: sanitizedHint,
+        verificationReport,
+        verificationReportJson: reportJson,
+        reportSignature,
+        aiLastError: null,
+        aiInProgress: false,
+        aiJobState: 'completed',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+      };
+    })();
+
+    inFlightAiProofJobs.set(jobKey, task);
+    try {
+      return await task;
+    } finally {
+      if (inFlightAiProofJobs.get(jobKey) === task) {
+        inFlightAiProofJobs.delete(jobKey);
+      }
+    }
   },
 
   // Owner explicit manual payment confirmation (the ONLY path allowed to set manually_paid)
@@ -6690,7 +7087,7 @@ export const PaymentHubService = {
 
     try {
       const authUser =
-        auth.currentUser ||
+        FirebaseService.getPublicHubAuthUser() ||
         (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
           throw new Error(formatPaymentHubError(err, 'Autentikasi sesi Payer'));
         }));
@@ -6837,6 +7234,13 @@ export const PaymentHubService = {
         staticQrisPayload: typeof raw.staticQrisPayload === 'string' ? raw.staticQrisPayload : null,
         qrisMerchantName: typeof raw.qrisMerchantName === 'string' ? raw.qrisMerchantName : null,
         includeQris: Boolean(raw.includeQris),
+        ...(Array.isArray(raw.qrisOptions) ? { qrisOptions: raw.qrisOptions } : {}),
+        ...(Array.isArray(raw.availableQrisAccounts) ? { availableQrisAccounts: raw.availableQrisAccounts } : {}),
+        ...(Array.isArray(raw.enabledQrisIds) ? { enabledQrisIds: raw.enabledQrisIds } : {}),
+        ...(Array.isArray(raw.availableBankAccounts) ? { availableBankAccounts: raw.availableBankAccounts } : {}),
+        ...(Array.isArray(raw.enabledBankIds) ? { enabledBankIds: raw.enabledBankIds } : {}),
+        ...(Array.isArray(raw.availableEWallets) ? { availableEWallets: raw.availableEWallets } : {}),
+        ...(Array.isArray(raw.enabledWalletIds) ? { enabledWalletIds: raw.enabledWalletIds } : {}),
         bankAccounts: Array.isArray(raw.bankAccounts) ? raw.bankAccounts : [],
         eWallets: Array.isArray(raw.eWallets) ? raw.eWallets : [],
         updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
@@ -6853,6 +7257,199 @@ export const PaymentHubService = {
         return null;
       }
     }
+  },
+
+  subscribePayerMethodsConfig(
+    shareToken: string,
+    onConfig: (config: PayerHubMethodsConfig) => void
+  ): () => void {
+    if (!isValidShareTokenFormat(shareToken)) {
+      return () => {};
+    }
+    let destroyed = false;
+    let lastUpdated = -1;
+
+    const emit = (cfg: PayerHubMethodsConfig | null) => {
+      if (destroyed || !cfg) return;
+      const ts = Number(cfg.updatedAt) || 0;
+      if (ts >= lastUpdated) {
+        lastUpdated = ts;
+        onConfig(cfg);
+      }
+    };
+
+    void this.fetchPayerMethodsConfig(shareToken).then(emit).catch(() => {});
+
+    const unsubSnap = onSnapshot(
+      doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
+      (snap) => {
+        if (destroyed || !snap.exists()) return;
+        emit(snap.data() as PayerHubMethodsConfig);
+      },
+      () => {}
+    );
+
+    // Lightweight fallback poll every 15s for environments where visitor secondary Auth uses REST
+    const pollId = setInterval(() => {
+      if (destroyed) return;
+      void this.fetchPayerMethodsConfig(shareToken).then(emit).catch(() => {});
+    }, 15000);
+
+    return () => {
+      destroyed = true;
+      unsubSnap();
+      clearInterval(pollId);
+    };
+  },
+
+  async syncOwnerPaymentCatalogToActiveHubs(sessionsOverride?: BillSession[]): Promise<number> {
+    const user = FirebaseService.getCurrentUser();
+    if (!user || user.isAnonymous) return 0;
+
+    const idToken = await FirebaseService.getIdToken().catch(() => null);
+    if (!idToken) return 0;
+    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+    const sessions = (sessionsOverride || StorageService.getSessions()).filter(
+      (s) =>
+        Boolean(s?.paymentHub?.isActive) &&
+        isValidShareTokenFormat(s?.paymentHub?.shareToken || '') &&
+        (!s.userId || s.userId === user.uid || s.userId.startsWith('user_'))
+    );
+    if (sessions.length === 0) return 0;
+
+    const ownerQris = buildSanitizedQrisCatalogEntries(
+      StorageService.getQrisAccounts(),
+      StorageService.getDefaultQris(),
+      StorageService.getDefaultQrisMerchant()
+    );
+    const ownerBanks: BankAccount[] = StorageService.getBankAccounts()
+      .slice(0, 10)
+      .map((b, idx) => ({
+        id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
+        bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
+        accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
+        accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
+        ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
+      }));
+    const ownerWallets: EWalletAccount[] = StorageService.getEWallets()
+      .slice(0, 10)
+      .map((w, idx) => ({
+        id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
+        walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
+        accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
+        accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
+        ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
+      }));
+
+    let syncedCount = 0;
+    const now = Date.now();
+
+    await runWithBoundedConcurrency(sessions.slice(0, 10), 3, async (sess) => {
+      const shareToken = sess.paymentHub!.shareToken!;
+      try {
+        const existingDoc = await firestoreRestGetDocByPath({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 6000,
+          stageLabel: 'membaca konfigurasi metode hub aktif',
+        }).catch(() => null);
+
+        const existingRaw = existingDoc
+          ? (fromFirestoreRestValue({ mapValue: { fields: existingDoc.fields } }) as Partial<PayerHubMethodsConfig> | null)
+          : null;
+
+        // Preserve any Payer-added custom methods while keeping NanSplit's latest owner catalog up to date
+        const mergedQris: PayerQrisCatalogEntry[] = [...ownerQris];
+        for (const q of existingRaw?.availableQrisAccounts || []) {
+          if (q?.id?.startsWith('payer_') && !mergedQris.some((o) => o.id === q.id) && mergedQris.length < 15) {
+            mergedQris.push(q);
+          }
+        }
+        const mergedBanks: BankAccount[] = [...ownerBanks];
+        for (const b of existingRaw?.availableBankAccounts || []) {
+          if (b?.id?.startsWith('payer_') && !mergedBanks.some((o) => o.id === b.id) && mergedBanks.length < 10) {
+            mergedBanks.push(b);
+          }
+        }
+        const mergedWallets: EWalletAccount[] = [...ownerWallets];
+        for (const w of existingRaw?.availableEWallets || []) {
+          if (w?.id?.startsWith('payer_') && !mergedWallets.some((o) => o.id === w.id) && mergedWallets.length < 10) {
+            mergedWallets.push(w);
+          }
+        }
+
+        const existingEnabledQris = Array.isArray(existingRaw?.enabledQrisIds)
+          ? existingRaw!.enabledQrisIds!
+          : Array.isArray(existingRaw?.qrisOptions)
+            ? existingRaw!.qrisOptions!.map((q) => q.id)
+            : [];
+        const existingEnabledBanks = Array.isArray(existingRaw?.enabledBankIds)
+          ? existingRaw!.enabledBankIds!
+          : (existingRaw?.bankAccounts || sess.bankAccounts || []).map((b) => b.id);
+        const existingEnabledWallets = Array.isArray(existingRaw?.enabledWalletIds)
+          ? existingRaw!.enabledWalletIds!
+          : (existingRaw?.eWallets || sess.eWallets || []).map((w) => w.id);
+
+        const activeBanks = mergedBanks.filter((b) => existingEnabledBanks.includes(b.id));
+        const activeWallets = mergedWallets.filter((w) => existingEnabledWallets.includes(w.id));
+        const activeQris = mergedQris.filter((q) => existingEnabledQris.includes(q.id));
+        const qrisOptions = buildPublicQrisOptionsFromCatalog(activeQris);
+        const includeQris = Boolean(existingRaw?.includeQris && activeQris.length > 0);
+        const primaryQris = activeQris[0] || mergedQris[0] || null;
+
+        const nextConfig: PayerHubMethodsConfig = sanitizeForFirestore({
+          shareToken,
+          ownerUid: user.uid,
+          staticQrisPayload: existingRaw?.staticQrisPayload || primaryQris?.payload || null,
+          qrisMerchantName: primaryQris?.merchantName || existingRaw?.qrisMerchantName || null,
+          includeQris,
+          qrisOptions: includeQris ? qrisOptions : [],
+          availableQrisAccounts: mergedQris,
+          enabledQrisIds: includeQris ? activeQris.map((q) => q.id) : [],
+          availableBankAccounts: mergedBanks,
+          enabledBankIds: activeBanks.map((b) => b.id),
+          availableEWallets: mergedWallets,
+          enabledWalletIds: activeWallets.map((w) => w.id),
+          bankAccounts: activeBanks.length > 0 || existingRaw ? activeBanks : [],
+          eWallets: activeWallets.length > 0 || existingRaw ? activeWallets : [],
+          updatedAt: now,
+        });
+
+        await firestoreRestPatchDocFields({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
+          fields: buildFirestoreRestFields(nextConfig as any),
+          updateMaskPaths: [
+            'shareToken',
+            'ownerUid',
+            'staticQrisPayload',
+            'qrisMerchantName',
+            'includeQris',
+            'qrisOptions',
+            'availableQrisAccounts',
+            'enabledQrisIds',
+            'availableBankAccounts',
+            'enabledBankIds',
+            'availableEWallets',
+            'enabledWalletIds',
+            'bankAccounts',
+            'eWallets',
+            'updatedAt',
+          ],
+          idToken,
+          appCheckToken,
+          timeoutMs: 7000,
+          requireExists: false,
+          stageLabel: 'menyinkronkan katalog metode pembayaran NanSplit ke Payment Hub',
+        });
+        syncedCount++;
+      } catch {
+        // Non-blocking per-hub sync
+      }
+    });
+
+    return syncedCount;
   },
 
   subscribePayerProofs(
@@ -6913,7 +7510,7 @@ export const PaymentHubService = {
     reviewNote?: string
   ): Promise<TransferProofSubmission> {
     const user =
-      auth.currentUser ||
+      FirebaseService.getPublicHubAuthUser() ||
       (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
       }));
@@ -7007,7 +7604,7 @@ export const PaymentHubService = {
     }
 
     const user =
-      auth.currentUser ||
+      FirebaseService.getPublicHubAuthUser() ||
       (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
       }));
@@ -7131,7 +7728,7 @@ export const PaymentHubService = {
     }
 
     const user =
-      auth.currentUser ||
+      FirebaseService.getPublicHubAuthUser() ||
       (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
       }));
@@ -7186,6 +7783,12 @@ export const PaymentHubService = {
     includeQris: boolean;
     bankAccounts: BankAccount[];
     eWallets: EWalletAccount[];
+    availableQrisAccounts?: Array<SavedQrisAccount | PayerQrisCatalogEntry>;
+    enabledQrisIds?: string[];
+    availableBankAccounts?: BankAccount[];
+    enabledBankIds?: string[];
+    availableEWallets?: EWalletAccount[];
+    enabledWalletIds?: string[];
   }): Promise<{ hub: PublicPaymentHubSummary; config: PayerHubMethodsConfig }> {
     const { hub, staticQrisPayload, qrisMerchantName, includeQris } = params;
     const shareToken = hub.shareToken;
@@ -7194,7 +7797,7 @@ export const PaymentHubService = {
     }
 
     const user =
-      auth.currentUser ||
+      FirebaseService.getPublicHubAuthUser() ||
       (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
         throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
       }));
@@ -7205,9 +7808,8 @@ export const PaymentHubService = {
     const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
     const now = Date.now();
 
-    const sanitizedBanks: BankAccount[] = (params.bankAccounts || [])
-      .slice(0, 10)
-      .map((b, idx) => ({
+    const sanitizeBanksList = (items: BankAccount[]): BankAccount[] =>
+      (items || []).slice(0, 10).map((b, idx) => ({
         id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
         bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
         accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
@@ -7215,9 +7817,8 @@ export const PaymentHubService = {
         ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
       }));
 
-    const sanitizedWallets: EWalletAccount[] = (params.eWallets || [])
-      .slice(0, 10)
-      .map((w, idx) => ({
+    const sanitizeWalletsList = (items: EWalletAccount[]): EWalletAccount[] =>
+      (items || []).slice(0, 10).map((w, idx) => ({
         id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
         walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
         accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
@@ -7225,18 +7826,69 @@ export const PaymentHubService = {
         ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
       }));
 
+    const fullBankCatalog = sanitizeBanksList(
+      params.availableBankAccounts && params.availableBankAccounts.length > 0
+        ? params.availableBankAccounts
+        : params.bankAccounts || []
+    );
+    const fullWalletCatalog = sanitizeWalletsList(
+      params.availableEWallets && params.availableEWallets.length > 0
+        ? params.availableEWallets
+        : params.eWallets || []
+    );
+
+    const enabledBankIdSet = new Set(
+      Array.isArray(params.enabledBankIds)
+        ? params.enabledBankIds
+        : (params.bankAccounts || []).map((b) => sanitizeDocId(b.id, '', 80)).filter(Boolean)
+    );
+    const enabledWalletIdSet = new Set(
+      Array.isArray(params.enabledWalletIds)
+        ? params.enabledWalletIds
+        : (params.eWallets || []).map((w) => sanitizeDocId(w.id, '', 80)).filter(Boolean)
+    );
+
+    const sanitizedBanks = Array.isArray(params.enabledBankIds)
+      ? fullBankCatalog.filter((b) => enabledBankIdSet.has(b.id))
+      : sanitizeBanksList(params.bankAccounts || []);
+    const sanitizedWallets = Array.isArray(params.enabledWalletIds)
+      ? fullWalletCatalog.filter((w) => enabledWalletIdSet.has(w.id))
+      : sanitizeWalletsList(params.eWallets || []);
+
+    const fullQrisCatalog = buildSanitizedQrisCatalogEntries(
+      params.availableQrisAccounts || [],
+      staticQrisPayload,
+      qrisMerchantName || hub.qrisMerchantName
+    );
+    const enabledQrisIdSet = new Set(
+      Array.isArray(params.enabledQrisIds)
+        ? params.enabledQrisIds
+        : includeQris && fullQrisCatalog[0]
+          ? [fullQrisCatalog[0].id]
+          : []
+    );
+    const activeQrisEntries = includeQris
+      ? fullQrisCatalog.filter((q) => enabledQrisIdSet.has(q.id))
+      : [];
+    const activeQrisOptions = buildPublicQrisOptionsFromCatalog(activeQrisEntries);
+
     const cleanQrisPayload =
-      typeof staticQrisPayload === 'string' && staticQrisPayload.trim().length > 0
+      activeQrisEntries[0]?.payload ||
+      (typeof staticQrisPayload === 'string' && staticQrisPayload.trim().length > 0
         ? staticQrisPayload.trim().slice(0, 1024)
-        : null;
-    const effectiveHasQris = Boolean(includeQris && cleanQrisPayload);
+        : fullQrisCatalog[0]?.payload || null);
+    const effectiveHasQris = Boolean(includeQris && activeQrisEntries.length > 0);
     const cleanMerchantName = effectiveHasQris
-      ? boundedStr(qrisMerchantName || hub.qrisMerchantName, 'QRIS', 120)
+      ? boundedStr(
+          activeQrisEntries[0]?.merchantName || activeQrisEntries[0]?.name || qrisMerchantName || hub.qrisMerchantName,
+          'QRIS',
+          120
+        )
       : qrisMerchantName?.trim()
         ? qrisMerchantName.trim().slice(0, 120)
         : null;
 
-    // Preserve latest server membersSummary while updating bankAccounts/eWallets/hasQris/qrisMerchantName
+    // Preserve latest server membersSummary while updating bankAccounts/eWallets/hasQris/qrisMerchantName/qrisOptions
     let latestHub = hub;
     try {
       const latestDoc = await firestoreRestGetDocByPath({
@@ -7267,6 +7919,13 @@ export const PaymentHubService = {
       staticQrisPayload: cleanQrisPayload,
       qrisMerchantName: cleanMerchantName,
       includeQris: effectiveHasQris,
+      qrisOptions: activeQrisOptions,
+      availableQrisAccounts: fullQrisCatalog,
+      enabledQrisIds: activeQrisEntries.map((q) => q.id),
+      availableBankAccounts: fullBankCatalog,
+      enabledBankIds: sanitizedBanks.map((b) => b.id),
+      availableEWallets: fullWalletCatalog,
+      enabledWalletIds: sanitizedWallets.map((w) => w.id),
       bankAccounts: sanitizedBanks,
       eWallets: sanitizedWallets,
       updatedAt: now,
@@ -7281,6 +7940,7 @@ export const PaymentHubService = {
       qrisMerchantName: effectiveHasQris && cleanMerchantName
         ? { stringValue: cleanMerchantName }
         : { nullValue: null },
+      qrisOptions: toFirestoreRestValue(activeQrisOptions),
       updatedAt: { integerValue: String(Math.trunc(now)) },
     };
 
@@ -7296,6 +7956,7 @@ export const PaymentHubService = {
             'eWallets',
             'hasQris',
             'qrisMerchantName',
+            'qrisOptions',
             'updatedAt',
           ],
           idToken,
@@ -7320,6 +7981,7 @@ export const PaymentHubService = {
           eWallets: sanitizedWallets,
           hasQris: effectiveHasQris,
           qrisMerchantName: effectiveHasQris ? cleanMerchantName : null,
+          qrisOptions: activeQrisOptions,
           updatedAt: now,
         }),
         10000,
@@ -7329,7 +7991,7 @@ export const PaymentHubService = {
       });
     }
 
-    // 2. Persist full Payer methods config (including staticQrisPayload) for Payer & Owner sync
+    // 2. Persist full Payer methods config (catalog + active selection) for Payer & Owner sync
     try {
       await firestoreRestPatchDocFields({
         docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
@@ -7340,6 +8002,13 @@ export const PaymentHubService = {
           'staticQrisPayload',
           'qrisMerchantName',
           'includeQris',
+          'qrisOptions',
+          'availableQrisAccounts',
+          'enabledQrisIds',
+          'availableBankAccounts',
+          'enabledBankIds',
+          'availableEWallets',
+          'enabledWalletIds',
           'bankAccounts',
           'eWallets',
           'updatedAt',
@@ -7361,24 +8030,22 @@ export const PaymentHubService = {
       ).catch(() => {});
     }
 
-    // 3. Regenerate dynamic per-member qrisPayload across member_details (only modifying qrisPayload & updatedAt)
+    // 3. Regenerate dynamic per-member qrisPayload & qrisOptions across member_details
     await runWithBoundedConcurrency(safeMembersSummary, 4, async (m) => {
-      let nextMemberQris: string | null = null;
-      if (effectiveHasQris && cleanQrisPayload && !m.isPayer && m.finalTotal > 0) {
-        const res = generateMemberPaymentQris(cleanQrisPayload, m.finalTotal);
-        if (res.success && res.payload && res.payload.length <= 1024) {
-          nextMemberQris = res.payload;
-        }
-      }
+      const memberQrisOpts = effectiveHasQris
+        ? buildMemberQrisOptionsForAmount(activeQrisEntries, m.finalTotal, Boolean(m.isPayer))
+        : [];
+      const nextMemberQris = memberQrisOpts[0]?.payload || null;
 
       try {
         await firestoreRestPatchDocFields({
           docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', m.memberId],
           fields: {
             qrisPayload: nextMemberQris ? { stringValue: nextMemberQris } : { nullValue: null },
+            qrisOptions: toFirestoreRestValue(memberQrisOpts),
             updatedAt: { integerValue: String(Math.trunc(now)) },
           },
-          updateMaskPaths: ['qrisPayload', 'updatedAt'],
+          updateMaskPaths: ['qrisPayload', 'qrisOptions', 'updatedAt'],
           idToken,
           appCheckToken,
           timeoutMs: 6000,
@@ -7390,6 +8057,7 @@ export const PaymentHubService = {
           doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'member_details', m.memberId),
           {
             qrisPayload: nextMemberQris,
+            qrisOptions: memberQrisOpts,
             updatedAt: now,
           }
         ).catch(() => {});
@@ -7403,6 +8071,7 @@ export const PaymentHubService = {
       eWallets: sanitizedWallets,
       hasQris: effectiveHasQris,
       qrisMerchantName: effectiveHasQris ? cleanMerchantName : null,
+      qrisOptions: activeQrisOptions,
       updatedAt: now,
     };
 
@@ -7485,6 +8154,7 @@ export const PaymentHubService = {
       eWallets?: Array<{ walletType: string; accountNumber: string; accountHolder: string }>;
     };
     otherProofs?: TransferProofSubmission[];
+    onStatusChange?: (partial: Partial<TransferProofSubmission>) => void;
   }): Promise<TransferProofSubmission> {
     const {
       ownerUid,
@@ -7496,244 +8166,375 @@ export const PaymentHubService = {
       trigger = 'manual_retry',
       sessionContext,
       otherProofs = [],
+      onStatusChange,
     } = params;
 
     if (!PAYER_KEY_REGEX.test(payerKey || '')) {
       throw new Error('Kunci Payer Link tidak valid.');
     }
 
-    const user =
-      auth.currentUser ||
-      (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
-      }));
-    const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
-    if (!user || !idToken) {
-      throw new Error('Token sesi Payer tidak tersedia.');
+    if (trigger !== 'manual_retry' && proof.aiHintStatus === 'available' && proof.verificationReport) {
+      return proof;
     }
-    const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
 
-    let imageBase64 = this.getCachedProofImageDataUrl(proof);
-    if (!imageBase64) {
-      imageBase64 = await this.fetchPublicMemberProofImageDataUrl(
-        ownerUid,
-        shareToken,
-        proof.memberId,
-        {
-          proofId: proof.proofId,
-          visitorUid: proof.visitorUid,
-          slotId: proof.slotId,
+    const jobKey = `payer:${ownerUid}:${shareToken}:${proof.proofId}`;
+    const existingJob = inFlightAiProofJobs.get(jobKey);
+    if (existingJob) {
+      return existingJob;
+    }
+
+    const task = (async (): Promise<TransferProofSubmission> => {
+      const user =
+        FirebaseService.getPublicHubAuthUser() ||
+        (await FirebaseService.ensureAnonymousVisitorAuth().catch((err) => {
+          throw new Error(formatPaymentHubError(err, 'Autentikasi Payer'));
+        }));
+      const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
+      if (!user || !idToken) {
+        throw new Error('Token sesi Payer tidak tersedia.');
+      }
+      const appCheckToken = await getOptionalAppCheckToken(false).catch(() => null);
+
+      let imageBase64 = this.getCachedProofImageDataUrl(proof);
+      if (!imageBase64) {
+        imageBase64 = await this.fetchPublicMemberProofImageDataUrl(
+          ownerUid,
+          shareToken,
+          proof.memberId,
+          {
+            proofId: proof.proofId,
+            visitorUid: proof.visitorUid,
+            slotId: proof.slotId,
+          }
+        ).catch(() => null);
+      }
+      if (!imageBase64) {
+        throw new Error('Data gambar bukti tidak tersedia di memori.');
+      }
+
+      const otherProofSummaries = otherProofs
+        .filter((p) => p.proofId !== proof.proofId)
+        .slice(0, 25)
+        .map((p) => ({
+          proofId: p.proofId,
+          memberId: p.memberId,
+          memberName: p.memberName,
+          payloadSha256: p.payloadSha256,
+          transactionReference:
+            p.verificationReport?.extracted?.transactionReference ||
+            p.verificationReport?.extracted?.referenceNumber ||
+            p.verificationReport?.extracted?.transactionId ||
+            null,
+          submittedAt: p.submittedAt,
+        }));
+
+      const persistAiStatusToRtdb = async (
+        statusToWrite: TransferProofSubmission['aiHintStatus'],
+        hintToWrite: TransferProofAiHint | null,
+        reportJsonToWrite?: string | null,
+        signatureToWrite?: string | null,
+        aiLastErrorToWrite?: string | null,
+        jobMeta?: {
+          aiJobState?: TransferProofSubmission['aiJobState'];
+          aiRetryCount?: number | null;
+          aiNextRetryAt?: number | null;
         }
-      ).catch(() => null);
-    }
-    if (!imageBase64) {
-      throw new Error('Data gambar bukti tidak tersedia di memori.');
-    }
+      ): Promise<void> => {
+        const activeRtdb = await resolveActiveRtdb().catch(() => null);
+        if (!activeRtdb) return;
 
-    const otherProofSummaries = otherProofs
-      .filter((p) => p.proofId !== proof.proofId)
-      .slice(0, 25)
-      .map((p) => ({
-        proofId: p.proofId,
-        memberId: p.memberId,
-        memberName: p.memberName,
-        payloadSha256: p.payloadSha256,
-        transactionReference:
-          p.verificationReport?.extracted?.transactionReference ||
-          p.verificationReport?.extracted?.referenceNumber ||
-          p.verificationReport?.extracted?.transactionId ||
-          null,
-        submittedAt: p.submittedAt,
-      }));
+        const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
+        const slotRef = rtdbRef(activeRtdb, rtdbPath);
+        const latestToken = await FirebaseService.getAuthIdToken().catch(() => idToken);
 
-    const persistAiStatusToRtdb = async (
-      statusToWrite: TransferProofSubmission['aiHintStatus'],
-      hintToWrite: TransferProofAiHint | null,
-      reportJsonToWrite?: string | null,
-      signatureToWrite?: string | null,
-      aiLastErrorToWrite?: string | null
-    ): Promise<void> => {
-      const activeRtdb = await resolveActiveRtdb().catch(() => null);
-      if (!activeRtdb) return;
+        const patch: Record<string, any> = {
+          aiHintStatus: statusToWrite,
+          aiHint: hintToWrite,
+          aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
+          ...(jobMeta?.aiJobState !== undefined ? { aiJobState: jobMeta.aiJobState } : {}),
+          ...(jobMeta?.aiRetryCount !== undefined ? { aiRetryCount: jobMeta.aiRetryCount } : {}),
+          ...(jobMeta?.aiNextRetryAt !== undefined ? { aiNextRetryAt: jobMeta.aiNextRetryAt } : {}),
+        };
+        if (
+          typeof reportJsonToWrite === 'string' &&
+          reportJsonToWrite.length > 0 &&
+          reportJsonToWrite.length <= 45000
+        ) {
+          patch.verificationReportJson = reportJsonToWrite;
+        }
+        if (
+          typeof signatureToWrite === 'string' &&
+          /^[a-f0-9]{64}$/.test(signatureToWrite) &&
+          patch.verificationReportJson
+        ) {
+          patch.reportSignature = signatureToWrite;
+        }
 
-      const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
-      const slotRef = rtdbRef(activeRtdb, rtdbPath);
-      const latestToken = await FirebaseService.getAuthIdToken().catch(() => idToken);
-
-      const patch: Record<string, any> = {
-        aiHintStatus: statusToWrite,
-        aiHint: hintToWrite,
-        aiLastError: aiLastErrorToWrite ? aiLastErrorToWrite.slice(0, 300) : null,
-      };
-      if (
-        typeof reportJsonToWrite === 'string' &&
-        reportJsonToWrite.length > 0 &&
-        reportJsonToWrite.length <= 45000
-      ) {
-        patch.verificationReportJson = reportJsonToWrite;
-      }
-      if (
-        typeof signatureToWrite === 'string' &&
-        /^[a-f0-9]{64}$/.test(signatureToWrite) &&
-        patch.verificationReportJson
-      ) {
-        patch.reportSignature = signatureToWrite;
-      }
-
-      const writePatch = async (payload: Record<string, any>) => {
-        if (latestToken && cachedActiveRtdbUrl) {
-          try {
-            await rtdbRestPatchJson({
-              rtdbBaseUrl: cachedActiveRtdbUrl,
-              path: rtdbPath,
-              payload,
-              idToken: latestToken,
-              timeoutMs: 8000,
-              stageLabel: 'menyimpan catatan AI ke RTDB',
-            });
-            return;
-          } catch (restErr: any) {
-            if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
-              throw restErr;
+        const writePatch = async (payload: Record<string, any>) => {
+          if (latestToken && cachedActiveRtdbUrl) {
+            try {
+              await rtdbRestPatchJson({
+                rtdbBaseUrl: cachedActiveRtdbUrl,
+                path: rtdbPath,
+                payload,
+                idToken: latestToken,
+                timeoutMs: 8000,
+                stageLabel: 'menyimpan catatan AI ke RTDB',
+              });
+              return;
+            } catch (restErr: any) {
+              if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+                throw restErr;
+              }
             }
           }
-        }
-        await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+          await withTimeout(rtdbUpdate(slotRef, payload), 10000, 'menyimpan catatan AI ke RTDB');
+        };
+
+        await patchProofAiMetadataWithFallback({
+          fullPatch: patch,
+          writePatch,
+        }).catch(() => {});
       };
 
-      await patchProofAiMetadataWithFallback({
-        fullPatch: patch,
-        writePatch,
-      }).catch(() => {});
-    };
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-      'X-Payer-Key': payerKey,
-      ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
-    };
-
-    let resp: Response;
-    let data: any = {};
-    try {
-      resp = await fetchWithTimeout(
-        '/api/payment-hub/analyze-proof-hint',
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            proofId: proof.proofId,
-            shareToken,
-            sessionId: proof.sessionId,
-            ownerUid,
-            memberId: proof.memberId,
-            payerKey,
-            imageBase64,
-            mimeType: 'image/jpeg',
-            currency,
-            expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
-            userConsented: true,
-            context: {
-              memberName: proof.memberName,
-              sessionName: sessionContext?.sessionName,
-              billDates: sessionContext?.billDates || [],
-              billCreatedAt: sessionContext?.billCreatedAt,
-              receiptDates: sessionContext?.receiptDates || [],
-              dueDate: sessionContext?.dueDate,
-              senderNote: proof.senderNote || undefined,
-              payerName: sessionContext?.payerName,
-              qrisMerchantName: sessionContext?.qrisMerchantName,
-              bankAccounts: sessionContext?.bankAccounts || [],
-              eWallets: sessionContext?.eWallets || [],
-              currentProofId: proof.proofId,
-              otherProofs: otherProofSummaries,
-            },
-          }),
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        'X-Payer-Key': payerKey,
+        ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+      };
+      const requestBody = JSON.stringify({
+        proofId: proof.proofId,
+        shareToken,
+        sessionId: proof.sessionId,
+        ownerUid,
+        memberId: proof.memberId,
+        payerKey,
+        imageBase64,
+        mimeType: 'image/jpeg',
+        currency,
+        expectedAmount: Math.max(0, Math.round(expectedAmount || 0)),
+        userConsented: true,
+        context: {
+          memberName: proof.memberName,
+          sessionName: sessionContext?.sessionName,
+          billDates: sessionContext?.billDates || [],
+          billCreatedAt: sessionContext?.billCreatedAt,
+          receiptDates: sessionContext?.receiptDates || [],
+          dueDate: sessionContext?.dueDate,
+          senderNote: proof.senderNote || undefined,
+          payerName: sessionContext?.payerName,
+          qrisMerchantName: sessionContext?.qrisMerchantName,
+          bankAccounts: sessionContext?.bankAccounts || [],
+          eWallets: sessionContext?.eWallets || [],
+          currentProofId: proof.proofId,
+          otherProofs: otherProofSummaries,
         },
-        55000,
-        'verifikasi AI bukti transfer oleh Payer'
-      );
-      const rawBody = await resp.text();
-      if (rawBody) {
-        data = JSON.parse(rawBody);
+      });
+
+      onStatusChange?.({
+        aiInProgress: true,
+        aiJobState: 'analyzing',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+        aiLastError: null,
+      });
+
+      let data: any = {};
+      let lastRespStatus = 0;
+      let lastErrMsg = '';
+
+      for (let attempt = 0; attempt <= CLIENT_AI_MAX_AUTO_RETRIES; attempt++) {
+        try {
+          const resp = await fetchWithTimeout(
+            '/api/payment-hub/analyze-proof-hint',
+            { method: 'POST', headers, body: requestBody },
+            55000,
+            'verifikasi AI bukti transfer oleh Payer'
+          );
+          lastRespStatus = resp.status;
+          const rawBody = await resp.text();
+          if (rawBody) {
+            try {
+              data = JSON.parse(rawBody);
+            } catch {
+              data = {};
+              lastErrMsg = `Respons server AI tidak valid (HTTP ${resp.status}). Silakan klik Coba Lagi Analisis.`;
+            }
+          }
+
+          if (resp.ok && data?.success) {
+            break;
+          }
+
+          const isRateLimit = resp.status === 429 || data?.errorCode === 'rate_limited';
+          const isFatal =
+            data?.errorCode === 'quota_exhausted' ||
+            data?.errorCode === 'auth' ||
+            data?.errorCode === 'missing_key' ||
+            resp.status === 400 ||
+            resp.status === 401;
+          const retryable = !isFatal && Boolean(data?.retryable ?? (isRateLimit || resp.status >= 500));
+          lastErrMsg = data?.error || lastErrMsg || `Analisa AI tidak tersedia (HTTP ${resp.status}).`;
+
+          if (!retryable || attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            const finalStatus: TransferProofSubmission['aiHintStatus'] =
+              isRateLimit || data?.errorCode === 'quota_exhausted' ? 'rate_limited' : 'unavailable';
+            await persistAiStatusToRtdb(finalStatus, null, null, null, lastErrMsg, {
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            });
+            onStatusChange?.({
+              aiInProgress: false,
+              aiHintStatus: finalStatus,
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+              aiLastError: lastErrMsg,
+            });
+            throw new Error(lastErrMsg);
+          }
+
+          const waitMs = Math.min(
+            10000,
+            Math.max(1500, Number(data?.retryAfterMs) || 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500))
+          );
+          const nextAt = Date.now() + waitMs;
+          const statusSoFar: TransferProofSubmission['aiHintStatus'] = isRateLimit ? 'rate_limited' : 'unavailable';
+          onStatusChange?.({
+            aiInProgress: true,
+            aiHintStatus: statusSoFar,
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+            aiLastError: lastErrMsg,
+          });
+          await persistAiStatusToRtdb(statusSoFar, null, null, null, lastErrMsg, {
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+          });
+          await new Promise((r) => setTimeout(r, waitMs));
+        } catch (err: any) {
+          if (lastErrMsg && err?.message === lastErrMsg) {
+            throw err;
+          }
+          lastErrMsg = err?.message || 'Gagal menjalankan analisa AI bukti transfer.';
+          if (attempt >= CLIENT_AI_MAX_AUTO_RETRIES) {
+            const finalStatus: TransferProofSubmission['aiHintStatus'] =
+              lastRespStatus === 429 ? 'rate_limited' : 'unavailable';
+            await persistAiStatusToRtdb(finalStatus, null, null, null, lastErrMsg, {
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+            });
+            onStatusChange?.({
+              aiInProgress: false,
+              aiHintStatus: finalStatus,
+              aiJobState: 'pending_reanalysis',
+              aiRetryCount: attempt + 1,
+              aiNextRetryAt: null,
+              aiLastError: lastErrMsg,
+            });
+            throw new Error(lastErrMsg);
+          }
+
+          const waitMs = 1800 * Math.pow(2, attempt) + Math.floor(Math.random() * 500);
+          const nextAt = Date.now() + waitMs;
+          onStatusChange?.({
+            aiInProgress: true,
+            aiHintStatus: 'unavailable',
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+            aiLastError: lastErrMsg,
+          });
+          await persistAiStatusToRtdb('unavailable', null, null, null, lastErrMsg, {
+            aiJobState: 'retrying_auto',
+            aiRetryCount: attempt + 1,
+            aiNextRetryAt: nextAt,
+          });
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
       }
-    } catch (err: any) {
-      const message = err?.message || 'Gagal menjalankan analisa AI bukti transfer.';
-      await persistAiStatusToRtdb('unavailable', null, null, null, message);
-      throw new Error(message);
-    }
 
-    if (resp.status === 429 || data?.errorCode === 'rate_limited') {
-      const message = data?.error || 'Batas permintaan analisa AI sementara tercapai.';
-      await persistAiStatusToRtdb('rate_limited', null, null, null, message);
-      throw new Error(message);
-    }
-    if (!resp.ok || !data?.success) {
-      const message = data?.error || `Analisa AI tidak tersedia (HTTP ${resp.status}).`;
-      await persistAiStatusToRtdb('unavailable', null, null, null, message);
-      throw new Error(message);
-    }
+      const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
+      const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
+        sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
+      const reportJson =
+        typeof data?.verificationReportJson === 'string' &&
+        data.verificationReportJson.length > 0 &&
+        data.verificationReportJson.length <= 45000
+          ? data.verificationReportJson
+          : null;
+      const reportSignature =
+        typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
+          ? data.reportSignature
+          : null;
 
-    const sanitizedHint = sanitizeAiHintForRtdb(data.aiHint);
-    const nextAiStatus: TransferProofSubmission['aiHintStatus'] =
-      sanitizedHint || data?.verificationReport ? 'available' : 'unavailable';
-    const reportJson =
-      typeof data?.verificationReportJson === 'string' &&
-      data.verificationReportJson.length > 0 &&
-      data.verificationReportJson.length <= 45000
-        ? data.verificationReportJson
-        : null;
-    const reportSignature =
-      typeof data?.reportSignature === 'string' && /^[a-f0-9]{64}$/.test(data.reportSignature)
-        ? data.reportSignature
-        : null;
+      let verificationReport: ProofVerificationReport | null =
+        data?.verificationReport && typeof data.verificationReport === 'object'
+          ? (data.verificationReport as ProofVerificationReport)
+          : null;
 
-    let verificationReport: ProofVerificationReport | null =
-      data?.verificationReport && typeof data.verificationReport === 'object'
-        ? (data.verificationReport as ProofVerificationReport)
-        : null;
+      if (verificationReport) {
+        const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(
+          proof.verificationReport?.analysisHistory
+        )
+          ? proof.verificationReport!.analysisHistory!
+          : [];
+        const entry: ProofAnalysisHistoryEntry = {
+          analyzedAt: verificationReport.analyzedAt,
+          verdict: verificationReport.verdict,
+          riskLevel:
+            verificationReport.riskLevel ||
+            (verificationReport.verdict === 'high_fraud_risk'
+              ? 'high'
+              : verificationReport.verdict === 'likely_valid'
+                ? 'low'
+                : 'medium'),
+          riskScore: verificationReport.riskScore,
+          confidenceScore: verificationReport.confidenceScore,
+          decision: verificationReport.decision || 'manual_review',
+          decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
+          trigger,
+        };
+        verificationReport = {
+          ...verificationReport,
+          analysisHistory: [...prevHistory, entry].slice(-10),
+        };
+      }
 
-    if (verificationReport) {
-      const prevHistory: ProofAnalysisHistoryEntry[] = Array.isArray(
-        proof.verificationReport?.analysisHistory
-      )
-        ? proof.verificationReport!.analysisHistory!
-        : [];
-      const entry: ProofAnalysisHistoryEntry = {
-        analyzedAt: verificationReport.analyzedAt,
-        verdict: verificationReport.verdict,
-        riskLevel:
-          verificationReport.riskLevel ||
-          (verificationReport.verdict === 'high_fraud_risk'
-            ? 'high'
-            : verificationReport.verdict === 'likely_valid'
-              ? 'low'
-              : 'medium'),
-        riskScore: verificationReport.riskScore,
-        confidenceScore: verificationReport.confidenceScore,
-        decision: verificationReport.decision || 'manual_review',
-        decisionReason: verificationReport.decisionReason || verificationReport.recommendedAction,
-        trigger,
+      await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null, {
+        aiJobState: 'completed',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
+      });
+
+      return {
+        ...proof,
+        aiHintStatus: nextAiStatus,
+        aiHint: sanitizedHint,
+        verificationReport,
+        verificationReportJson: reportJson,
+        reportSignature,
+        aiLastError: null,
+        aiInProgress: false,
+        aiJobState: 'completed',
+        aiRetryCount: 0,
+        aiNextRetryAt: null,
       };
-      verificationReport = {
-        ...verificationReport,
-        analysisHistory: [...prevHistory, entry].slice(-10),
-      };
+    })();
+
+    inFlightAiProofJobs.set(jobKey, task);
+    try {
+      return await task;
+    } finally {
+      if (inFlightAiProofJobs.get(jobKey) === task) {
+        inFlightAiProofJobs.delete(jobKey);
+      }
     }
-
-    await persistAiStatusToRtdb(nextAiStatus, sanitizedHint, reportJson, reportSignature, null);
-
-    return {
-      ...proof,
-      aiHintStatus: nextAiStatus,
-      aiHint: sanitizedHint,
-      verificationReport,
-      verificationReportJson: reportJson,
-      reportSignature,
-      aiLastError: null,
-      aiInProgress: false,
-    };
   },
 
   subscribeOwnerHubReconciliation(params: {
@@ -7950,6 +8751,12 @@ export class ProofAutoVerificationQueue {
       !isAlreadyPaid
     ) {
       return true;
+    }
+
+    if (proof.aiJobState === 'analyzing' || proof.aiJobState === 'retrying_auto' || proof.aiJobState === 'pending_reanalysis') {
+      if (!(proof.aiHintStatus === 'available' && proof.verificationReport)) {
+        return false;
+      }
     }
 
     if (proof.aiHintStatus === 'not_requested') {

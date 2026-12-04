@@ -126,6 +126,15 @@
                 "aiLastError": {
                   ".validate": "auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous') || (root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true)) && newData.isString() && newData.val().length <= 300"
                 },
+                "aiJobState": {
+                  ".validate": "auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous') || (root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true)) && (newData.val() === 'analyzing' || newData.val() === 'retrying_auto' || newData.val() === 'pending_reanalysis' || newData.val() === 'completed')"
+                },
+                "aiRetryCount": {
+                  ".validate": "auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous') || (root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true)) && newData.isNumber() && newData.val() >= 0 && newData.val() <= 20"
+                },
+                "aiNextRetryAt": {
+                  ".validate": "auth != null && (auth.uid === $visitorUid || (auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous') || (root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true)) && newData.isNumber()"
+                },
                 "submittedAt": { ".validate": "newData.isNumber()" },
                 "reviewedByUid": { ".validate": "(auth.uid === $ownerUid && newData.val() === $ownerUid) || (auth != null && root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true && newData.val() === auth.uid)" },
                 "reviewedAt": { ".validate": "(auth.uid === $ownerUid || (auth != null && root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/enabled').val() === true && root.child('hub_payer_sessions/' + $ownerUid + '/' + $shareToken + '/' + root.child('hub_payer_keys/' + $ownerUid + '/' + $shareToken + '/key').val() + '/' + auth.uid).val() === true)) && newData.isNumber()" },

@@ -266,7 +266,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'name', 'location', 'date', 'currency', 'members', 'receipts', 'memberGlobalDiscounts', 'globalDiscount',
           'payerMemberId', 'merchantQrisPayload', 'merchantQrisInfo', 'merchantQrisName',
-          'selectedQrisId', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
+          'selectedQrisId', 'selectedQrisIds', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
           'bankAccounts', 'eWallets', 'selectedBankAccountIds', 'selectedEWalletIds',
           'paymentHub', 'userId', 'userEmail', 'createdAt', 'updatedAt'
         ]) &&
@@ -285,6 +285,7 @@ service cloud.firestore {
         isOptionalMap(data, 'merchantQrisInfo') &&
         isOptionalString(data, 'merchantQrisName', 120) &&
         isOptionalString(data, 'selectedQrisId', 80) &&
+        isOptionalListBounded(data, 'selectedQrisIds', 15) &&
         isOptionalBool(data, 'includeQris') &&
         isOptionalMap(data, 'paymentStatuses') &&
         isOptionalString(data, 'bankPaymentInfo', 1000) &&
@@ -333,7 +334,7 @@ service cloud.firestore {
           'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
           'grandTotal', 'isActive', 'payerMemberId', 'payerName',
           'membersSummary', 'receiptsMeta', 'bankAccounts', 'eWallets',
-          'hasQris', 'qrisMerchantName', 'createdAt', 'updatedAt'
+          'hasQris', 'qrisMerchantName', 'qrisOptions', 'createdAt', 'updatedAt'
         ]) &&
         data.shareToken == shareToken &&
         isValidShareToken(shareToken) &&
@@ -354,6 +355,7 @@ service cloud.firestore {
         isValidReceiptsMetaList(data.receiptsMeta) &&
         data.hasQris is bool &&
         (!('qrisMerchantName' in data) || data.qrisMerchantName == null || data.qrisMerchantName is string) &&
+        (!('qrisOptions' in data) || data.qrisOptions == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
         data.createdAt is number &&
         data.updatedAt is number;
     }
@@ -369,7 +371,7 @@ service cloud.firestore {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
-          'color', 'isPayer', 'preGlobalTotal', 'globalDiscountShare', 'finalTotal', 'paymentStatus', 'qrisPayload',
+          'color', 'isPayer', 'preGlobalTotal', 'globalDiscountShare', 'finalTotal', 'paymentStatus', 'qrisPayload', 'qrisOptions',
           'receiptBreakdowns', 'totalItemSubtotal', 'totalTax', 'totalService',
           'totalDiscount', 'totalFees', 'updatedAt'
         ]) &&
@@ -386,6 +388,7 @@ service cloud.firestore {
         data.finalTotal >= 0 &&
         data.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
         (!('qrisPayload' in data) || data.qrisPayload == null || (data.qrisPayload is string && data.qrisPayload.size() <= 1024)) &&
+        (!('qrisOptions' in data) || data.qrisOptions == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
         isValidReceiptBreakdownsList(data.receiptBreakdowns) &&
         (!('totalItemSubtotal' in data) || data.totalItemSubtotal == null || data.totalItemSubtotal is number) &&
         (!('totalTax' in data) || data.totalTax == null || data.totalTax is number) &&
@@ -400,7 +403,9 @@ service cloud.firestore {
         data.keys().hasAll(['shareToken', 'ownerUid', 'includeQris', 'bankAccounts', 'eWallets', 'updatedAt']) &&
         data.keys().hasOnly([
           'shareToken', 'ownerUid', 'staticQrisPayload', 'qrisMerchantName',
-          'includeQris', 'bankAccounts', 'eWallets', 'updatedAt'
+          'includeQris', 'qrisOptions', 'availableQrisAccounts', 'enabledQrisIds',
+          'availableBankAccounts', 'enabledBankIds', 'availableEWallets', 'enabledWalletIds',
+          'bankAccounts', 'eWallets', 'updatedAt'
         ]) &&
         data.shareToken == shareToken &&
         isValidShareToken(shareToken) &&
@@ -408,6 +413,13 @@ service cloud.firestore {
         isOptionalString(data, 'staticQrisPayload', 1024) &&
         isOptionalString(data, 'qrisMerchantName', 120) &&
         data.includeQris is bool &&
+        isOptionalListBounded(data, 'qrisOptions', 10) &&
+        isOptionalListBounded(data, 'availableQrisAccounts', 15) &&
+        isOptionalListBounded(data, 'enabledQrisIds', 15) &&
+        isOptionalListBounded(data, 'availableBankAccounts', 10) &&
+        isOptionalListBounded(data, 'enabledBankIds', 10) &&
+        isOptionalListBounded(data, 'availableEWallets', 10) &&
+        isOptionalListBounded(data, 'enabledWalletIds', 10) &&
         isValidBankAccountList(data.bankAccounts) &&
         isValidEWalletList(data.eWallets) &&
         data.updatedAt is number;
@@ -428,7 +440,7 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'location', 'date', 'currency', 'members', 'receipts', 'memberGlobalDiscounts', 'globalDiscount',
           'payerMemberId', 'merchantQrisPayload', 'merchantQrisInfo', 'merchantQrisName',
-          'selectedQrisId', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
+          'selectedQrisId', 'selectedQrisIds', 'includeQris', 'paymentStatuses', 'bankPaymentInfo',
           'bankAccounts', 'eWallets', 'selectedBankAccountIds', 'selectedEWalletIds',
           'paymentHub', 'userEmail', 'updatedAt'
         ]) &&
@@ -479,7 +491,7 @@ service cloud.firestore {
               'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
               'grandTotal', 'isActive',
               'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
-              'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'updatedAt'
+              'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'qrisOptions', 'updatedAt'
             ]) &&
             isValidPaymentHubCore(request.resource.data, shareToken)
           ) ||
@@ -489,11 +501,12 @@ service cloud.firestore {
             request.resource.data.isActive == true &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'membersSummary', 'bankAccounts', 'eWallets',
-              'hasQris', 'qrisMerchantName', 'updatedAt'
+              'hasQris', 'qrisMerchantName', 'qrisOptions', 'updatedAt'
             ]) &&
             isMembersSummaryCorePreserved(resource.data.membersSummary, request.resource.data.membersSummary) &&
             request.resource.data.hasQris is bool &&
             (!('qrisMerchantName' in request.resource.data) || request.resource.data.qrisMerchantName == null || (request.resource.data.qrisMerchantName is string && request.resource.data.qrisMerchantName.size() <= 120)) &&
+            (!('qrisOptions' in request.resource.data) || request.resource.data.qrisOptions == null || (request.resource.data.qrisOptions is list && request.resource.data.qrisOptions.size() <= 10)) &&
             request.resource.data.updatedAt is number
           )
         );
@@ -529,7 +542,7 @@ service cloud.firestore {
               isHubActive(shareToken) &&
               isHubPayerSession(shareToken) &&
               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'paymentStatus', 'qrisPayload', 'updatedAt'
+                'paymentStatus', 'qrisPayload', 'qrisOptions', 'updatedAt'
               ])
             )
           );

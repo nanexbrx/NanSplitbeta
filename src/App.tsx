@@ -178,6 +178,8 @@ function OwnerSplitBillApp({
   const [activeSession, setActiveSession] = useState<BillSession | null>(null);
   const [currentView, setCurrentView] = useState<ViewMode>('home');
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('synced');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [authNeedsRelogin, setAuthNeedsRelogin] = useState<boolean>(false);
 
   // Currently editing receipt inside session
   const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
@@ -192,6 +194,36 @@ function OwnerSplitBillApp({
   // Modals
   const [showQrisSettings, setShowQrisSettings] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+
+  const handleRetryCloudSync = async () => {
+    setCloudSyncStatus('syncing');
+    setCloudSyncError(null);
+    try {
+      const { FirebaseService } = await import('./services/firebase');
+      const liveUser = FirebaseService.getCurrentUser();
+      if (!liveUser) {
+        setCloudSyncStatus('offline');
+        setAuthNeedsRelogin(true);
+        setShowGoogleAuth(true);
+        return;
+      }
+      await FirebaseService.refreshSessionTokenSilently();
+      await StorageService.syncSettingsFromCloud();
+      const res = await StorageService.syncFromCloudWithResult();
+      setSessions(res.sessions);
+      if (res.error) {
+        setCloudSyncStatus('offline');
+        setCloudSyncError(res.error);
+      } else {
+        setCloudSyncStatus('synced');
+        setAuthNeedsRelogin(false);
+        setCloudSyncError(null);
+      }
+    } catch (err: any) {
+      setCloudSyncStatus('offline');
+      setCloudSyncError(err?.message || 'Gagal menyinkronkan data cloud. Data lokal tetap aman.');
+    }
+  };
 
   // Load initial data instantly from local cache, then sync in background
   useEffect(() => {
@@ -218,7 +250,7 @@ function OwnerSplitBillApp({
         .then(({ FirebaseService }) => {
           if (cancelled) return;
 
-          // Auth state listener (supports initial hydration, cloud subscription & safe identity switching)
+          // Auth state listener (supports initial hydration, cloud subscription & safe identity preservation)
           unsubscribeAuth = FirebaseService.subscribeAuth((fbUser) => {
             if (unsubscribeSessions) {
               unsubscribeSessions();
@@ -233,32 +265,70 @@ function OwnerSplitBillApp({
                 photoURL: fbUser.photoURL,
               };
               setCurrentUser(profile);
+              setAuthNeedsRelogin(false);
+              setCloudSyncError(null);
+              setCloudSyncStatus('syncing');
               StorageService.saveUserProfile(profile);
               StorageService.syncSettingsFromCloud();
-              StorageService.syncFromCloud().then((merged) => {
-                if (!cancelled) setSessions(merged);
+              StorageService.syncFromCloudWithResult().then((res) => {
+                if (cancelled) return;
+                setSessions(res.sessions);
+                if (res.error) {
+                  setCloudSyncStatus('offline');
+                  setCloudSyncError(res.error);
+                } else {
+                  setCloudSyncStatus('synced');
+                  setCloudSyncError(null);
+                }
               });
 
-              unsubscribeSessions = FirebaseService.subscribeSessions((cloudSessions) => {
-                const cleaned = cloudSessions.filter(
-                  (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
-                );
-                setSessions(cleaned);
-                setActiveSession((prev) => {
-                  if (!prev) return prev;
-                  const cloudMatch = cleaned.find((c) => c.id === prev.id);
-                  if (cloudMatch && (cloudMatch.updatedAt || 0) > (prev.updatedAt || 0)) {
-                    return cloudMatch;
-                  }
-                  return prev;
-                });
-                StorageService.saveSessions(cleaned);
-                setCloudSyncStatus('synced');
-              }, fbUser.uid);
+              unsubscribeSessions = FirebaseService.subscribeSessions(
+                (cloudSessions) => {
+                  const cleaned = cloudSessions.filter(
+                    (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
+                  );
+                  // Defensive anti-regression merge: never wipe populated local data with an empty/stale cloud snapshot
+                  const merged = StorageService.mergeCloudSnapshot(cleaned);
+                  setSessions(merged);
+                  setActiveSession((prev) => {
+                    if (!prev) return prev;
+                    const mergedMatch = merged.find((c) => c.id === prev.id);
+                    if (mergedMatch && (mergedMatch.updatedAt || 0) >= (prev.updatedAt || 0)) {
+                      return mergedMatch;
+                    }
+                    return prev;
+                  });
+                  setCloudSyncStatus('synced');
+                  setCloudSyncError(null);
+                  setAuthNeedsRelogin(false);
+                },
+                fbUser.uid,
+                (errMsg) => {
+                  if (cancelled) return;
+                  // Keep existing local & in-memory Bill state intact when listener fails
+                  setCloudSyncStatus('offline');
+                  setCloudSyncError(errMsg || 'Koneksi ke Firestore terganggu. Data Bill tersimpan aman secara lokal.');
+                }
+              );
             } else {
-              setCurrentUser(null);
-              StorageService.onUserLogout();
-              setSessions(StorageService.getSessions());
+              // CRITICAL FIX: Never call onUserLogout() / wipe sessions when a cached Google profile
+              // still exists (e.g., OAuth token expired after ~30-60 min, transient network loss, or
+              // temporary anonymous state reset). Only explicit Sign Out switches back to guest namespace.
+              const existingProfile = StorageService.getUserProfile();
+              if (existingProfile) {
+                setCurrentUser(existingProfile);
+                setSessions(StorageService.getSessions());
+                setCloudSyncStatus('offline');
+                setAuthNeedsRelogin(true);
+                setCloudSyncError(
+                  'Sesi Google Anda perlu diperbarui untuk melanjutkan sinkronisasi cloud. Data Bill lokal tetap aman tersimpan.'
+                );
+              } else {
+                setCurrentUser(null);
+                setAuthNeedsRelogin(false);
+                StorageService.onUserLogout();
+                setSessions(StorageService.getSessions());
+              }
             }
           });
         })
@@ -276,7 +346,10 @@ function OwnerSplitBillApp({
   }, []);
 
   // Update session and persist to storage (+ background Payment Hub sync if active)
-  const handleUpdateActiveSession = (updatedSession: BillSession) => {
+  const handleUpdateActiveSession = (
+    updatedSession: BillSession,
+    options?: { allowReceiptRemoval?: boolean }
+  ) => {
     const justSynced = Boolean(
       updatedSession.syncState === 'synced' &&
         updatedSession.paymentHub?.lastSyncedAt &&
@@ -285,7 +358,13 @@ function OwnerSplitBillApp({
     setActiveSession(updatedSession);
     StorageService.saveSession(
       updatedSession,
-      justSynced ? { skipCloudSync: true, syncState: 'synced' } : undefined
+      justSynced
+        ? {
+            skipCloudSync: true,
+            syncState: 'synced',
+            allowReceiptRemoval: options?.allowReceiptRemoval,
+          }
+        : { allowReceiptRemoval: options?.allowReceiptRemoval }
     );
     setSessions(StorageService.getSessions());
     if (!justSynced && updatedSession.paymentHub?.shareToken) {
@@ -568,6 +647,9 @@ function OwnerSplitBillApp({
         updatedAt: Date.now(),
       });
     }
+    import('./services/paymentHubService')
+      .then(({ PaymentHubService }) => PaymentHubService.syncOwnerPaymentCatalogToActiveHubs())
+      .catch(() => {});
   };
 
   // Find currently active receipt object
@@ -587,6 +669,8 @@ function OwnerSplitBillApp({
         onLogout={() => {
           StorageService.onUserLogout();
           setCurrentUser(null);
+          setAuthNeedsRelogin(false);
+          setCloudSyncError(null);
           setActiveSession(null);
           setSessions(StorageService.getSessions());
           setCurrentView('home');
@@ -605,6 +689,10 @@ function OwnerSplitBillApp({
             sessions={sessions}
             activeSession={activeSession}
             currentUser={currentUser}
+            cloudSyncStatus={cloudSyncStatus}
+            cloudSyncError={cloudSyncError}
+            authNeedsRelogin={authNeedsRelogin}
+            onRetryCloudSync={handleRetryCloudSync}
             onLoginGoogle={() => setShowGoogleAuth(true)}
             onNewSplit={handleStartNewSplit}
             onResumeSession={(session) => {
@@ -686,7 +774,10 @@ function OwnerSplitBillApp({
               }}
               onDeleteReceipt={(recId) => {
                 const updated = activeSession.receipts.filter((r) => r.id !== recId);
-                handleUpdateActiveSession({ ...activeSession, receipts: updated });
+                handleUpdateActiveSession(
+                  { ...activeSession, receipts: updated, updatedAt: Date.now() },
+                  { allowReceiptRemoval: true }
+                );
               }}
               onUpdateReceipt={handleUpdateReceiptInSession}
               onContinueToBilling={() => setCurrentView('consolidated_billing')}
@@ -733,6 +824,9 @@ function OwnerSplitBillApp({
                     updatedAt: Date.now(),
                   });
                 }
+                import('./services/paymentHubService')
+                  .then(({ PaymentHubService }) => PaymentHubService.syncOwnerPaymentCatalogToActiveHubs())
+                  .catch(() => {});
               }}
             />
           )}
@@ -758,11 +852,15 @@ function OwnerSplitBillApp({
               onClose={() => setShowGoogleAuth(false)}
               onLoginSuccess={(user) => {
                 setCurrentUser(user);
+                setAuthNeedsRelogin(false);
+                setCloudSyncError(null);
                 setSessions(StorageService.getSessions());
                 setHostQrisPayload(StorageService.getDefaultQris());
               }}
               onLogoutSuccess={() => {
                 setCurrentUser(null);
+                setAuthNeedsRelogin(false);
+                setCloudSyncError(null);
                 setActiveSession(null);
                 setSessions(StorageService.getSessions());
                 setCurrentView('home');
