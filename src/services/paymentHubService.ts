@@ -116,8 +116,10 @@ const proofImageCache = new Map<string, string>();
 const proofErrorCache = new Map<string, string>();
 const backfilledProofRefsCache = new Map<string, string>();
 const uploadedReceiptFingerprintCache = new Map<string, string>();
+const hubReceiptVerifiedCache = new Map<string, string>();
 const parsedVerificationReportCache = new Map<string, { sig: string; report: ProofVerificationReport }>();
 const inFlightOwnerReceiptSyncs = new Map<string, Promise<OwnerReceiptsSyncResult>>();
+const inFlightHubReceiptRepairs = new Map<string, Promise<HubReceiptsRepairResult>>();
 const scheduledOwnerReceiptTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export type OwnerReceiptCloudStatus =
@@ -136,8 +138,20 @@ export interface ReceiptSyncInspectionItem {
   hasLocalOriginal: boolean;
   hasCloudPrimary: boolean;
   hasCloudOriginal: boolean;
+  hasHubPrimary?: boolean;
+  hasHubOriginal?: boolean;
+  hubReceiptMetaHasImage?: boolean;
+  needsHubSync?: boolean;
   status: OwnerReceiptCloudStatus;
   error?: string;
+}
+
+export interface HubReceiptsRepairResult {
+  syncedReceiptIds: string[];
+  repairedMetaCount: number;
+  updatedSession?: BillSession;
+  warnings: string[];
+  missingMediaReceipts: string[];
 }
 
 export interface OwnerReceiptsSyncResult {
@@ -230,6 +244,79 @@ export function parseReceiptImagePayload(
         : validation.sizeBytes,
     ...(typeof obj.isOriginal === 'boolean' ? { isOriginal: obj.isOriginal } : {}),
   };
+}
+
+export interface ParsedReceiptPayloadWithMeta {
+  dataUrl: string;
+  sizeBytes: number;
+  isOriginal?: boolean;
+}
+
+export function findReceiptEntriesInOwnerVault(
+  vaultMap: Record<string, any> | null | undefined,
+  rec: { id: string },
+  receiptIndex = 0
+): {
+  primary: ParsedReceiptPayloadWithMeta | null;
+  orig: ParsedReceiptPayloadWithMeta | null;
+  primaryKey: string | null;
+  origKey: string | null;
+} {
+  if (!vaultMap || typeof vaultMap !== 'object') {
+    return { primary: null, orig: null, primaryKey: null, origKey: null };
+  }
+  const storageRecId = getHubReceiptStorageId(rec.id, receiptIndex);
+  const zeroStorageRecId = getHubReceiptStorageId(rec.id, 0);
+  const candidateBaseKeys = Array.from(
+    new Set(
+      [storageRecId, zeroStorageRecId].filter((k) => /^rec_[A-Za-z0-9_-]{1,76}$/.test(k))
+    )
+  );
+
+  let primary: ParsedReceiptPayloadWithMeta | null = null;
+  let primaryKey: string | null = null;
+  let orig: ParsedReceiptPayloadWithMeta | null = null;
+  let origKey: string | null = null;
+
+  for (const baseKey of candidateBaseKeys) {
+    if (!primary) {
+      const parsed = parseReceiptImagePayload(vaultMap[baseKey]);
+      if (parsed) {
+        primary = parsed;
+        primaryKey = baseKey;
+      }
+    }
+    if (!orig) {
+      const candidateOrigKey = getOriginalReceiptImageKey(baseKey);
+      const parsedOrig = parseReceiptImagePayload(vaultMap[candidateOrigKey]);
+      if (parsedOrig) {
+        orig = parsedOrig;
+        origKey = candidateOrigKey;
+      }
+    }
+  }
+
+  // Fallback scan by sourceReceiptId in case receipt index or ID sanitization changed across steps/devices
+  if ((!primary || !orig) && rec.id) {
+    for (const [entryKey, rawEntry] of Object.entries(vaultMap)) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const entryObj = rawEntry as Record<string, unknown>;
+      const sourceId = typeof entryObj.sourceReceiptId === 'string' ? entryObj.sourceReceiptId : '';
+      if (sourceId !== rec.id) continue;
+      const parsed = parseReceiptImagePayload(entryObj);
+      if (!parsed) continue;
+      const isOrigEntry = entryObj.isOriginal === true || entryKey.endsWith('_orig');
+      if (isOrigEntry && !orig) {
+        orig = parsed;
+        origKey = entryKey;
+      } else if (!isOrigEntry && !primary) {
+        primary = parsed;
+        primaryKey = entryKey;
+      }
+    }
+  }
+
+  return { primary, orig, primaryKey, origKey };
 }
 
 export function detectMissingMediaReceipts(
@@ -2347,12 +2434,20 @@ async function syncHubRegistryAndReceiptsToRtdb(
   shareToken: string,
   isActive: boolean,
   fallbackReceiptDataUrls?: Map<string, { dataUrl: string; sizeBytes: number }>,
-  idToken?: string | null
-): Promise<{ imageMap: Map<string, boolean>; warnings: string[]; missingMediaReceipts: string[] }> {
+  idToken?: string | null,
+  syncOptions?: { forceHubWrite?: boolean }
+): Promise<{
+  imageMap: Map<string, boolean>;
+  warnings: string[];
+  missingMediaReceipts: string[];
+  wroteHubCount: number;
+}> {
   const imageMap = new Map<string, boolean>();
   const warnings: string[] = [];
   const now = Date.now();
   const sessionKey = getOwnerReceiptSessionKey(session.id);
+  const forceHubWrite = Boolean(syncOptions?.forceHubWrite);
+  let wroteHubCount = 0;
 
   const rawMembersMap = buildActiveRegistryMembersMap(session);
   if (Object.keys(rawMembersMap).length === 0) {
@@ -2381,12 +2476,14 @@ async function syncHubRegistryAndReceiptsToRtdb(
     throw new Error(formatPaymentHubError(err, 'Realtime Database'));
   });
 
-  // Fetch owner_receipts vault ONCE per publish so cross-device devices (e.g. iPad) retrieve HP photos without extra round trips
+  // Always fetch owner_receipts vault ONCE per publish when session has receipts so cross-device
+  // devices (e.g. iPad) retrieve HP primary AND _orig photos reliably even if local cache only has primary
+  // or if a receipt's hasReceiptImage metadata wasn't set yet.
   const receipts = (session.receipts || []).slice(0, 15);
-  const needsCloudLookup = receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl));
-  const ownerVaultPromise = needsCloudLookup
-    ? readOwnerVaultSessionMap({ ownerUid, sessionId: session.id, idToken })
-    : Promise.resolve({ data: null, permissionDenied: false });
+  const ownerVaultPromise =
+    receipts.length > 0
+      ? readOwnerVaultSessionMap({ ownerUid, sessionId: session.id, idToken })
+      : Promise.resolve({ data: null, permissionDenied: false });
 
   const ownerVaultResult = await ownerVaultPromise;
   if (ownerVaultResult.permissionDenied) {
@@ -2395,315 +2492,213 @@ async function syncHubRegistryAndReceiptsToRtdb(
     );
   }
   const ownerVaultMap = ownerVaultResult.data || {};
+  const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
 
-  // 2. Upload or copy compressed <= 200 KB JPEG receipt images concurrently (bounded to 3 at a time)
+  const readHubNode = async (
+    targetPath: string,
+    stageLabel: string
+  ): Promise<{ dataUrl: string; sizeBytes: number } | null> => {
+    if (typeof fetch === 'function' && rtdbBase) {
+      try {
+        const existingVal = await rtdbRestGetJson<{ dataUrl?: string; sizeBytes?: number }>({
+          rtdbBaseUrl: rtdbBase,
+          path: targetPath,
+          idToken,
+          timeoutMs: 6000,
+          stageLabel,
+        });
+        return parseReceiptImagePayload(existingVal);
+      } catch {}
+    }
+    try {
+      const activeRtdb = await resolveActiveRtdb();
+      const snap = await withTimeout(rtdbGet(rtdbRef(activeRtdb, targetPath)), 7000, stageLabel);
+      return snap.exists() ? parseReceiptImagePayload(snap.val()) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // 2. Upload or copy compressed <= 200 KB JPEG receipt images (primary AND _orig) concurrently
   const uploadReceiptsTask = runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
     const storageRecId = getHubReceiptStorageId(rec.id, idx);
     const origKey = getOriginalReceiptImageKey(storageRecId);
     const primaryPath = `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`;
+    const origPath = `hub_receipts/${ownerUid}/${shareToken}/${origKey}`;
+    const isValidOrigKey = /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey);
     const setRecImagePresence = (val: boolean) => {
       imageMap.set(rec.id, val);
       imageMap.set(storageRecId, val);
     };
 
     try {
+      const vaultEntries = findReceiptEntriesInOwnerVault(ownerVaultMap, rec, idx);
       const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
+      const carriedOver =
+        fallbackReceiptDataUrls?.get(rec.id) || fallbackReceiptDataUrls?.get(storageRecId);
+
+      // Resolve PRIMARY payload from best available source (local IDB -> carriedOver -> owner_receipts -> hub_receipts)
+      let primaryDataUrl = '';
+      let primarySizeBytes = 0;
+      let primaryFingerprint = '';
+      let primarySourceKind: 'local' | 'carried' | 'vault' | 'hub' | 'none' = 'none';
 
       if (primaryBlob) {
-        const primaryFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:primary`;
-        const ownerFingerprintKey = `owner:${ownerUid}:${sessionKey}:${storageRecId}:primary`;
-        const blobFingerprint = `${primaryBlob.size}:${primaryBlob.type || 'unknown'}`;
-        const existingOwnerPrimary = parseReceiptImagePayload(ownerVaultMap[storageRecId]);
-
-        if (
-          uploadedReceiptFingerprintCache.get(primaryFingerprintKey) === blobFingerprint &&
-          existingOwnerPrimary
-        ) {
-          setRecImagePresence(true);
-          return;
+        try {
+          const converted = await sourceToRtdbJpeg(
+            primaryBlob,
+            `kompresi foto struk ${rec.name || storageRecId}`
+          );
+          primaryDataUrl = converted.dataUrl;
+          primarySizeBytes = converted.sizeBytes;
+          primaryFingerprint = `${primaryBlob.size}:${primaryBlob.type || 'unknown'}:${converted.sizeBytes}`;
+          primarySourceKind = 'local';
+        } catch (convErr) {
+          if (vaultEntries.primary) {
+            primaryDataUrl = vaultEntries.primary.dataUrl;
+            primarySizeBytes = vaultEntries.primary.sizeBytes;
+            primaryFingerprint = `vault:${vaultEntries.primary.sizeBytes}`;
+            primarySourceKind = 'vault';
+          } else {
+            throw convErr;
+          }
         }
+      } else if (carriedOver && carriedOver.dataUrl.startsWith('data:image/jpeg;base64,')) {
+        primaryDataUrl = carriedOver.dataUrl;
+        primarySizeBytes = carriedOver.sizeBytes;
+        primaryFingerprint = `carried:${carriedOver.sizeBytes}`;
+        primarySourceKind = 'carried';
+      } else if (vaultEntries.primary || vaultEntries.orig) {
+        const cloudBest = (vaultEntries.primary || vaultEntries.orig)!;
+        primaryDataUrl = cloudBest.dataUrl;
+        primarySizeBytes = cloudBest.sizeBytes;
+        primaryFingerprint = `vault:${cloudBest.sizeBytes}`;
+        primarySourceKind = 'vault';
+      }
 
-        const primaryConverted = await sourceToRtdbJpeg(
-          primaryBlob,
-          `kompresi foto struk ${rec.name || storageRecId}`
-        );
+      // Resolve ORIGINAL (_orig) payload independently across local IDB AND owner_receipts!
+      // Crucial for cross-device scenario (HP -> iPad): iPad viewing ReceiptPhotoModal caches ONLY
+      // primary locally, so _orig MUST still be pulled from owner_receipts when iPad publishes Hub.
+      let origDataUrl = '';
+      let origSizeBytes = 0;
+      let origFingerprint = '';
+      let origSourceKind: 'local' | 'vault' | 'hub' | 'none' = 'none';
 
-        const primaryUploadPromise = writeRtdbJsonFast({
-          path: primaryPath,
-          payload: {
-            receiptId: storageRecId,
-            dataUrl: primaryConverted.dataUrl,
-            mimeType: 'image/jpeg',
-            sizeBytes: primaryConverted.sizeBytes,
-            updatedAt: now,
-          },
-          idToken,
-          timeoutMs: 10000,
-          stageLabel: `mengunggah foto struk ${rec.name || storageRecId}`,
-        }).then(() => {
-          setBoundedCache(
-            uploadedReceiptFingerprintCache,
-            primaryFingerprintKey,
-            blobFingerprint,
-            120
-          );
-          setBoundedCache(
-            receiptImageCache,
-            `${ownerUid}:${shareToken}:${storageRecId}:primary:${now}`,
-            primaryConverted.dataUrl
-          );
-        });
-
-        // Best-effort ensure owner_receipts cloud vault is also populated from this device
-        const mirrorOwnerPrimaryPromise =
-          !ownerVaultResult.permissionDenied &&
-          !existingOwnerPrimary &&
-          uploadedReceiptFingerprintCache.get(ownerFingerprintKey) !== blobFingerprint
-            ? writeRtdbJsonFast({
-                path: `owner_receipts/${ownerUid}/${sessionKey}/${storageRecId}`,
-                payload: buildOwnerReceiptPayload({
-                  receiptId: storageRecId,
-                  sessionId: sessionKey,
-                  ownerUid,
-                  sourceReceiptId: rec.id,
-                  isOriginal: false,
-                  dataUrl: primaryConverted.dataUrl,
-                  updatedAt: now,
-                }),
-                idToken,
-                timeoutMs: 9000,
-                stageLabel: `menyinkronkan foto struk ${rec.name || storageRecId} ke cloud`,
-              })
-                .then(() => {
-                  setBoundedCache(
-                    uploadedReceiptFingerprintCache,
-                    ownerFingerprintKey,
-                    blobFingerprint,
-                    120
-                  );
-                })
-                .catch(() => {})
-            : Promise.resolve();
-
-        // Also sync immutable original backup under {storageRecId}_orig when distinct
-        const origUploadPromise = (async () => {
-          if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) return;
-          if (!originalBlob || originalBlob.size <= 0 || originalBlob.size === primaryConverted.sizeBytes) {
-            return;
-          }
-          const origFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:orig`;
-          const ownerOrigFingerprintKey = `owner:${ownerUid}:${sessionKey}:${origKey}`;
-          const origFingerprint = `${originalBlob.size}:${originalBlob.type || 'unknown'}`;
-          const existingOwnerOrig = parseReceiptImagePayload(ownerVaultMap[origKey]);
-
-          if (
-            uploadedReceiptFingerprintCache.get(origFingerprintKey) === origFingerprint &&
-            existingOwnerOrig
-          ) {
-            return;
-          }
-
-          const origConverted = await sourceToRtdbJpeg(
-            originalBlob,
-            `kompresi foto struk asli ${rec.name || storageRecId}`
-          );
-          if (origConverted.dataUrl !== primaryConverted.dataUrl) {
-            await writeRtdbJsonFast({
-              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
-              payload: {
-                receiptId: origKey,
-                dataUrl: origConverted.dataUrl,
-                mimeType: 'image/jpeg',
-                sizeBytes: origConverted.sizeBytes,
-                updatedAt: now,
-              },
-              idToken,
-              timeoutMs: 10000,
-              stageLabel: `mengunggah foto struk asli ${rec.name || storageRecId}`,
-            });
-            setBoundedCache(uploadedReceiptFingerprintCache, origFingerprintKey, origFingerprint, 120);
-            setBoundedCache(
-              receiptImageCache,
-              `${ownerUid}:${shareToken}:${storageRecId}:original:${now}`,
-              origConverted.dataUrl
+      if (isValidOrigKey) {
+        if (originalBlob && originalBlob.size > 0) {
+          try {
+            const origConverted = await sourceToRtdbJpeg(
+              originalBlob,
+              `kompresi foto struk asli ${rec.name || storageRecId}`
             );
-
-            if (
-              !ownerVaultResult.permissionDenied &&
-              !existingOwnerOrig &&
-              uploadedReceiptFingerprintCache.get(ownerOrigFingerprintKey) !== origFingerprint
-            ) {
-              await writeRtdbJsonFast({
-                path: `owner_receipts/${ownerUid}/${sessionKey}/${origKey}`,
-                payload: buildOwnerReceiptPayload({
-                  receiptId: origKey,
-                  sessionId: sessionKey,
-                  ownerUid,
-                  sourceReceiptId: rec.id,
-                  isOriginal: true,
-                  dataUrl: origConverted.dataUrl,
-                  updatedAt: now,
-                }),
-                idToken,
-                timeoutMs: 9000,
-                stageLabel: `menyinkronkan foto struk asli ${rec.name || storageRecId} ke cloud`,
-              })
-                .then(() => {
-                  setBoundedCache(
-                    uploadedReceiptFingerprintCache,
-                    ownerOrigFingerprintKey,
-                    origFingerprint,
-                    120
-                  );
-                })
-                .catch(() => {});
+            origDataUrl = origConverted.dataUrl;
+            origSizeBytes = origConverted.sizeBytes;
+            origFingerprint = `${originalBlob.size}:${originalBlob.type || 'unknown'}:${origConverted.sizeBytes}`;
+            origSourceKind = 'local';
+          } catch {
+            if (vaultEntries.orig) {
+              origDataUrl = vaultEntries.orig.dataUrl;
+              origSizeBytes = vaultEntries.orig.sizeBytes;
+              origFingerprint = `vault_orig:${vaultEntries.orig.sizeBytes}`;
+              origSourceKind = 'vault';
             }
           }
-        })().catch(() => {
-          // Non-fatal: primary scan is already uploaded
-        });
-
-        await Promise.all([primaryUploadPromise, mirrorOwnerPrimaryPromise, origUploadPromise]);
-        setRecImagePresence(true);
-        return;
+        } else if (vaultEntries.orig) {
+          origDataUrl = vaultEntries.orig.dataUrl;
+          origSizeBytes = vaultEntries.orig.sizeBytes;
+          origFingerprint = `vault_orig:${vaultEntries.orig.sizeBytes}`;
+          origSourceKind = 'vault';
+        }
       }
 
-      const carriedOver = fallbackReceiptDataUrls?.get(rec.id) || fallbackReceiptDataUrls?.get(storageRecId);
-      if (carriedOver && carriedOver.dataUrl.startsWith('data:image/jpeg;base64,')) {
-        await writeRtdbJsonFast({
-          path: primaryPath,
-          payload: {
-            receiptId: storageRecId,
-            dataUrl: carriedOver.dataUrl,
-            mimeType: 'image/jpeg',
-            sizeBytes: carriedOver.sizeBytes,
-            updatedAt: now,
-          },
-          idToken,
-          timeoutMs: 10000,
-          stageLabel: `menyalin foto struk ${rec.name || storageRecId}`,
-        });
-        setRecImagePresence(true);
-        return;
-      }
-
-      // Cross-device cloud source: copy from owner_receipts/{ownerUid}/{sessionKey} -> hub_receipts/{ownerUid}/{shareToken}
-      const vaultPrimary =
-        parseReceiptImagePayload(ownerVaultMap[storageRecId]) ||
-        (rec.id && getHubReceiptStorageId(rec.id, 0) !== storageRecId
-          ? parseReceiptImagePayload(ownerVaultMap[getHubReceiptStorageId(rec.id, 0)])
-          : null);
-      const vaultOrig =
-        parseReceiptImagePayload(ownerVaultMap[origKey]) ||
-        (rec.id && getHubReceiptStorageId(rec.id, 0) !== storageRecId
-          ? parseReceiptImagePayload(ownerVaultMap[getOriginalReceiptImageKey(getHubReceiptStorageId(rec.id, 0))])
-          : null);
-
-      const resolvedCloudPrimary = vaultPrimary || vaultOrig;
-      if (resolvedCloudPrimary) {
-        const copyPrimaryTask = writeRtdbJsonFast({
-          path: primaryPath,
-          payload: {
-            receiptId: storageRecId,
-            dataUrl: resolvedCloudPrimary.dataUrl,
-            mimeType: 'image/jpeg',
-            sizeBytes: resolvedCloudPrimary.sizeBytes,
-            updatedAt: now,
-          },
-          idToken,
-          timeoutMs: 10000,
-          stageLabel: `menyalin foto struk ${rec.name || storageRecId} dari cloud`,
-        });
-
-        const copyOrigTask =
-          vaultOrig &&
-          /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey) &&
-          vaultOrig.dataUrl !== resolvedCloudPrimary.dataUrl
-            ? writeRtdbJsonFast({
-                path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
-                payload: {
-                  receiptId: origKey,
-                  dataUrl: vaultOrig.dataUrl,
-                  mimeType: 'image/jpeg',
-                  sizeBytes: vaultOrig.sizeBytes,
-                  updatedAt: now,
-                },
-                idToken,
-                timeoutMs: 10000,
-                stageLabel: `menyalin foto struk asli ${rec.name || storageRecId} dari cloud`,
-              }).catch(() => {})
-            : Promise.resolve();
-
-        await Promise.all([copyPrimaryTask, copyOrigTask]);
-        await ReceiptImageStore.cacheReceiptDataUrlPair(
-          rec.id,
-          resolvedCloudPrimary.dataUrl,
-          vaultOrig?.dataUrl || null
-        ).catch(() => {});
-        setRecImagePresence(true);
-        return;
-      }
-
-      // Legacy fallback: verify if image already exists in hub_receipts (Bills created before owner_receipts existed)
-      const activeRtdb = await resolveActiveRtdb();
-      const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+      // Legacy fallback: check existing hub_receipts if neither local nor owner_receipts had primary
       let existingHubPrimaryData: { dataUrl: string; sizeBytes: number } | null = null;
       let existingHubOrigData: { dataUrl: string; sizeBytes: number } | null = null;
-
-      if (typeof fetch === 'function' && rtdbBase) {
-        try {
-          const existingPrimary = await rtdbRestGetJson<{ dataUrl?: string; sizeBytes?: number }>({
-            rtdbBaseUrl: rtdbBase,
-            path: primaryPath,
-            idToken,
-            timeoutMs: 6000,
-            stageLabel: `periksa foto struk ${rec.name || storageRecId}`,
-          });
-          existingHubPrimaryData = parseReceiptImagePayload(existingPrimary);
-
-          if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
-            const existingOrig = await rtdbRestGetJson<{ dataUrl?: string; sizeBytes?: number }>({
-              rtdbBaseUrl: rtdbBase,
-              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
-              idToken,
-              timeoutMs: 6000,
-              stageLabel: `periksa cadangan foto struk ${rec.name || storageRecId}`,
-            }).catch(() => null);
-            existingHubOrigData = parseReceiptImagePayload(existingOrig);
-          }
-        } catch {
-          const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
-          const existingSnap = await withTimeout(
-            rtdbGet(receiptNodeRef),
-            8000,
-            `periksa foto struk ${rec.name || storageRecId}`
-          ).catch(() => null);
-          if (existingSnap?.exists()) {
-            existingHubPrimaryData = parseReceiptImagePayload(existingSnap.val());
-          }
-        }
-      } else {
-        const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
-        const existingSnap = await withTimeout(
-          rtdbGet(receiptNodeRef),
-          8000,
+      if (!primaryDataUrl) {
+        existingHubPrimaryData = await readHubNode(
+          primaryPath,
           `periksa foto struk ${rec.name || storageRecId}`
         );
-        if (existingSnap.exists()) {
-          existingHubPrimaryData = parseReceiptImagePayload(existingSnap.val());
+        if (isValidOrigKey && (!origDataUrl || !existingHubPrimaryData)) {
+          existingHubOrigData = await readHubNode(
+            origPath,
+            `periksa cadangan foto struk ${rec.name || storageRecId}`
+          );
+        }
+        const hubFallback = existingHubPrimaryData || existingHubOrigData;
+        if (hubFallback) {
+          primaryDataUrl = hubFallback.dataUrl;
+          primarySizeBytes = hubFallback.sizeBytes;
+          primaryFingerprint = `hub:${hubFallback.sizeBytes}`;
+          primarySourceKind = 'hub';
+        }
+        if (!origDataUrl && existingHubOrigData) {
+          origDataUrl = existingHubOrigData.dataUrl;
+          origSizeBytes = existingHubOrigData.sizeBytes;
+          origFingerprint = `hub_orig:${existingHubOrigData.sizeBytes}`;
+          origSourceKind = 'hub';
         }
       }
 
-      const fallbackHubImage = existingHubPrimaryData || existingHubOrigData;
-      if (fallbackHubImage) {
-        // Backfill owner_receipts + local IndexedDB from legacy hub_receipts so future devices see it
-        await ReceiptImageStore.cacheReceiptDataUrlPair(
-          rec.id,
-          fallbackHubImage.dataUrl,
-          existingHubOrigData?.dataUrl || null
-        ).catch(() => {});
-        if (!ownerVaultResult.permissionDenied) {
-          await writeRtdbJsonFast({
+      if (!primaryDataUrl) {
+        setRecImagePresence(false);
+        return;
+      }
+
+      const hubPrimaryCacheKey = `${ownerUid}:${shareToken}:${storageRecId}:primary`;
+      const hubOrigCacheKey = `${ownerUid}:${shareToken}:${storageRecId}:orig`;
+      const ownerPrimaryFpKey = `owner:${ownerUid}:${sessionKey}:${storageRecId}:primary`;
+      const ownerOrigFpKey = `owner:${ownerUid}:${sessionKey}:${origKey}`;
+
+      const tasks: Promise<void>[] = [];
+
+      // A) Write primary to hub_receipts (skip ONLY if hub write was already verified for this exact shareToken & fingerprint and !forceHubWrite)
+      const shouldWriteHubPrimary =
+        forceHubWrite ||
+        (primarySourceKind === 'hub'
+          ? !existingHubPrimaryData
+          : hubReceiptVerifiedCache.get(hubPrimaryCacheKey) !== primaryFingerprint);
+
+      if (shouldWriteHubPrimary) {
+        tasks.push(
+          writeRtdbJsonFast({
+            path: primaryPath,
+            payload: {
+              receiptId: storageRecId,
+              dataUrl: primaryDataUrl,
+              mimeType: 'image/jpeg',
+              sizeBytes: primarySizeBytes,
+              updatedAt: now,
+            },
+            idToken,
+            timeoutMs: 10000,
+            stageLabel: `mengunggah foto struk ${rec.name || storageRecId}`,
+          }).then(() => {
+            wroteHubCount += 1;
+            setBoundedCache(hubReceiptVerifiedCache, hubPrimaryCacheKey, primaryFingerprint, 120);
+            setBoundedCache(
+              uploadedReceiptFingerprintCache,
+              hubPrimaryCacheKey,
+              primaryFingerprint,
+              120
+            );
+            setBoundedCache(
+              receiptImageCache,
+              `${ownerUid}:${shareToken}:${storageRecId}:primary:${now}`,
+              primaryDataUrl
+            );
+          })
+        );
+      }
+
+      // B) Backfill owner_receipts primary if missing in cloud vault
+      if (
+        !ownerVaultResult.permissionDenied &&
+        !vaultEntries.primary &&
+        uploadedReceiptFingerprintCache.get(ownerPrimaryFpKey) !== primaryFingerprint
+      ) {
+        tasks.push(
+          writeRtdbJsonFast({
             path: `owner_receipts/${ownerUid}/${sessionKey}/${storageRecId}`,
             payload: buildOwnerReceiptPayload({
               receiptId: storageRecId,
@@ -2711,18 +2706,120 @@ async function syncHubRegistryAndReceiptsToRtdb(
               ownerUid,
               sourceReceiptId: rec.id,
               isOriginal: false,
-              dataUrl: fallbackHubImage.dataUrl,
+              dataUrl: primaryDataUrl,
               updatedAt: now,
             }),
             idToken,
-            timeoutMs: 7000,
-            stageLabel: 'backfill foto struk ke arsip cloud',
-          }).catch(() => {});
-        }
-        setRecImagePresence(true);
-      } else {
-        setRecImagePresence(false);
+            timeoutMs: 9000,
+            stageLabel: `menyinkronkan foto struk ${rec.name || storageRecId} ke cloud`,
+          })
+            .then(() => {
+              setBoundedCache(
+                uploadedReceiptFingerprintCache,
+                ownerPrimaryFpKey,
+                primaryFingerprint,
+                120
+              );
+            })
+            .catch((err) => {
+              console.warn('[PaymentHub] Backfill owner_receipts primary notice:', err?.message || err);
+            })
+        );
       }
+
+      // C) Write distinct _orig to hub_receipts (even when primary came from local iPad IDB and _orig came from HP owner_receipts!)
+      const hasDistinctOrig = Boolean(origDataUrl && origDataUrl !== primaryDataUrl && isValidOrigKey);
+      if (hasDistinctOrig) {
+        const shouldWriteHubOrig =
+          forceHubWrite ||
+          (origSourceKind !== 'hub' && hubReceiptVerifiedCache.get(hubOrigCacheKey) !== origFingerprint);
+        if (shouldWriteHubOrig) {
+          tasks.push(
+            writeRtdbJsonFast({
+              path: origPath,
+              payload: {
+                receiptId: origKey,
+                dataUrl: origDataUrl,
+                mimeType: 'image/jpeg',
+                sizeBytes: origSizeBytes,
+                updatedAt: now,
+              },
+              idToken,
+              timeoutMs: 10000,
+              stageLabel: `mengunggah foto struk asli ${rec.name || storageRecId}`,
+            })
+              .then(() => {
+                wroteHubCount += 1;
+                setBoundedCache(hubReceiptVerifiedCache, hubOrigCacheKey, origFingerprint, 120);
+                setBoundedCache(
+                  uploadedReceiptFingerprintCache,
+                  hubOrigCacheKey,
+                  origFingerprint,
+                  120
+                );
+                setBoundedCache(
+                  receiptImageCache,
+                  `${ownerUid}:${shareToken}:${storageRecId}:original:${now}`,
+                  origDataUrl
+                );
+              })
+              .catch((origErr: any) => {
+                warnings.push(
+                  formatPaymentHubError(origErr, `Cadangan foto asli "${rec.name || rec.merchantName || storageRecId}"`)
+                );
+              })
+          );
+        }
+
+        // Backfill owner_receipts _orig if missing in cloud vault
+        if (
+          !ownerVaultResult.permissionDenied &&
+          !vaultEntries.orig &&
+          uploadedReceiptFingerprintCache.get(ownerOrigFpKey) !== origFingerprint
+        ) {
+          tasks.push(
+            writeRtdbJsonFast({
+              path: `owner_receipts/${ownerUid}/${sessionKey}/${origKey}`,
+              payload: buildOwnerReceiptPayload({
+                receiptId: origKey,
+                sessionId: sessionKey,
+                ownerUid,
+                sourceReceiptId: rec.id,
+                isOriginal: true,
+                dataUrl: origDataUrl,
+                updatedAt: now,
+              }),
+              idToken,
+              timeoutMs: 9000,
+              stageLabel: `menyinkronkan foto struk asli ${rec.name || storageRecId} ke cloud`,
+            })
+              .then(() => {
+                setBoundedCache(
+                  uploadedReceiptFingerprintCache,
+                  ownerOrigFpKey,
+                  origFingerprint,
+                  120
+                );
+              })
+              .catch((err) => {
+                console.warn('[PaymentHub] Backfill owner_receipts orig notice:', err?.message || err);
+              })
+          );
+        }
+      }
+
+      await Promise.all(tasks);
+
+      // Keep local IndexedDB hydrated with BOTH primary and _orig when retrieved from cloud
+      if (primarySourceKind === 'vault' || primarySourceKind === 'hub' || origSourceKind === 'vault') {
+        await ReceiptImageStore.cacheReceiptDataUrlPair(
+          rec.id,
+          primaryDataUrl,
+          hasDistinctOrig ? origDataUrl : null
+        ).catch(() => {});
+      }
+
+      setRecImagePresence(true);
     } catch (err: any) {
       setRecImagePresence(false);
       warnings.push(
@@ -2733,7 +2830,7 @@ async function syncHubRegistryAndReceiptsToRtdb(
 
   await Promise.all([writeRegistryTask, uploadReceiptsTask]);
   const missingMediaReceipts = detectMissingMediaReceipts(receipts, imageMap);
-  return { imageMap, warnings, missingMediaReceipts };
+  return { imageMap, warnings, missingMediaReceipts, wroteHubCount };
 }
 
 const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
@@ -4419,8 +4516,18 @@ export const PaymentHubService = {
         );
       }
 
+      const repairedReceiptsList = (sessionDraft.receipts || []).map((r, idx) => {
+        const storageRecId = getHubReceiptStorageId(r.id, idx);
+        const hasFoundImg = Boolean(imageMap.get(r.id) || imageMap.get(storageRecId));
+        return hasFoundImg && !r.hasReceiptImage ? { ...r, hasReceiptImage: true } : r;
+      });
+      const hasRepairedReceiptFlags = repairedReceiptsList.some(
+        (r, idx) => r.hasReceiptImage !== (sessionDraft.receipts || [])[idx]?.hasReceiptImage
+      );
+
       const sessionWithHub: BillSession = {
         ...sessionDraft,
+        ...(hasRepairedReceiptFlags ? { receipts: repairedReceiptsList } : {}),
         paymentHub: {
           ...sessionDraft.paymentHub!,
           shareToken,
@@ -5061,12 +5168,25 @@ export const PaymentHubService = {
 
       try {
         let sessionSavedViaRest = false;
+        const shouldPatchRepairedReceipts = (sessionWithHub.receipts || []).some(
+          (r, idx) => r.hasReceiptImage && !(session.receipts || [])[idx]?.hasReceiptImage
+        );
         if (canUseRest && idToken) {
+          const cleanRestReceipts = shouldPatchRepairedReceipts
+            ? (finalSession.receipts || []).map((rec) => {
+                const { imageUrl: _imgUrl, ...recRest } = rec;
+                return {
+                  ...recRest,
+                  ...(rec.hasReceiptImage ? { hasReceiptImage: true } : {}),
+                };
+              })
+            : undefined;
           sessionSavedViaRest = await firestoreRestPatchDocFields({
             docPathSegments: ['sessions', session.id],
             fields: {
               paymentHub: toFirestoreRestValue(finalSession.paymentHub),
               userId: toFirestoreRestValue(user.uid),
+              ...(cleanRestReceipts ? { receipts: toFirestoreRestValue(cleanRestReceipts) } : {}),
               ...(finalSession.userEmail
                 ? { userEmail: toFirestoreRestValue(finalSession.userEmail) }
                 : {}),
@@ -5075,6 +5195,7 @@ export const PaymentHubService = {
             updateMaskPaths: [
               'paymentHub',
               'userId',
+              ...(cleanRestReceipts ? ['receipts'] : []),
               ...(finalSession.userEmail ? ['userEmail'] : []),
               'updatedAt',
             ],
@@ -5325,61 +5446,98 @@ export const PaymentHubService = {
     cacheVersion?: number,
     variant: 'primary' | 'original' = 'primary'
   ): Promise<string> {
-    const rtdbReceiptKey =
-      variant === 'original' ? getOriginalReceiptImageKey(receiptId) : receiptId;
+    const storageRecId = getHubReceiptStorageId(receiptId, 0);
+    const candidateBaseIds =
+      receiptId === storageRecId || !receiptId
+        ? [storageRecId]
+        : [receiptId, storageRecId];
+
     const cacheKey = `${ownerUid}:${shareToken}:${receiptId}:${variant}:${cacheVersion || 0}`;
     const cached = receiptImageCache.get(cacheKey);
     if (cached) return cached;
 
-    const path = `hub_receipts/${ownerUid}/${shareToken}/${rtdbReceiptKey}`;
     await resolveActiveRtdb().catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Foto struk'));
     });
     const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+    const publicUser = FirebaseService.getPublicHubAuthUser();
+    const idToken = publicUser ? await publicUser.getIdToken(false).catch(() => null) : null;
 
-    let dataUrl = '';
-    if (typeof fetch === 'function' && rtdbBase) {
-      try {
-        const publicUser = FirebaseService.getPublicHubAuthUser();
-        const idToken = publicUser ? await publicUser.getIdToken(false).catch(() => null) : null;
-        const val = await rtdbRestGetJson<{ dataUrl?: string }>({
-          rtdbBaseUrl: rtdbBase,
-          path,
-          idToken,
-          timeoutMs: 10000,
-          stageLabel: variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk',
-        });
-        dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
-      } catch {
-        // fallback cleanly to SDK below
+    const readSingleKey = async (rtdbReceiptKey: string): Promise<string> => {
+      const path = `hub_receipts/${ownerUid}/${shareToken}/${rtdbReceiptKey}`;
+      let dataUrl = '';
+
+      if (typeof fetch === 'function' && rtdbBase) {
+        try {
+          const val = await rtdbRestGetJson<{ dataUrl?: string }>({
+            rtdbBaseUrl: rtdbBase,
+            path,
+            idToken,
+            timeoutMs: 10000,
+            stageLabel: variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk',
+          });
+          dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
+        } catch (restErr: any) {
+          // If visitor's cached anonymous token was rejected/expired while public hub_registry.isActive === true,
+          // retry once anonymously without ?auth= so public receipt read still works.
+          if (idToken && restErr?.code === 'PERMISSION_DENIED') {
+            try {
+              const anonVal = await rtdbRestGetJson<{ dataUrl?: string }>({
+                rtdbBaseUrl: rtdbBase,
+                path,
+                idToken: null,
+                timeoutMs: 8000,
+                stageLabel:
+                  variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk',
+              });
+              dataUrl = typeof anonVal?.dataUrl === 'string' ? anonVal.dataUrl : '';
+            } catch {}
+          }
+        }
+      }
+
+      if (!dataUrl) {
+        try {
+          const activeRtdb = await resolveRtdbForPublicCaller();
+          const snap = await withTimeout(
+            rtdbGet(rtdbRef(activeRtdb, path)),
+            9000,
+            variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk'
+          );
+          if (snap.exists()) {
+            const val = snap.val();
+            dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
+          }
+        } catch {}
+      }
+
+      return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : '';
+    };
+
+    const keysToTry: string[] = [];
+    for (const baseId of candidateBaseIds) {
+      if (variant === 'original') {
+        keysToTry.push(getOriginalReceiptImageKey(baseId));
+      } else {
+        keysToTry.push(baseId);
+      }
+    }
+    if (variant === 'primary') {
+      // Fallback: if primary wasn't written yet but _orig exists, still display _orig instead of blank screen
+      for (const baseId of candidateBaseIds) {
+        keysToTry.push(getOriginalReceiptImageKey(baseId));
       }
     }
 
-    if (!dataUrl) {
-      const activeRtdb = await resolveRtdbForPublicCaller().catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Foto struk'));
-      });
-      const receiptNodeRef = rtdbRef(activeRtdb, path);
-      const snap = await withTimeout(
-        rtdbGet(receiptNodeRef),
-        10000,
-        variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk'
-      ).catch((err) => {
-        throw new Error(formatPaymentHubError(err, 'Foto struk'));
-      });
-
-      if (!snap.exists()) {
-        throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
+    for (const k of Array.from(new Set(keysToTry))) {
+      const resolvedUrl = await readSingleKey(k);
+      if (resolvedUrl) {
+        setBoundedCache(receiptImageCache, cacheKey, resolvedUrl);
+        return resolvedUrl;
       }
-      const val = snap.val();
-      dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
     }
 
-    if (!dataUrl.startsWith('data:image/jpeg;base64,')) {
-      throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
-    }
-    setBoundedCache(receiptImageCache, cacheKey, dataUrl);
-    return dataUrl;
+    throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
   },
 
   async syncSingleReceiptToOwnerVault(params: {
@@ -5519,7 +5677,7 @@ export const PaymentHubService = {
       return emptyRes;
     }
     const receipts = (session.receipts || []).slice(0, 15);
-    if (!receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+    if (receipts.length === 0) {
       return emptyRes;
     }
 
@@ -5560,15 +5718,17 @@ export const PaymentHubService = {
       let hasPermissionDenied = false;
 
       await runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
-        const expectsImage = Boolean(rec.hasReceiptImage || rec.imageUrl);
-        if (!expectsImage) return;
-
         const storageRecId = getHubReceiptStorageId(rec.id, idx);
         const origKey = getOriginalReceiptImageKey(storageRecId);
-        const existingPrimary = parseReceiptImagePayload(vaultMap[storageRecId]);
-        const existingOrig = parseReceiptImagePayload(vaultMap[origKey]);
+        const vaultEntries = findReceiptEntriesInOwnerVault(vaultMap, rec, idx);
+        const existingPrimary = vaultEntries.primary;
+        const existingOrig = vaultEntries.orig;
 
         const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
+        const expectsImage = Boolean(
+          rec.hasReceiptImage || rec.imageUrl || primaryBlob || originalBlob || existingPrimary || existingOrig
+        );
+        if (!expectsImage) return;
 
         try {
           if (primaryBlob) {
@@ -5672,7 +5832,7 @@ export const PaymentHubService = {
               await ReceiptImageStore.cacheReceiptDataUrlPair(
                 rec.id,
                 best,
-                legacyOrig || null
+                legacyOrig && legacyOrig !== best ? legacyOrig : null
               ).catch(() => {});
               await writeRtdbJsonFast({
                 path: `owner_receipts/${user.uid}/${sessionKey}/${storageRecId}`,
@@ -5689,12 +5849,31 @@ export const PaymentHubService = {
                 timeoutMs: 9000,
                 stageLabel: 'backfill foto struk ke arsip cloud',
               }).catch(() => {});
+              if (legacyOrig && legacyOrig !== best && /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+                await writeRtdbJsonFast({
+                  path: `owner_receipts/${user.uid}/${sessionKey}/${origKey}`,
+                  payload: buildOwnerReceiptPayload({
+                    receiptId: origKey,
+                    sessionId: sessionKey,
+                    ownerUid: user.uid,
+                    sourceReceiptId: rec.id,
+                    isOriginal: true,
+                    dataUrl: legacyOrig,
+                    updatedAt: now,
+                  }),
+                  idToken,
+                  timeoutMs: 9000,
+                  stageLabel: 'backfill foto struk asli ke arsip cloud',
+                }).catch(() => {});
+              }
               syncedReceiptIds.push(rec.id);
               return;
             }
           }
 
-          missingReceiptIds.push(rec.id);
+          if (rec.hasReceiptImage || rec.imageUrl) {
+            missingReceiptIds.push(rec.id);
+          }
         } catch (err: any) {
           const code = String(err?.code || '').toLowerCase();
           const msg = String(err?.message || '').toLowerCase();
@@ -5752,7 +5931,7 @@ export const PaymentHubService = {
     let permissionDenied = false;
     let vaultWarning: string | undefined;
 
-    if (isGoogleOwner && idToken && receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+    if (isGoogleOwner && idToken && receipts.length > 0) {
       const vaultRes = await readOwnerVaultSessionMap({
         ownerUid: user!.uid,
         sessionId: session.id,
@@ -5769,13 +5948,92 @@ export const PaymentHubService = {
     }
 
     const shareToken = session.paymentHub?.shareToken;
+    const hasValidHub = Boolean(ownerUid && shareToken && isValidShareTokenFormat(shareToken));
     const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+
+    // Also inspect published payment_hubs/{shareToken}.receiptsMeta when hub is active
+    const hubMetaHasImageMap = new Map<string, boolean>();
+    if (hasValidHub && typeof fetch === 'function' && idToken) {
+      try {
+        const appCheckToken = await getOptionalAppCheckToken().catch(() => null);
+        const hubDoc = await firestoreRestGetDoc({
+          collectionId: PAYMENT_HUBS_COLLECTION,
+          docId: shareToken!,
+          idToken,
+          appCheckToken,
+          timeoutMs: 6000,
+          stageLabel: 'memeriksa metadata foto struk Payment Hub',
+        }).catch(() => null);
+        const rawMeta = hubDoc?.fields?.receiptsMeta
+          ? fromFirestoreRestValue(hubDoc.fields.receiptsMeta)
+          : null;
+        if (Array.isArray(rawMeta)) {
+          for (const entry of rawMeta) {
+            if (entry && typeof entry.receiptId === 'string') {
+              hubMetaHasImageMap.set(entry.receiptId, Boolean(entry.hasImage));
+            }
+          }
+        }
+      } catch {}
+    }
 
     const items = await runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
       const storageRecId = getHubReceiptStorageId(rec.id, idx);
       const origKey = getOriginalReceiptImageKey(storageRecId);
       const name = rec.name || rec.merchantName || `Struk ${idx + 1}`;
-      const expectsImage = Boolean(rec.hasReceiptImage || rec.imageUrl);
+
+      const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
+      const hasLocalPrimary = Boolean(primaryBlob);
+      const hasLocalOriginal = Boolean(originalBlob);
+
+      const vaultEntries = findReceiptEntriesInOwnerVault(vaultMap, rec, idx);
+      let hasCloudPrimary = Boolean(vaultEntries.primary);
+      let hasCloudOriginal = Boolean(vaultEntries.orig);
+
+      let hasHubPrimary = false;
+      let hasHubOriginal = false;
+
+      if (hasValidHub && rtdbBase) {
+        try {
+          const hubPrimary = await rtdbRestGetJson<{ dataUrl?: string }>({
+            rtdbBaseUrl: rtdbBase,
+            path: `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`,
+            idToken,
+            timeoutMs: 4500,
+            stageLabel: 'periksa foto Payment Hub',
+          });
+          hasHubPrimary = Boolean(parseReceiptImagePayload(hubPrimary));
+        } catch {}
+        if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+          try {
+            const hubOrig = await rtdbRestGetJson<{ dataUrl?: string }>({
+              rtdbBaseUrl: rtdbBase,
+              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+              idToken,
+              timeoutMs: 4500,
+              stageLabel: 'periksa foto asli Payment Hub',
+            });
+            hasHubOriginal = Boolean(parseReceiptImagePayload(hubOrig));
+          } catch {}
+        }
+        if (hasHubPrimary && !hasCloudPrimary) {
+          hasCloudPrimary = true;
+        }
+        if (hasHubOriginal && !hasCloudOriginal) {
+          hasCloudOriginal = true;
+        }
+      }
+
+      const expectsImage = Boolean(
+        rec.hasReceiptImage ||
+          rec.imageUrl ||
+          hasLocalPrimary ||
+          hasLocalOriginal ||
+          hasCloudPrimary ||
+          hasCloudOriginal ||
+          hasHubPrimary ||
+          hasHubOriginal
+      );
 
       if (!expectsImage) {
         return {
@@ -5787,41 +6045,27 @@ export const PaymentHubService = {
           hasLocalOriginal: false,
           hasCloudPrimary: false,
           hasCloudOriginal: false,
+          hasHubPrimary: false,
+          hasHubOriginal: false,
+          hubReceiptMetaHasImage: hubMetaHasImageMap.get(storageRecId),
+          needsHubSync: false,
           status: 'no_image' as OwnerReceiptCloudStatus,
         };
       }
 
-      const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
-      const hasLocalPrimary = Boolean(primaryBlob);
-      const hasLocalOriginal = Boolean(originalBlob);
-
-      let hasCloudPrimary = Boolean(parseReceiptImagePayload(vaultMap[storageRecId]));
-      let hasCloudOriginal = Boolean(parseReceiptImagePayload(vaultMap[origKey]));
-
-      if (!hasCloudPrimary && !hasCloudOriginal && ownerUid && shareToken && isValidShareTokenFormat(shareToken) && rtdbBase) {
-        try {
-          const hubPrimary = await rtdbRestGetJson<{ dataUrl?: string }>({
-            rtdbBaseUrl: rtdbBase,
-            path: `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`,
-            idToken,
-            timeoutMs: 4500,
-            stageLabel: 'periksa foto Payment Hub',
-          });
-          hasCloudPrimary = Boolean(parseReceiptImagePayload(hubPrimary));
-        } catch {}
-        if (!hasCloudPrimary && /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
-          try {
-            const hubOrig = await rtdbRestGetJson<{ dataUrl?: string }>({
-              rtdbBaseUrl: rtdbBase,
-              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
-              idToken,
-              timeoutMs: 4500,
-              stageLabel: 'periksa foto asli Payment Hub',
-            });
-            hasCloudOriginal = Boolean(parseReceiptImagePayload(hubOrig));
-          } catch {}
-        }
-      }
+      const hubReceiptMetaHasImage = hubMetaHasImageMap.has(storageRecId)
+        ? hubMetaHasImageMap.get(storageRecId)
+        : undefined;
+      const anyAvailableSource =
+        hasLocalPrimary || hasLocalOriginal || hasCloudPrimary || hasCloudOriginal;
+      const hasAnyOriginalSource = hasLocalOriginal || Boolean(vaultEntries.orig);
+      const needsHubSync = Boolean(
+        hasValidHub &&
+          anyAvailableSource &&
+          (!hasHubPrimary ||
+            (hasAnyOriginalSource && !hasHubOriginal) ||
+            hubReceiptMetaHasImage === false)
+      );
 
       let status: OwnerReceiptCloudStatus;
       if (hasCloudPrimary || hasCloudOriginal) {
@@ -5843,11 +6087,183 @@ export const PaymentHubService = {
         hasLocalOriginal,
         hasCloudPrimary,
         hasCloudOriginal,
+        hasHubPrimary,
+        hasHubOriginal,
+        hubReceiptMetaHasImage,
+        needsHubSync,
         status,
       };
     });
 
     return { items, permissionDenied, warning: vaultWarning };
+  },
+
+  async syncHubReceiptsToExistingHub(session: BillSession): Promise<HubReceiptsRepairResult> {
+    const emptyRes: HubReceiptsRepairResult = {
+      syncedReceiptIds: [],
+      repairedMetaCount: 0,
+      warnings: [],
+      missingMediaReceipts: [],
+    };
+    const user = FirebaseService.getCurrentUser();
+    const shareToken = session.paymentHub?.shareToken;
+    if (!user || user.isAnonymous || !shareToken || !isValidShareTokenFormat(shareToken)) {
+      return emptyRes;
+    }
+    if ((session.receipts || []).length === 0) {
+      return emptyRes;
+    }
+
+    const lockKey = `${session.id}:${shareToken}`;
+    const existing = inFlightHubReceiptRepairs.get(lockKey);
+    if (existing) return existing;
+
+    const runPromise = (async (): Promise<HubReceiptsRepairResult> => {
+      const [idToken, appCheckToken] = await Promise.all([
+        FirebaseService.getIdToken().catch(() => null),
+        getOptionalAppCheckToken().catch(() => null),
+      ]);
+      if (!idToken) {
+        return {
+          ...emptyRes,
+          warnings: ['Sesi login Google pemilik diperlukan untuk menyinkronkan foto ke Payment Hub.'],
+        };
+      }
+
+      const rtdbRes = await syncHubRegistryAndReceiptsToRtdb(
+        session,
+        user.uid,
+        shareToken,
+        Boolean(session.paymentHub?.isActive ?? true),
+        undefined,
+        idToken,
+        { forceHubWrite: true }
+      );
+
+      const now = Date.now();
+      const receipts = (session.receipts || []).slice(0, 15);
+      const syncedReceiptIds: string[] = [];
+      receipts.forEach((rec, idx) => {
+        const storageRecId = getHubReceiptStorageId(rec.id, idx);
+        if (rtdbRes.imageMap.get(rec.id) || rtdbRes.imageMap.get(storageRecId)) {
+          syncedReceiptIds.push(rec.id);
+        }
+      });
+
+      // Patch ONLY receiptsMeta + updatedAt on payment_hubs/{shareToken} so totals, statuses, and methods stay untouched
+      let repairedMetaCount = 0;
+      if (typeof fetch === 'function') {
+        try {
+          const hubDoc = await firestoreRestGetDoc({
+            collectionId: PAYMENT_HUBS_COLLECTION,
+            docId: shareToken,
+            idToken,
+            appCheckToken,
+            timeoutMs: 8000,
+            stageLabel: 'memeriksa metadata struk Payment Hub',
+          });
+          if (hubDoc) {
+            const rawMeta = hubDoc.fields?.receiptsMeta
+              ? fromFirestoreRestValue(hubDoc.fields.receiptsMeta)
+              : null;
+            const existingMetaMap = new Map<string, PublicHubReceiptMeta>();
+            if (Array.isArray(rawMeta)) {
+              for (const item of rawMeta) {
+                if (item && typeof item.receiptId === 'string') {
+                  existingMetaMap.set(item.receiptId, item as PublicHubReceiptMeta);
+                }
+              }
+            }
+
+            const nextReceiptsMeta: PublicHubReceiptMeta[] = receipts.map((r, idx) => {
+              const storageRecId = getHubReceiptStorageId(r.id, idx);
+              const prev = existingMetaMap.get(storageRecId);
+              const resolvedHasImage = Boolean(
+                rtdbRes.imageMap.get(r.id) ||
+                  rtdbRes.imageMap.get(storageRecId) ||
+                  prev?.hasImage
+              );
+              if (!prev || Boolean(prev.hasImage) !== resolvedHasImage) {
+                repairedMetaCount += 1;
+              }
+              return {
+                receiptId: storageRecId,
+                name: boundedStr(prev?.name || r.name || r.merchantName, 'Struk', 160),
+                merchantName: boundedStr(
+                  prev?.merchantName || r.merchantName || r.name,
+                  'Merchant',
+                  160
+                ),
+                date: boundedStr(
+                  prev?.date || r.date || session.date,
+                  new Date(now).toISOString().slice(0, 10),
+                  40
+                ),
+                grandTotal: finiteRoundedNonNeg(prev?.grandTotal ?? r.grandTotal ?? 0),
+                hasImage: resolvedHasImage,
+              };
+            });
+
+            if (repairedMetaCount > 0 || !Array.isArray(rawMeta) || rtdbRes.wroteHubCount > 0) {
+              await firestoreRestPatchDocFields({
+                docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+                fields: {
+                  receiptsMeta: toFirestoreRestValue(nextReceiptsMeta),
+                  updatedAt: { integerValue: String(Math.trunc(now)) },
+                },
+                updateMaskPaths: ['receiptsMeta', 'updatedAt'],
+                idToken,
+                appCheckToken,
+                timeoutMs: 8000,
+                requireExists: true,
+                stageLabel: 'memperbarui status foto struk di Payment Hub',
+              });
+            }
+          }
+        } catch (err: any) {
+          rtdbRes.warnings.push(
+            formatPaymentHubError(err, 'Memperbarui metadata foto struk Payment Hub')
+          );
+        }
+      }
+
+      // Repair missing hasReceiptImage flags in session.receipts locally if images were discovered
+      let updatedSession: BillSession | undefined;
+      const repairedSessionReceipts = (session.receipts || []).map((rec, idx) => {
+        const storageRecId = getHubReceiptStorageId(rec.id, idx);
+        const foundImg = Boolean(
+          rtdbRes.imageMap.get(rec.id) || rtdbRes.imageMap.get(storageRecId)
+        );
+        return foundImg && !rec.hasReceiptImage ? { ...rec, hasReceiptImage: true } : rec;
+      });
+      const receiptFlagsChanged = repairedSessionReceipts.some(
+        (r, idx) => r.hasReceiptImage !== (session.receipts || [])[idx]?.hasReceiptImage
+      );
+      if (receiptFlagsChanged) {
+        updatedSession = {
+          ...session,
+          receipts: repairedSessionReceipts,
+          updatedAt: now,
+        };
+      }
+
+      return {
+        syncedReceiptIds,
+        repairedMetaCount,
+        updatedSession,
+        warnings: rtdbRes.warnings,
+        missingMediaReceipts: rtdbRes.missingMediaReceipts,
+      };
+    })();
+
+    inFlightHubReceiptRepairs.set(lockKey, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (inFlightHubReceiptRepairs.get(lockKey) === runPromise) {
+        inFlightHubReceiptRepairs.delete(lockKey);
+      }
+    }
   },
 
   async resolveOwnerReceiptImage(params: {
@@ -5908,7 +6324,7 @@ export const PaymentHubService = {
 
     let permissionDenied = false;
 
-    // 1. Try owner_receipts/{ownerUid}/{sessionKey}/{key}
+    // 1. Try owner_receipts/{ownerUid}/{sessionKey} via canonical keys AND sourceReceiptId match
     if (resolvedOwnerUid && params.sessionId && idToken) {
       const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
       const vaultRes = await readOwnerVaultSessionMap({
@@ -5919,22 +6335,39 @@ export const PaymentHubService = {
       if (vaultRes.permissionDenied) {
         permissionDenied = true;
       } else if (vaultRes.data) {
-        for (const key of candidateKeys) {
-          const targetKey = variant === 'original' ? getOriginalReceiptImageKey(key) : key;
-          const parsed = parseReceiptImagePayload(vaultRes.data[targetKey]);
-          if (parsed) {
-            await ReceiptImageStore.cacheReceiptDataUrlPair(
-              receiptId,
-              variant === 'primary' ? parsed.dataUrl : null,
-              variant === 'original' ? parsed.dataUrl : null
-            ).catch(() => {});
-            setBoundedCache(
-              receiptImageCache,
-              `owner:${resolvedOwnerUid}:${sessionKey}:${targetKey}`,
-              parsed.dataUrl
-            );
-            return { dataUrl: parsed.dataUrl, source: 'owner_cloud' };
-          }
+        const matched = findReceiptEntriesInOwnerVault(
+          vaultRes.data,
+          { id: receiptId },
+          params.receiptIndex ?? 0
+        );
+        const chosen =
+          variant === 'original' ? matched.orig : matched.primary || matched.orig;
+        if (chosen) {
+          // Hydrate BOTH primary and distinct _orig locally when available so secondary devices
+          // (like iPad) retain _orig for Payment Hub publishing!
+          const primaryToCache =
+            matched.primary?.dataUrl || (variant === 'primary' ? chosen.dataUrl : null);
+          const origToCache =
+            matched.orig?.dataUrl && matched.orig.dataUrl !== primaryToCache
+              ? matched.orig.dataUrl
+              : variant === 'original'
+                ? chosen.dataUrl
+                : null;
+          await ReceiptImageStore.cacheReceiptDataUrlPair(
+            receiptId,
+            primaryToCache,
+            origToCache
+          ).catch(() => {});
+          const targetKey =
+            variant === 'original'
+              ? matched.origKey || getOriginalReceiptImageKey(storageRecId)
+              : matched.primaryKey || storageRecId;
+          setBoundedCache(
+            receiptImageCache,
+            `owner:${resolvedOwnerUid}:${sessionKey}:${targetKey}`,
+            chosen.dataUrl
+          );
+          return { dataUrl: chosen.dataUrl, source: 'owner_cloud' };
         }
       }
     }

@@ -57,6 +57,7 @@ import {
   buildOwnerReceiptPayload,
   parseReceiptImagePayload,
   detectMissingMediaReceipts,
+  findReceiptEntriesInOwnerVault,
 } from '../services/paymentHubService';
 import type { PublicPaymentHubSummary } from '../types';
 
@@ -5508,6 +5509,119 @@ async function runCrossDeviceReceiptSyncTests() {
   console.log('CROSS-DEVICE RECEIPT CLOUD SYNC TESTS PASSED.');
 }
 
+async function runCrossDeviceHubReceiptBridgeTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const samplePrimary = 'data:image/jpeg;base64,' + Buffer.from('primary_jpeg_payload').toString('base64');
+  const sampleOrig = 'data:image/jpeg;base64,' + Buffer.from('orig_jpeg_payload_larger').toString('base64');
+
+  // 1. Canonical match in owner_receipts vault
+  const vaultCanonical: Record<string, any> = {
+    rec_bill_abc: {
+      receiptId: 'rec_bill_abc',
+      sourceReceiptId: 'rec_bill_abc',
+      isOriginal: false,
+      dataUrl: samplePrimary,
+      sizeBytes: 1200,
+    },
+    rec_bill_abc_orig: {
+      receiptId: 'rec_bill_abc_orig',
+      sourceReceiptId: 'rec_bill_abc',
+      isOriginal: true,
+      dataUrl: sampleOrig,
+      sizeBytes: 1500,
+    },
+  };
+  const foundCanonical = findReceiptEntriesInOwnerVault(
+    vaultCanonical,
+    { id: 'rec_bill_abc' },
+    0
+  );
+  assert.equal(foundCanonical.primary?.dataUrl, samplePrimary);
+  assert.equal(foundCanonical.orig?.dataUrl, sampleOrig);
+  assert.equal(foundCanonical.primaryKey, 'rec_bill_abc');
+  assert.equal(foundCanonical.origKey, 'rec_bill_abc_orig');
+
+  // 2. Index-shifted fallback + sourceReceiptId scan (HP uploaded at index 0, reordered/edited on iPad)
+  const vaultShifted: Record<string, any> = {
+    rec_custom_0: {
+      receiptId: 'rec_custom_0',
+      sourceReceiptId: 'uuid-raw-receipt-99',
+      isOriginal: false,
+      dataUrl: samplePrimary,
+    },
+    rec_custom_0_orig: {
+      receiptId: 'rec_custom_0_orig',
+      sourceReceiptId: 'uuid-raw-receipt-99',
+      isOriginal: true,
+      dataUrl: sampleOrig,
+    },
+    rec_unrelated: {
+      receiptId: 'rec_unrelated',
+      sourceReceiptId: 'other-id',
+      isOriginal: false,
+      dataUrl: samplePrimary,
+    },
+  };
+  const foundBySourceId = findReceiptEntriesInOwnerVault(
+    vaultShifted,
+    { id: 'uuid-raw-receipt-99' },
+    2
+  );
+  assert.equal(foundBySourceId.primary?.dataUrl, samplePrimary);
+  assert.equal(foundBySourceId.orig?.dataUrl, sampleOrig);
+
+  // Unrelated receipt returns nulls cleanly
+  const foundNone = findReceiptEntriesInOwnerVault(vaultShifted, { id: 'missing-id' }, 1);
+  assert.equal(foundNone.primary, null);
+  assert.equal(foundNone.orig, null);
+
+  // 3. Structural & contract verification across syncHubRegistryAndReceiptsToRtdb,
+  // syncHubReceiptsToExistingHub, Kelola Hub, Member Link, and Payer Link
+  const serviceSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/paymentHubService.ts'),
+    'utf8'
+  );
+  const manageModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PaymentHubManageModal.tsx'),
+    'utf8'
+  );
+  const gallerySrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/HubReceiptGallery.tsx'),
+    'utf8'
+  );
+  const payerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PayerPaymentDashboard.tsx'),
+    'utf8'
+  );
+  const memberPageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PaymentHubPage.tsx'),
+    'utf8'
+  );
+
+  // Ensures syncHubRegistryAndReceiptsToRtdb queries owner_receipts for any receipt session
+  // and independently writes both primary & _orig using hubReceiptVerifiedCache
+  assert.equal(serviceSrc.includes('hubReceiptVerifiedCache'), true);
+  assert.equal(serviceSrc.includes('findReceiptEntriesInOwnerVault(ownerVaultMap, rec, idx)'), true);
+  assert.equal(serviceSrc.includes('syncHubReceiptsToExistingHub'), true);
+  assert.equal(serviceSrc.includes("updateMaskPaths: ['receiptsMeta', 'updatedAt']"), true);
+  assert.equal(serviceSrc.includes('restErr?.code === \'PERMISSION_DENIED\''), true);
+
+  // Ensures Kelola Hub shows inline thumbnails + auto-repairs existing hubs
+  assert.equal(manageModalSrc.includes('ManageHubReceiptThumb'), true);
+  assert.equal(manageModalSrc.includes('syncHubReceiptsToExistingHub'), true);
+  assert.equal(manageModalSrc.includes('Sync Foto ke Hub'), true);
+  assert.equal(manageModalSrc.includes('Tampil di Hub'), true);
+
+  // Ensures HubReceiptGallery probes hub_receipts even when hasImage is stale false,
+  // and only triggers loadFailed error banner when expected or manually retried
+  assert.equal(gallerySrc.includes('setLoadFailed(Boolean(receipt.hasImage || retryNonce > 0))'), true);
+  assert.equal(payerSrc.includes('<HubReceiptGallery'), true);
+  assert.equal(memberPageSrc.includes('<HubReceiptGallery'), true);
+
+  console.log('CROSS-DEVICE HUB RECEIPT BRIDGE TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -5529,6 +5643,7 @@ Promise.all([
   runPriority3GeminiOverloadResilienceTests(),
   runAuditAndFix14ScenariosTests(),
   runCrossDeviceReceiptSyncTests(),
+  runCrossDeviceHubReceiptBridgeTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

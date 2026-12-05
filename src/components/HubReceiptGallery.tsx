@@ -42,15 +42,9 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
       setLoading(false);
       return;
     }
-    if (!receipt.hasImage && retryNonce === 0) {
-      setLoading(false);
-      setThumbUrl(null);
-      setLoadFailed(false);
-      return;
-    }
 
     let cancelled = false;
-    setLoading(true);
+    setLoading(Boolean(receipt.hasImage || retryNonce > 0));
     setLoadFailed(false);
 
     PaymentHubService.fetchPublicReceiptImageDataUrl(
@@ -71,7 +65,8 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
         if (!cancelled) {
           setThumbUrl(null);
           setLoading(false);
-          setLoadFailed(true);
+          // Only display error/retry UI if metadata expects an image or user explicitly retried
+          setLoadFailed(Boolean(receipt.hasImage || retryNonce > 0));
         }
       });
 

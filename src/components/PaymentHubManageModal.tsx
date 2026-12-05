@@ -83,6 +83,79 @@ const INDICATOR_CATEGORY_LABELS: Record<ProofIndicatorCategory, string> = {
   incomplete_evidence: 'Bukti Tidak Lengkap',
 };
 
+interface ManageHubReceiptThumbProps {
+  ownerUid?: string;
+  sessionId: string;
+  receipt: Receipt;
+  receiptIndex: number;
+  shareToken?: string;
+  refreshNonce: number;
+  onClick: () => void;
+}
+
+const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
+  ownerUid,
+  sessionId,
+  receipt,
+  receiptIndex,
+  shareToken,
+  refreshNonce,
+  onClick,
+}) => {
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    PaymentHubService.resolveOwnerReceiptImage({
+      ownerUid,
+      sessionId,
+      receiptId: receipt.id,
+      receiptIndex,
+      shareToken: shareToken || undefined,
+      variant: 'primary',
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setThumbUrl(res.dataUrl || null);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setThumbUrl(null);
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerUid, sessionId, receipt.id, receiptIndex, shareToken, receipt.hasReceiptImage, refreshNonce]);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`Buka pratinjau ${receipt.name || receipt.merchantName || `Struk ${receiptIndex + 1}`}`}
+      className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:border-sky-400 transition-colors"
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={receipt.name || receipt.merchantName || `Struk ${receiptIndex + 1}`}
+          className="w-full h-full object-cover object-top"
+        />
+      ) : loading ? (
+        <Loader2 className="w-4 h-4 text-sky-600 animate-spin" />
+      ) : (
+        <ImageIcon className="w-4 h-4 text-slate-400" />
+      )}
+    </button>
+  );
+};
+
 interface PaymentHubManageModalProps {
   session: BillSession;
   memberBills: MemberConsolidatedBill[];
@@ -131,12 +204,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [receiptSyncItems, setReceiptSyncItems] = useState<ReceiptSyncInspectionItem[]>([]);
   const [inspectingReceipts, setInspectingReceipts] = useState(false);
   const [receiptInspectWarning, setReceiptInspectWarning] = useState<string | null>(null);
+  const [thumbRefreshNonce, setThumbRefreshNonce] = useState(0);
   const [viewingReceiptInHubModal, setViewingReceiptInHubModal] = useState<{
     receipt: Receipt;
     index: number;
   } | null>(null);
   const actionLockRef = React.useRef<boolean>(false);
   const graceTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoRepairedHubKeyRef = React.useRef<string | null>(null);
 
   const latestSessionRef = React.useRef<BillSession>(session);
   const latestMemberBillsRef = React.useRef<MemberConsolidatedBill[]>(memberBills);
@@ -278,32 +353,98 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     }
   };
 
-  const loadReceiptSyncInspection = React.useCallback(async () => {
+  const loadReceiptSyncInspection = React.useCallback(async (): Promise<
+    ReceiptSyncInspectionItem[]
+  > => {
     const targetSession = latestSessionRef.current;
     if (!targetSession || (targetSession.receipts || []).length === 0) {
       setReceiptSyncItems([]);
       setReceiptInspectWarning(null);
-      return;
+      return [];
     }
     setInspectingReceipts(true);
     try {
       const res = await PaymentHubService.inspectSessionReceiptsCloudStatus(targetSession);
       setReceiptSyncItems(res.items);
       setReceiptInspectWarning(res.warning || null);
+      return res.items;
     } catch {
-      // Keep non-fatal diagnostic
+      return [];
     } finally {
       setInspectingReceipts(false);
     }
   }, []);
 
+  const runHubReceiptRepair = React.useCallback(async (opts?: { silentNoOp?: boolean }) => {
+    const targetSession = latestSessionRef.current;
+    if (!targetSession?.paymentHub?.shareToken || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setBusyAction('sync_hub_receipts');
+    setErrorMsg(null);
+    try {
+      const res = await PaymentHubService.syncHubReceiptsToExistingHub(targetSession);
+      if (res.updatedSession) {
+        latestSessionRef.current = res.updatedSession;
+        latestOnUpdateSessionRef.current(res.updatedSession);
+      }
+      setThumbRefreshNonce((n) => n + 1);
+      if (res.syncedReceiptIds.length > 0 || res.repairedMetaCount > 0) {
+        setSuccessMsg(
+          `${res.syncedReceiptIds.length} foto struk berhasil disinkronkan ke Payment Hub!`
+        );
+        setTimeout(() => setSuccessMsg(null), 3500);
+      } else if (!opts?.silentNoOp && res.missingMediaReceipts.length > 0) {
+        setWarningMsg(
+          'Sebagian foto struk belum tersedia di cloud. Buka NanSplit di perangkat asal dalam kondisi online.'
+        );
+      }
+      if (res.warnings.length > 0 && !opts?.silentNoOp) {
+        setReceiptInspectWarning(res.warnings[0]);
+      }
+      await loadReceiptSyncInspection();
+    } catch (err: any) {
+      if (!opts?.silentNoOp) {
+        setErrorMsg(err?.message || 'Gagal menyinkronkan foto struk ke Payment Hub.');
+      }
+    } finally {
+      actionLockRef.current = false;
+      setBusyAction(null);
+    }
+  }, [loadReceiptSyncInspection]);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      autoRepairedHubKeyRef.current = null;
+      return;
+    }
     PaymentHubService.checkPublicOriginStatus()
       .then((status) => setOriginStatus(status))
       .catch(() => {});
-    void loadReceiptSyncInspection();
-  }, [isOpen, shareToken, session.receipts?.length, currentUser?.uid, loadReceiptSyncInspection]);
+
+    let cancelled = false;
+    void loadReceiptSyncInspection().then((items) => {
+      if (cancelled || !shareToken || !currentUser || currentUser.isAnonymous) return;
+      const repairKey = `${session.id}:${shareToken}`;
+      if (
+        items.some((item) => item.needsHubSync) &&
+        autoRepairedHubKeyRef.current !== repairKey
+      ) {
+        autoRepairedHubKeyRef.current = repairKey;
+        void runHubReceiptRepair({ silentNoOp: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    shareToken,
+    session.id,
+    session.receipts?.length,
+    currentUser,
+    loadReceiptSyncInspection,
+    runHubReceiptRepair,
+  ]);
 
   useEffect(() => {
     if (!isOpen || !shareToken || !currentUser || currentUser.isAnonymous) return;
@@ -363,6 +504,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         onWarning: (warn) => setWarningMsg(warn),
       });
       onUpdateSession(updated);
+      setThumbRefreshNonce((n) => n + 1);
       showFeedback('Link Payment Hub berhasil dibuat & disinkronkan!');
       void loadReceiptSyncInspection();
     } catch (err: any) {
@@ -382,6 +524,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     setErrorMsg(null);
     try {
       const res = await PaymentHubService.syncSessionReceiptsToOwnerVault(session, { force: true });
+      setThumbRefreshNonce((n) => n + 1);
       if (res.hasPermissionDenied) {
         setErrorMsg(
           res.warnings[0] ||
@@ -890,23 +1033,37 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     return (
                       <div
                         key={rec.id || idx}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 flex-wrap"
+                        className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 flex-wrap"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-bold text-slate-900 truncate">
-                              {rec.name || rec.merchantName || `Struk ${idx + 1}`}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
-                            >
-                              {item?.status === 'synced_cloud' && <CloudCheck className="w-3 h-3" />}
-                              <span>{statusBadge.label}</span>
-                            </span>
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <ManageHubReceiptThumb
+                            ownerUid={
+                              currentUser && !currentUser.isAnonymous
+                                ? currentUser.uid
+                                : session.userId
+                            }
+                            sessionId={session.id}
+                            receipt={rec}
+                            receiptIndex={idx}
+                            refreshNonce={thumbRefreshNonce}
+                            onClick={() => setViewingReceiptInHubModal({ receipt: rec, index: idx })}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {rec.name || rec.merchantName || `Struk ${idx + 1}`}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
+                              >
+                                {item?.status === 'synced_cloud' && <CloudCheck className="w-3 h-3" />}
+                                <span>{statusBadge.label}</span>
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
-                          </p>
                         </div>
                         <button
                           type="button"
@@ -1174,25 +1331,28 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {receiptSyncItems.some((i) => i.status === 'local_ready') && (
+                    {receiptSyncItems.some((i) => i.needsHubSync || i.status === 'local_ready') && (
                       <button
                         type="button"
                         disabled={busyAction !== null}
-                        onClick={handleForceSyncOwnerReceipts}
+                        onClick={() => void runHubReceiptRepair()}
                         className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                       >
-                        {busyAction === 'sync_receipts' ? (
+                        {busyAction === 'sync_hub_receipts' || busyAction === 'sync_receipts' ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Upload className="w-3 h-3" />
                         )}
-                        <span>Sync Cloud</span>
+                        <span>Sync Foto ke Hub</span>
                       </button>
                     )}
                     <button
                       type="button"
                       disabled={inspectingReceipts}
-                      onClick={() => void loadReceiptSyncInspection()}
+                      onClick={() => {
+                        setThumbRefreshNonce((n) => n + 1);
+                        void loadReceiptSyncInspection();
+                      }}
                       className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${inspectingReceipts ? 'animate-spin' : ''}`} />
@@ -1211,50 +1371,79 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   {(session.receipts || []).map((rec, idx) => {
                     const item = receiptSyncItems.find((x) => x.receiptId === rec.id);
                     const statusBadge =
-                      !item || inspectingReceipts
+                      !item || inspectingReceipts || busyAction === 'sync_hub_receipts'
                         ? {
-                            label: 'Memeriksa...',
+                            label:
+                              busyAction === 'sync_hub_receipts'
+                                ? 'Menyinkronkan ke Hub...'
+                                : 'Memeriksa...',
                             cls: 'bg-slate-100 text-slate-600 border-slate-200',
                           }
-                        : item.status === 'synced_cloud'
+                        : item.hasHubPrimary && !item.needsHubSync
                           ? {
-                              label: 'Tersedia di Cloud',
+                              label: 'Tampil di Hub',
                               cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                             }
-                          : item.status === 'local_ready'
+                          : item.needsHubSync || item.status === 'local_ready'
                             ? {
-                                label: 'Ada di Perangkat (Perlu Sync)',
+                                label: 'Perlu Sync ke Hub',
                                 cls: 'bg-sky-50 text-sky-700 border-sky-200',
                               }
-                            : item.status === 'missing_cloud_and_local'
+                            : item.status === 'synced_cloud'
                               ? {
-                                  label: 'Belum Tersinkron dari Perangkat Asal',
-                                  cls: 'bg-rose-50 text-rose-700 border-rose-200',
+                                  label: 'Tersedia di Cloud',
+                                  cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                                 }
-                              : {
-                                  label: 'Tanpa Foto',
-                                  cls: 'bg-slate-100 text-slate-500 border-slate-200',
-                                };
+                              : item.status === 'missing_cloud_and_local'
+                                ? {
+                                    label: 'Belum Tersinkron dari Perangkat Asal',
+                                    cls: 'bg-rose-50 text-rose-700 border-rose-200',
+                                  }
+                                : item.status === 'offline_or_unauth'
+                                  ? {
+                                      label: 'Butuh Login Google',
+                                      cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                    }
+                                  : {
+                                      label: 'Tanpa Foto',
+                                      cls: 'bg-slate-100 text-slate-500 border-slate-200',
+                                    };
                     return (
                       <div
                         key={rec.id || idx}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2 flex-wrap"
+                        className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 flex-wrap"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-bold text-slate-900 truncate">
-                              {rec.name || rec.merchantName || `Struk ${idx + 1}`}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
-                            >
-                              {item?.status === 'synced_cloud' && <CloudCheck className="w-3 h-3" />}
-                              <span>{statusBadge.label}</span>
-                            </span>
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <ManageHubReceiptThumb
+                            ownerUid={
+                              currentUser && !currentUser.isAnonymous
+                                ? currentUser.uid
+                                : session.userId
+                            }
+                            sessionId={session.id}
+                            receipt={rec}
+                            receiptIndex={idx}
+                            shareToken={shareToken}
+                            refreshNonce={thumbRefreshNonce}
+                            onClick={() => setViewingReceiptInHubModal({ receipt: rec, index: idx })}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {rec.name || rec.merchantName || `Struk ${idx + 1}`}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
+                              >
+                                {(item?.hasHubPrimary || item?.status === 'synced_cloud') &&
+                                  !item?.needsHubSync && <CloudCheck className="w-3 h-3" />}
+                                <span>{statusBadge.label}</span>
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-500">
-                            {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
-                          </p>
                         </div>
                         <button
                           type="button"
@@ -2321,6 +2510,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             receiptIndex={viewingReceiptInHubModal.index}
             onClose={() => {
               setViewingReceiptInHubModal(null);
+              setThumbRefreshNonce((n) => n + 1);
               void loadReceiptSyncInspection();
             }}
             onUpdateReceipt={(updatedRec) => {
@@ -2333,6 +2523,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 updatedAt: Date.now(),
               };
               onUpdateSession(nextSession);
+              setThumbRefreshNonce((n) => n + 1);
               void loadReceiptSyncInspection();
             }}
           />
