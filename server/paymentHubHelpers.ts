@@ -2606,6 +2606,23 @@ export function buildRtdbCompatAiHintFromReport(report: ProofVerificationReport)
 }
 
 export const VISITOR_AI_GRACE_WINDOW_MS = 10_000;
+export const AI_JOB_STALE_TIMEOUT_MS = 45_000;
+
+export function getHubReceiptStorageId(receiptId: string | undefined | null, index = 0): string {
+  const raw = typeof receiptId === 'string' ? receiptId.trim() : '';
+  const cleaned = raw.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
+  const withPrefix = cleaned.startsWith('rec_')
+    ? cleaned
+    : cleaned
+      ? `rec_${cleaned}`
+      : `rec_${index + 1}`;
+  // Leave room for '_orig' suffix (5 chars) so both primary and _orig pass ^rec_[A-Za-z0-9_-]{1,76}$
+  const bounded = withPrefix.slice(0, 70);
+  if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(bounded)) {
+    return bounded;
+  }
+  return `rec_${index + 1}`;
+}
 
 export type ProofVerificationLifecycleStatus =
   | 'PENDING'
@@ -2629,6 +2646,8 @@ export interface ProofLifecycleInput {
   submittedAt?: number;
   aiHintStatus?: 'not_requested' | 'available' | 'unavailable' | 'rate_limited';
   aiInProgress?: boolean;
+  aiJobState?: 'analyzing' | 'retrying_auto' | 'pending_reanalysis' | 'completed' | null;
+  aiLastError?: string | null;
   verificationReport?: {
     verdict?: string;
     riskLevel?: ProofRiskLevel;
@@ -2646,6 +2665,7 @@ export function resolveProofVerificationLifecycle(params: {
   isQueueAnalyzing?: boolean;
   now?: number;
   graceWindowMs?: number;
+  staleTimeoutMs?: number;
 }): ProofVerificationLifecycleState {
   const {
     proof,
@@ -2654,6 +2674,7 @@ export function resolveProofVerificationLifecycle(params: {
     isQueueAnalyzing = false,
     now = Date.now(),
     graceWindowMs = VISITOR_AI_GRACE_WINDOW_MS,
+    staleTimeoutMs = AI_JOB_STALE_TIMEOUT_MS,
   } = params;
 
   if (!proof) {
@@ -2748,21 +2769,16 @@ export function resolveProofVerificationLifecycle(params: {
     };
   }
 
-  // 4. Active local/server AI execution in progress (no final report yet)
-  if (isQueueAnalyzing || proof.aiInProgress) {
-    return {
-      status: 'ANALYZING',
-      isFinal: false,
-      isAnalyzing: true,
-      isAutoPaid: false,
-      isFailed: false,
-      needsManualReview: false,
-      shouldWaitForVisitorPipeline: false,
-    };
-  }
-
-  // 5. Explicit AI failure / rate limit (retryable)
-  if (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited') {
+  // 4. Explicit failure / pending manual reanalysis clears infinite spinner cleanly
+  const isActivelyRetryingOrAnalyzingJob =
+    proof.aiJobState === 'retrying_auto' || proof.aiJobState === 'analyzing';
+  if (
+    !isQueueAnalyzing &&
+    !proof.aiInProgress &&
+    (proof.aiJobState === 'pending_reanalysis' ||
+      (!isActivelyRetryingOrAnalyzingJob &&
+        (proof.aiHintStatus === 'unavailable' || proof.aiHintStatus === 'rate_limited')))
+  ) {
     return {
       status: 'FAILED',
       isFinal: false,
@@ -2774,13 +2790,50 @@ export function resolveProofVerificationLifecycle(params: {
     };
   }
 
-  // 6. Freshly uploaded proof within visitor AI pipeline grace window: wait instead of running a duplicate AI call
+  // 5. Active local/server AI execution in progress (bounded against stale RTDB flags after reload/disconnect)
   const submittedAt = Number(proof.submittedAt) || 0;
+  const elapsedSinceSubmit = submittedAt > 0 ? now - submittedAt : Infinity;
+  const isStaleRemoteAnalyzing =
+    !isQueueAnalyzing &&
+    !proof.aiInProgress &&
+    (proof.aiJobState === 'analyzing' || proof.aiJobState === 'retrying_auto') &&
+    (elapsedSinceSubmit < 0 || elapsedSinceSubmit >= staleTimeoutMs);
+
+  if (isStaleRemoteAnalyzing) {
+    return {
+      status: 'FAILED',
+      isFinal: false,
+      isAnalyzing: false,
+      isAutoPaid: false,
+      isFailed: true,
+      needsManualReview: true,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  if (
+    isQueueAnalyzing ||
+    proof.aiInProgress ||
+    proof.aiJobState === 'analyzing' ||
+    proof.aiJobState === 'retrying_auto'
+  ) {
+    return {
+      status: 'ANALYZING',
+      isFinal: false,
+      isAnalyzing: true,
+      isAutoPaid: false,
+      isFailed: false,
+      needsManualReview: false,
+      shouldWaitForVisitorPipeline: false,
+    };
+  }
+
+  // 6. Freshly uploaded proof within visitor AI pipeline grace window: wait instead of running a duplicate AI call
   if (
     proof.aiHintStatus === 'not_requested' &&
     submittedAt > 0 &&
-    now - submittedAt >= 0 &&
-    now - submittedAt < graceWindowMs
+    elapsedSinceSubmit >= 0 &&
+    elapsedSinceSubmit < graceWindowMs
   ) {
     return {
       status: 'ANALYZING',

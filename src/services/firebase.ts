@@ -50,11 +50,18 @@ export const auth = getAuth(firebaseApp);
 // Isolated in-memory Auth instance for anonymous Payment Hub visitors & Payers.
 // Prevents signInAnonymously() from overwriting the owner's Google session in IndexedDB.
 let visitorAuthInstance: Auth | null = null;
+let visitorFirestoreInstance: Firestore | null = null;
+
+export function getVisitorFirebaseApp() {
+  return (
+    getApps().find((appItem) => appItem.name === 'nansplit_visitor') ||
+    initializeApp(firebaseConfig, 'nansplit_visitor')
+  );
+}
+
 function getOrCreateVisitorAuth(): Auth {
   if (visitorAuthInstance) return visitorAuthInstance;
-  const visitorApp =
-    getApps().find((appItem) => appItem.name === 'nansplit_visitor') ||
-    initializeApp(firebaseConfig, 'nansplit_visitor');
+  const visitorApp = getVisitorFirebaseApp();
   try {
     visitorAuthInstance = initializeAuth(visitorApp, {
       persistence: inMemoryPersistence,
@@ -63,6 +70,22 @@ function getOrCreateVisitorAuth(): Auth {
     visitorAuthInstance = getAuth(visitorApp);
   }
   return visitorAuthInstance;
+}
+
+export function getVisitorFirestore(): Firestore {
+  if (visitorFirestoreInstance) return visitorFirestoreInstance;
+  const visitorApp = getVisitorFirebaseApp();
+  const settings = { experimentalForceLongPolling: true };
+  try {
+    visitorFirestoreInstance = firebaseConfig.firestoreDatabaseId
+      ? initializeFirestore(visitorApp, settings, firebaseConfig.firestoreDatabaseId)
+      : initializeFirestore(visitorApp, settings);
+  } catch {
+    visitorFirestoreInstance = firebaseConfig.firestoreDatabaseId
+      ? getFirestore(visitorApp, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(visitorApp);
+  }
+  return visitorFirestoreInstance;
 }
 
 function createFirestoreClient(): Firestore {
@@ -79,6 +102,10 @@ function createFirestoreClient(): Firestore {
 }
 
 export const db = createFirestoreClient();
+
+export function getPublicHubFirestore(): Firestore {
+  return isGoogleOwnerUser(auth.currentUser) ? db : getVisitorFirestore();
+}
 
 const resolvedDatabaseUrl =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL) ||

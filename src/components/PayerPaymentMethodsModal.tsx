@@ -5,6 +5,7 @@ import {
   Building,
   Wallet,
   Plus,
+  Pencil,
   Trash2,
   Upload,
   CheckCircle2,
@@ -178,10 +179,22 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
   const [bankNumber, setBankNumber] = useState<string>('');
   const [bankHolder, setBankHolder] = useState<string>(hub.payerName || '');
 
+  // Inline edit state for Payer-added bank accounts (payer_*)
+  const [editingBankId, setEditingBankId] = useState<string | null>(null);
+  const [editBankName, setEditBankName] = useState<string>('');
+  const [editBankNumber, setEditBankNumber] = useState<string>('');
+  const [editBankHolder, setEditBankHolder] = useState<string>('');
+
   // New e-wallet form
   const [walletType, setWalletType] = useState<string>('GoPay');
   const [walletNumber, setWalletNumber] = useState<string>('');
   const [walletHolder, setWalletHolder] = useState<string>(hub.payerName || '');
+
+  // Inline edit state for Payer-added e-wallets (payer_*)
+  const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
+  const [editWalletType, setEditWalletType] = useState<string>('');
+  const [editWalletNumber, setEditWalletNumber] = useState<string>('');
+  const [editWalletHolder, setEditWalletHolder] = useState<string>('');
 
   const [saving, setSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -213,6 +226,8 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
       setEnabledWalletIds(new Set(snapshot.initialEnabledWallets));
       setBankHolder((prev) => prev || hub.payerName || '');
       setWalletHolder((prev) => prev || hub.payerName || '');
+      setEditingBankId(null);
+      setEditingWalletId(null);
       setSaveError(null);
       setQrisMessage(null);
     } else {
@@ -399,8 +414,38 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
     setBankNumber('');
   };
 
+  const handleStartEditBank = (bank: BankAccount) => {
+    if (!bank.id.startsWith('payer_')) return;
+    setSaveError(null);
+    setEditingBankId(bank.id);
+    setEditBankName(bank.bankName);
+    setEditBankNumber(bank.accountNumber);
+    setEditBankHolder(bank.accountHolder);
+  };
+
+  const handleSaveEditBank = () => {
+    if (!editingBankId) return;
+    const cleanBank = editBankName.trim();
+    const cleanNum = editBankNumber.trim();
+    const cleanHolder = editBankHolder.trim();
+    if (!cleanBank || !cleanNum || !cleanHolder) {
+      setSaveError('Lengkapi nama bank, nomor rekening, dan atas nama saat mengedit rekening.');
+      return;
+    }
+    setSaveError(null);
+    setBankCatalog((prev) =>
+      prev.map((b) =>
+        b.id === editingBankId
+          ? { ...b, bankName: cleanBank, accountNumber: cleanNum, accountHolder: cleanHolder }
+          : b
+      )
+    );
+    setEditingBankId(null);
+  };
+
   const handleRemoveCustomBank = (id: string) => {
     if (!id.startsWith('payer_')) return;
+    if (editingBankId === id) setEditingBankId(null);
     setBankCatalog((prev) => prev.filter((b) => b.id !== id));
     setEnabledBankIds((prev) => {
       const next = new Set(prev);
@@ -437,8 +482,38 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
     setWalletNumber('');
   };
 
+  const handleStartEditWallet = (wallet: EWalletAccount) => {
+    if (!wallet.id.startsWith('payer_')) return;
+    setSaveError(null);
+    setEditingWalletId(wallet.id);
+    setEditWalletType(wallet.walletType);
+    setEditWalletNumber(wallet.accountNumber);
+    setEditWalletHolder(wallet.accountHolder);
+  };
+
+  const handleSaveEditWallet = () => {
+    if (!editingWalletId) return;
+    const cleanType = editWalletType.trim();
+    const cleanNum = editWalletNumber.trim();
+    const cleanHolder = editWalletHolder.trim();
+    if (!cleanType || !cleanNum || !cleanHolder) {
+      setSaveError('Lengkapi jenis e-wallet, nomor HP/akun, dan atas nama saat mengedit e-wallet.');
+      return;
+    }
+    setSaveError(null);
+    setWalletCatalog((prev) =>
+      prev.map((w) =>
+        w.id === editingWalletId
+          ? { ...w, walletType: cleanType, accountNumber: cleanNum, accountHolder: cleanHolder }
+          : w
+      )
+    );
+    setEditingWalletId(null);
+  };
+
   const handleRemoveCustomWallet = (id: string) => {
     if (!id.startsWith('payer_')) return;
+    if (editingWalletId === id) setEditingWalletId(null);
     setWalletCatalog((prev) => prev.filter((w) => w.id !== id));
     setEnabledWalletIds((prev) => {
       const next = new Set(prev);
@@ -453,6 +528,45 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
   const handleSaveAll = async () => {
     setSaveError(null);
+
+    let nextBankCatalog = bankCatalog;
+    if (editingBankId) {
+      const cleanBank = editBankName.trim();
+      const cleanNum = editBankNumber.trim();
+      const cleanHolder = editBankHolder.trim();
+      if (!cleanBank || !cleanNum || !cleanHolder) {
+        setSaveError('Lengkapi form edit rekening bank atau batalkan edit sebelum menyimpan.');
+        return;
+      }
+      nextBankCatalog = nextBankCatalog.map((b) =>
+        b.id === editingBankId
+          ? { ...b, bankName: cleanBank, accountNumber: cleanNum, accountHolder: cleanHolder }
+          : b
+      );
+      setBankCatalog(nextBankCatalog);
+      setEditingBankId(null);
+    }
+
+    let nextWalletCatalog = walletCatalog;
+    if (editingWalletId) {
+      const cleanType = editWalletType.trim();
+      const cleanNum = editWalletNumber.trim();
+      const cleanHolder = editWalletHolder.trim();
+      if (!cleanType || !cleanNum || !cleanHolder) {
+        setSaveError('Lengkapi form edit e-wallet atau batalkan edit sebelum menyimpan.');
+        return;
+      }
+      nextWalletCatalog = nextWalletCatalog.map((w) =>
+        w.id === editingWalletId
+          ? { ...w, walletType: cleanType, accountNumber: cleanNum, accountHolder: cleanHolder }
+          : w
+      );
+      setWalletCatalog(nextWalletCatalog);
+      setEditingWalletId(null);
+    }
+
+    const finalActiveBanks = nextBankCatalog.filter((b) => enabledBankIds.has(b.id));
+    const finalActiveWallets = nextWalletCatalog.filter((w) => enabledWalletIds.has(w.id));
 
     let nextQrisCatalog = qrisCatalog;
     let nextEnabledQrisIds = new Set(enabledQrisIds);
@@ -505,14 +619,14 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
         staticQrisPayload: primaryQris?.payload || null,
         qrisMerchantName: primaryQris?.merchantName || primaryQris?.name || null,
         includeQris: includeQris && finalActiveQris.length > 0,
-        bankAccounts: activeBankList,
-        eWallets: activeWalletList,
+        bankAccounts: finalActiveBanks,
+        eWallets: finalActiveWallets,
         availableQrisAccounts: nextQrisCatalog,
         enabledQrisIds: includeQris ? finalActiveQris.map((q) => q.id) : [],
-        availableBankAccounts: bankCatalog,
-        enabledBankIds: activeBankList.map((b) => b.id),
-        availableEWallets: walletCatalog,
-        enabledWalletIds: activeWalletList.map((w) => w.id),
+        availableBankAccounts: nextBankCatalog,
+        enabledBankIds: finalActiveBanks.map((b) => b.id),
+        availableEWallets: nextWalletCatalog,
+        enabledWalletIds: finalActiveWallets.map((w) => w.id),
       });
       onSaved(result);
       onClose();
@@ -804,64 +918,123 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 {bankCatalog.map((b) => {
                   const isActive = enabledBankIds.has(b.id);
                   const isCustomPayer = b.id.startsWith('payer_');
+                  const isEditingThis = editingBankId === b.id;
                   return (
                     <div
                       key={b.id}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                      className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
                           ? 'bg-white border-indigo-200 shadow-2xs'
                           : 'bg-slate-100/70 border-slate-200 opacity-75'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
-                        <div className="min-w-0">
-                          <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                            <span>{b.bankName}</span>
-                            {b.isDefault && (
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
-                                Utama
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                              <span>{b.bankName}</span>
+                              {b.isDefault && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                                  Utama
+                                </span>
+                              )}
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
                               </span>
-                            )}
-                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                              {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
-                            </span>
+                            </div>
+                            <div className="font-mono font-bold text-indigo-700">{b.accountNumber}</div>
+                            <div className="text-[11px] text-slate-500 truncate">a.n. {b.accountHolder}</div>
                           </div>
-                          <div className="font-mono font-bold text-indigo-700">{b.accountNumber}</div>
-                          <div className="text-[11px] text-slate-500 truncate">a.n. {b.accountHolder}</div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => toggleBankEnabled(b.id)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
+                            }`}
+                          >
+                            {isActive ? 'Aktif' : 'Nonaktif'}
+                          </button>
+                          {isCustomPayer && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditBank(b)}
+                                title="Edit rekening tambahan Payer"
+                                aria-label="Edit rekening tambahan Payer"
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomBank(b.id)}
+                                title="Hapus rekening tambahan Payer"
+                                aria-label="Hapus rekening tambahan Payer"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => toggleBankEnabled(b.id)}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                            isActive
-                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                              : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
-                          }`}
-                        >
-                          {isActive ? 'Aktif' : 'Nonaktif'}
-                        </button>
-                        {isCustomPayer && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveCustomBank(b.id)}
-                            title="Hapus rekening tambahan Payer"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      {isCustomPayer && isEditingThis && (
+                        <div className="pt-2 border-t border-slate-200 space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={editBankName}
+                              onChange={(e) => setEditBankName(e.target.value)}
+                              placeholder="Nama Bank"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={editBankNumber}
+                              onChange={(e) => setEditBankNumber(e.target.value)}
+                              placeholder="Nomor Rekening"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-mono bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={editBankHolder}
+                              onChange={(e) => setEditBankHolder(e.target.value)}
+                              placeholder="Atas Nama"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                            />
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingBankId(null)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-bold cursor-pointer"
+                            >
+                              Batal Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveEditBank}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Simpan Edit
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             ) : (
               <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
-                Belum ada rekening bank tersimpan dari NanSplit. Tambahkan di bawah jika perlu.
+                Belum ada rekening bank aktif dari tagihan ini. Tambahkan di bawah jika perlu.
               </div>
             )}
 
@@ -933,64 +1106,123 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 {walletCatalog.map((w) => {
                   const isActive = enabledWalletIds.has(w.id);
                   const isCustomPayer = w.id.startsWith('payer_');
+                  const isEditingThis = editingWalletId === w.id;
                   return (
                     <div
                       key={w.id}
-                      className={`p-3 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                      className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
                           ? 'bg-white border-emerald-200 shadow-2xs'
                           : 'bg-slate-100/70 border-slate-200 opacity-75'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
-                        <div className="min-w-0">
-                          <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                            <span>{w.walletType}</span>
-                            {w.isDefault && (
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                                Utama
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                              <span>{w.walletType}</span>
+                              {w.isDefault && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                                  Utama
+                                </span>
+                              )}
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
                               </span>
-                            )}
-                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                              {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
-                            </span>
+                            </div>
+                            <div className="font-mono font-bold text-emerald-700">{w.accountNumber}</div>
+                            <div className="text-[11px] text-slate-500 truncate">a.n. {w.accountHolder}</div>
                           </div>
-                          <div className="font-mono font-bold text-emerald-700">{w.accountNumber}</div>
-                          <div className="text-[11px] text-slate-500 truncate">a.n. {w.accountHolder}</div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => toggleWalletEnabled(w.id)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
+                            }`}
+                          >
+                            {isActive ? 'Aktif' : 'Nonaktif'}
+                          </button>
+                          {isCustomPayer && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditWallet(w)}
+                                title="Edit e-wallet tambahan Payer"
+                                aria-label="Edit e-wallet tambahan Payer"
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomWallet(w.id)}
+                                title="Hapus e-wallet tambahan Payer"
+                                aria-label="Hapus e-wallet tambahan Payer"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => toggleWalletEnabled(w.id)}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
-                            isActive
-                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                              : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
-                          }`}
-                        >
-                          {isActive ? 'Aktif' : 'Nonaktif'}
-                        </button>
-                        {isCustomPayer && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveCustomWallet(w.id)}
-                            title="Hapus e-wallet tambahan Payer"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      {isCustomPayer && isEditingThis && (
+                        <div className="pt-2 border-t border-slate-200 space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={editWalletType}
+                              onChange={(e) => setEditWalletType(e.target.value)}
+                              placeholder="Jenis E-Wallet"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={editWalletNumber}
+                              onChange={(e) => setEditWalletNumber(e.target.value)}
+                              placeholder="Nomor HP / ID"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-mono bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={editWalletHolder}
+                              onChange={(e) => setEditWalletHolder(e.target.value)}
+                              placeholder="Atas Nama"
+                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                            />
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingWalletId(null)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-bold cursor-pointer"
+                            >
+                              Batal Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveEditWallet}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Simpan Edit
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             ) : (
               <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
-                Belum ada e-wallet tersimpan dari NanSplit. Tambahkan di bawah jika perlu.
+                Belum ada e-wallet aktif dari tagihan ini. Tambahkan di bawah jika perlu.
               </div>
             )}
 

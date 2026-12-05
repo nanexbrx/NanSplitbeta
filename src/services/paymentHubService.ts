@@ -25,6 +25,8 @@ import {
   db,
   rtdb,
   firebaseApp,
+  getVisitorFirebaseApp,
+  getPublicHubFirestore,
   firebaseProjectId,
   firebaseApiKey,
   firebaseAppId,
@@ -68,12 +70,19 @@ import {
   shouldApplyAutoApproveLunas,
   reapplyDuplicateCheckToReport,
   resolveProofVerificationLifecycle,
+  getHubReceiptStorageId,
   VISITOR_AI_GRACE_WINDOW_MS,
+  AI_JOB_STALE_TIMEOUT_MS,
   PROOF_ADVISORY_DISCLAIMER,
   PAYER_KEY_REGEX,
   type ExistingProofSummaryForCheck,
 } from '../../server/paymentHubHelpers';
-export { resolveProofVerificationLifecycle, VISITOR_AI_GRACE_WINDOW_MS };
+export {
+  resolveProofVerificationLifecycle,
+  getHubReceiptStorageId,
+  VISITOR_AI_GRACE_WINDOW_MS,
+  AI_JOB_STALE_TIMEOUT_MS,
+};
 import {
   BankAccount,
   BillSession,
@@ -119,7 +128,7 @@ interface SharedProofStream {
 }
 const sharedOwnerProofStreams = new Map<string, SharedProofStream>();
 const inFlightAiProofJobs = new Map<string, Promise<any>>();
-const CLIENT_AI_MAX_AUTO_RETRIES = 2;
+const CLIENT_AI_MAX_AUTO_RETRIES = 1;
 
 function setBoundedCache(cache: Map<string, string>, key: string, val: string, maxEntries = 60) {
   if (cache.has(key)) {
@@ -583,6 +592,59 @@ export async function resolveActiveRtdb(): Promise<Database> {
   } finally {
     inFlightRtdbProbe = null;
   }
+}
+
+let cachedVisitorRtdb: Database | null = null;
+let cachedVisitorRtdbUrl = '';
+
+export async function resolveVisitorRtdb(): Promise<Database> {
+  await resolveActiveRtdb();
+  const targetUrl = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+  if (cachedVisitorRtdb && cachedVisitorRtdbUrl === targetUrl) {
+    return cachedVisitorRtdb;
+  }
+  const visitorApp = getVisitorFirebaseApp();
+  cachedVisitorRtdb = targetUrl ? getDatabase(visitorApp, targetUrl) : getDatabase(visitorApp);
+  cachedVisitorRtdbUrl = targetUrl;
+  return cachedVisitorRtdb;
+}
+
+export async function resolveRtdbForPublicCaller(): Promise<Database> {
+  if (FirebaseService.getCurrentUser()) {
+    return resolveActiveRtdb();
+  }
+  return resolveVisitorRtdb();
+}
+
+function normalizeStaleProofAiState(proof: TransferProofSubmission, now = Date.now()): TransferProofSubmission {
+  if (proof.verificationReport) {
+    return {
+      ...proof,
+      aiInProgress: false,
+      aiHintStatus:
+        proof.aiHintStatus === 'available' || !proof.aiHintStatus ? 'available' : proof.aiHintStatus,
+    };
+  }
+  const submittedAt = Number(proof.submittedAt) || 0;
+  const elapsed = submittedAt > 0 ? now - submittedAt : Infinity;
+  const isStaleAnalyzing =
+    (proof.aiJobState === 'analyzing' || proof.aiJobState === 'retrying_auto' || proof.aiInProgress) &&
+    (elapsed < 0 || elapsed >= AI_JOB_STALE_TIMEOUT_MS);
+  if (isStaleAnalyzing) {
+    return {
+      ...proof,
+      aiInProgress: false,
+      aiJobState: 'pending_reanalysis',
+      aiHintStatus:
+        proof.aiHintStatus && proof.aiHintStatus !== 'not_requested'
+          ? proof.aiHintStatus
+          : 'unavailable',
+      aiLastError:
+        proof.aiLastError ||
+        'Pemeriksaan AI terhenti atau melewati batas waktu. Bukti tetap tersimpan dan dapat dianalisis ulang.',
+    };
+  }
+  return proof;
 }
 
 function getFirestoreRestDocsBase(): string {
@@ -1560,7 +1622,7 @@ async function writePublicProofRefBestEffort(params: {
     return;
   }
   try {
-    const activeRtdb = await resolveActiveRtdb();
+    const activeRtdb = await resolveRtdbForPublicCaller();
     const path = `hub_proof_refs/${ownerUid}/${shareToken}/${memberId}`;
     const publicUser = FirebaseService.getPublicHubAuthUser();
     const token =
@@ -2033,25 +2095,51 @@ async function syncHubRegistryAndReceiptsToRtdb(
 
   // 2. Upload compressed <= 200 KB JPEG receipt images concurrently (bounded to 3 at a time)
   const receipts = (session.receipts || []).slice(0, 15);
-  const uploadReceiptsTask = runWithBoundedConcurrency(receipts, 3, async (rec) => {
-    if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(rec.id)) {
-      imageMap.set(rec.id, false);
-      return;
-    }
-    const primaryPath = `hub_receipts/${ownerUid}/${shareToken}/${rec.id}`;
+  const uploadReceiptsTask = runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
+    const storageRecId = getHubReceiptStorageId(rec.id, idx);
+    const primaryPath = `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`;
+    const setRecImagePresence = (val: boolean) => {
+      imageMap.set(rec.id, val);
+      imageMap.set(storageRecId, val);
+    };
 
     try {
-      const localBlob = await withTimeout(
+      let localBlob: Blob | null = await withTimeout(
         ReceiptImageStore.getReceiptImageBlob(rec.id),
         4000,
         'baca cache foto struk'
-      );
+      ).catch(() => null);
+
+      if (!localBlob && storageRecId !== rec.id) {
+        localBlob = await withTimeout(
+          ReceiptImageStore.getReceiptImageBlob(storageRecId),
+          4000,
+          'baca cache foto struk'
+        ).catch(() => null);
+      }
+
+      if (!localBlob) {
+        localBlob = await withTimeout(
+          ReceiptImageStore.getOriginalReceiptImageBlob(rec.id),
+          4000,
+          'baca cadangan foto struk asli'
+        ).catch(() => null);
+      }
+
+      if (!localBlob && typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:image/')) {
+        try {
+          const resp = await fetch(rec.imageUrl);
+          if (resp.ok) {
+            localBlob = await resp.blob();
+          }
+        } catch {}
+      }
 
       if (localBlob) {
-        const primaryFingerprintKey = `${ownerUid}:${shareToken}:${rec.id}:primary`;
+        const primaryFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:primary`;
         const blobFingerprint = `${localBlob.size}:${localBlob.type || 'unknown'}`;
         if (uploadedReceiptFingerprintCache.get(primaryFingerprintKey) === blobFingerprint) {
-          imageMap.set(rec.id, true);
+          setRecImagePresence(true);
           return;
         }
 
@@ -2064,7 +2152,7 @@ async function syncHubRegistryAndReceiptsToRtdb(
           const compressed = await withTimeout(
             compressImageToJpegLimit(localBlob, MAX_STORAGE_IMAGE_BYTES),
             10000,
-            `kompresi foto struk ${rec.name || rec.id}`
+            `kompresi foto struk ${rec.name || storageRecId}`
           );
           primaryDataUrl = compressed.dataUrl;
           primarySizeBytes = compressed.sizeBytes;
@@ -2081,7 +2169,7 @@ async function syncHubRegistryAndReceiptsToRtdb(
         const primaryUploadPromise = writeRtdbJsonFast({
           path: primaryPath,
           payload: {
-            receiptId: rec.id,
+            receiptId: storageRecId,
             dataUrl: primaryDataUrl,
             mimeType: 'image/jpeg',
             sizeBytes: primarySizeBytes,
@@ -2089,7 +2177,7 @@ async function syncHubRegistryAndReceiptsToRtdb(
           },
           idToken,
           timeoutMs: 10000,
-          stageLabel: `mengunggah foto struk ${rec.name || rec.id}`,
+          stageLabel: `mengunggah foto struk ${rec.name || storageRecId}`,
         }).then(() => {
           setBoundedCache(
             uploadedReceiptFingerprintCache,
@@ -2099,18 +2187,18 @@ async function syncHubRegistryAndReceiptsToRtdb(
           );
           setBoundedCache(
             receiptImageCache,
-            `${ownerUid}:${shareToken}:${rec.id}:primary:${now}`,
+            `${ownerUid}:${shareToken}:${storageRecId}:primary:${now}`,
             primaryDataUrl
           );
         });
 
-        // Also sync immutable original backup under {rec.id}_orig concurrently when distinct
-        const origKey = getOriginalReceiptImageKey(rec.id);
+        // Also sync immutable original backup under {storageRecId}_orig concurrently when distinct
+        const origKey = getOriginalReceiptImageKey(storageRecId);
         const origUploadPromise = (async () => {
           if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) return;
           const origBlob = await ReceiptImageStore.getOriginalReceiptImageBlob(rec.id);
           if (!origBlob || origBlob.size <= 0 || origBlob.size === primarySizeBytes) return;
-          const origFingerprintKey = `${ownerUid}:${shareToken}:${rec.id}:orig`;
+          const origFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:orig`;
           const origFingerprint = `${origBlob.size}:${origBlob.type || 'unknown'}`;
           if (uploadedReceiptFingerprintCache.get(origFingerprintKey) === origFingerprint) return;
 
@@ -2141,12 +2229,12 @@ async function syncHubRegistryAndReceiptsToRtdb(
               },
               idToken,
               timeoutMs: 10000,
-              stageLabel: `mengunggah foto struk asli ${rec.name || rec.id}`,
+              stageLabel: `mengunggah foto struk asli ${rec.name || storageRecId}`,
             });
             setBoundedCache(uploadedReceiptFingerprintCache, origFingerprintKey, origFingerprint, 120);
             setBoundedCache(
               receiptImageCache,
-              `${ownerUid}:${shareToken}:${rec.id}:original:${now}`,
+              `${ownerUid}:${shareToken}:${storageRecId}:original:${now}`,
               origDataUrl
             );
           }
@@ -2155,16 +2243,16 @@ async function syncHubRegistryAndReceiptsToRtdb(
         });
 
         await Promise.all([primaryUploadPromise, origUploadPromise]);
-        imageMap.set(rec.id, true);
+        setRecImagePresence(true);
         return;
       }
 
-      const carriedOver = fallbackReceiptDataUrls?.get(rec.id);
+      const carriedOver = fallbackReceiptDataUrls?.get(rec.id) || fallbackReceiptDataUrls?.get(storageRecId);
       if (carriedOver && carriedOver.dataUrl.startsWith('data:image/jpeg;base64,')) {
         await writeRtdbJsonFast({
           path: primaryPath,
           payload: {
-            receiptId: rec.id,
+            receiptId: storageRecId,
             dataUrl: carriedOver.dataUrl,
             mimeType: 'image/jpeg',
             sizeBytes: carriedOver.sizeBytes,
@@ -2172,26 +2260,61 @@ async function syncHubRegistryAndReceiptsToRtdb(
           },
           idToken,
           timeoutMs: 10000,
-          stageLabel: `menyalin foto struk ${rec.name || rec.id}`,
+          stageLabel: `menyalin foto struk ${rec.name || storageRecId}`,
         });
-        imageMap.set(rec.id, true);
+        setRecImagePresence(true);
         return;
       }
 
-      if (rec.hasReceiptImage || rec.imageUrl) {
-        const activeRtdb = await resolveActiveRtdb();
+      // Always verify if image already exists in RTDB (multi-device or refreshed session where IndexedDB is empty)
+      const activeRtdb = await resolveActiveRtdb();
+      const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+      let existsInRtdb = false;
+      if (typeof fetch === 'function' && rtdbBase) {
+        try {
+          const existingPrimary = await rtdbRestGetJson<{ dataUrl?: string }>({
+            rtdbBaseUrl: rtdbBase,
+            path: primaryPath,
+            idToken,
+            timeoutMs: 6000,
+            stageLabel: `periksa foto struk ${rec.name || storageRecId}`,
+          });
+          if (existingPrimary?.dataUrl?.startsWith('data:image/jpeg;base64,')) {
+            existsInRtdb = true;
+          } else {
+            const origKey = getOriginalReceiptImageKey(storageRecId);
+            if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+              const existingOrig = await rtdbRestGetJson<{ dataUrl?: string }>({
+                rtdbBaseUrl: rtdbBase,
+                path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+                idToken,
+                timeoutMs: 6000,
+                stageLabel: `periksa cadangan foto struk ${rec.name || storageRecId}`,
+              });
+              existsInRtdb = Boolean(existingOrig?.dataUrl?.startsWith('data:image/jpeg;base64,'));
+            }
+          }
+        } catch {
+          const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
+          const existingSnap = await withTimeout(
+            rtdbGet(receiptNodeRef),
+            8000,
+            `periksa foto struk ${rec.name || storageRecId}`
+          ).catch(() => null);
+          existsInRtdb = Boolean(existingSnap?.exists());
+        }
+      } else {
         const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
         const existingSnap = await withTimeout(
           rtdbGet(receiptNodeRef),
           8000,
-          `periksa foto struk ${rec.name || rec.id}`
+          `periksa foto struk ${rec.name || storageRecId}`
         );
-        imageMap.set(rec.id, existingSnap.exists());
-      } else {
-        imageMap.set(rec.id, false);
+        existsInRtdb = existingSnap.exists();
       }
+      setRecImagePresence(existsInRtdb);
     } catch (err: any) {
-      imageMap.set(rec.id, false);
+      setRecImagePresence(false);
       warnings.push(
         formatPaymentHubError(err, `Foto struk "${rec.name || rec.merchantName || rec.id}"`)
       );
@@ -3299,14 +3422,21 @@ export function buildHubAndDetailPayloads(
   }));
 
   // Strict allowlist: NO storagePath, NO imageUrl, NO URLs on receiptsMeta
-  const receiptsMeta: PublicHubReceiptMeta[] = safeReceipts.map((r, idx) => ({
-    receiptId: sanitizeDocId(r.id, `rec_${idx + 1}`, 80),
-    name: boundedStr(r.name || r.merchantName, 'Struk', 160),
-    merchantName: boundedStr(r.merchantName || r.name, 'Merchant', 160),
-    date: boundedStr(r.date || session.date, new Date(now).toISOString().slice(0, 10), 40),
-    grandTotal: finiteRoundedNonNeg(r.grandTotal || 0),
-    hasImage: Boolean(receiptImageAvailability.get(r.id)),
-  }));
+  const receiptsMeta: PublicHubReceiptMeta[] = safeReceipts.map((r, idx) => {
+    const storageRecId = getHubReceiptStorageId(r.id, idx);
+    const hasImg = Boolean(
+      receiptImageAvailability.get(r.id) ||
+        receiptImageAvailability.get(storageRecId)
+    );
+    return {
+      receiptId: storageRecId,
+      name: boundedStr(r.name || r.merchantName, 'Struk', 160),
+      merchantName: boundedStr(r.merchantName || r.name, 'Merchant', 160),
+      date: boundedStr(r.date || session.date, new Date(now).toISOString().slice(0, 10), 40),
+      grandTotal: finiteRoundedNonNeg(r.grandTotal || 0),
+      hasImage: hasImg,
+    };
+  });
 
   const bankAccounts = safeBankAccounts.map((b, idx) => ({
     id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
@@ -3380,9 +3510,15 @@ export function buildHubAndDetailPayloads(
     updatedAt: now,
   };
 
+  const receiptIdBySourceId = new Map<string, string>();
+  safeReceipts.forEach((r, idx) => {
+    receiptIdBySourceId.set(r.id, getHubReceiptStorageId(r.id, idx));
+  });
+
   const memberDetails: PublicMemberPaymentDetail[] = safeCalcMembers.map((m, idx) => {
     const safeBreakdowns = (m.receiptBreakdowns || []).slice(0, 15).map((b, rIdx) => {
-      const safeReceiptId = sanitizeDocId(b.receiptId, `rec_${rIdx + 1}`, 80);
+      const safeReceiptId =
+        receiptIdBySourceId.get(b.receiptId) || getHubReceiptStorageId(b.receiptId, rIdx);
       const cappedItems = b.items.slice(0, 19);
       if (b.items.length > 19) {
         const rest = b.items.slice(19);
@@ -4237,22 +4373,38 @@ export const PaymentHubService = {
       }
 
       options?.onStage?.('Mengaktifkan akses Payer khusus...');
-      const resolvedMethodsSnapshot = StorageService.resolveSessionPaymentMethods(sessionWithHub);
-      const allOwnerQris = buildSanitizedQrisCatalogEntries(
-        StorageService.getQrisAccounts(),
-        resolvedMethodsSnapshot.qrisPayload,
-        hubSummary.qrisMerchantName
-      );
-      // Merge any active QRIS entries from resolvedMethodsSnapshot if not in catalog
-      const qrisCatalogIds = new Set(allOwnerQris.map((q) => q.id));
-      for (const act of resolvedMethodsSnapshot.activeQrisAccounts || []) {
-        const sanitized = buildSanitizedQrisCatalogEntries([act]);
-        if (sanitized[0] && !qrisCatalogIds.has(sanitized[0].id) && allOwnerQris.length < 15) {
-          allOwnerQris.push(sanitized[0]);
-          qrisCatalogIds.add(sanitized[0].id);
+      // Sync ONLY methods explicitly active/selected for this Bill + preserve any Payer-added custom methods
+      let existingPayerConfigRaw: Partial<PayerHubMethodsConfig> | null = null;
+      if (existingHubData && canUseRest && idToken) {
+        const existingCfgDoc = await firestoreRestGetDocByPath({
+          docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'],
+          idToken,
+          appCheckToken,
+          timeoutMs: 5000,
+          stageLabel: 'membaca metode Payer eksisting',
+        }).catch(() => null);
+        if (existingCfgDoc) {
+          existingPayerConfigRaw = fromFirestoreRestValue({
+            mapValue: { fields: existingCfgDoc.fields },
+          }) as Partial<PayerHubMethodsConfig> | null;
         }
       }
-      const allOwnerBanks: BankAccount[] = StorageService.getBankAccounts()
+
+      const resolvedMethodsSnapshot = StorageService.resolveSessionPaymentMethods(sessionWithHub);
+      const sessionQrisCatalog = resolvedMethodsSnapshot.includeQris
+        ? buildSanitizedQrisCatalogEntries(
+            resolvedMethodsSnapshot.activeQrisAccounts || [],
+            resolvedMethodsSnapshot.qrisPayload,
+            hubSummary.qrisMerchantName
+          )
+        : [];
+      for (const pq of existingPayerConfigRaw?.availableQrisAccounts || []) {
+        if (pq?.id?.startsWith('payer_') && !sessionQrisCatalog.some((q) => q.id === pq.id) && sessionQrisCatalog.length < 15) {
+          sessionQrisCatalog.push(pq);
+        }
+      }
+
+      const sessionBanksCatalog: BankAccount[] = (resolvedMethodsSnapshot.bankAccounts || [])
         .slice(0, 10)
         .map((b, idx) => ({
           id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
@@ -4261,12 +4413,13 @@ export const PaymentHubService = {
           accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
           ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
         }));
-      for (const b of hubSummary.bankAccounts) {
-        if (!allOwnerBanks.some((ob) => ob.id === b.id) && allOwnerBanks.length < 10) {
-          allOwnerBanks.push(b);
+      for (const pb of existingPayerConfigRaw?.availableBankAccounts || []) {
+        if (pb?.id?.startsWith('payer_') && !sessionBanksCatalog.some((b) => b.id === pb.id) && sessionBanksCatalog.length < 10) {
+          sessionBanksCatalog.push(pb);
         }
       }
-      const allOwnerWallets: EWalletAccount[] = StorageService.getEWallets()
+
+      const sessionWalletsCatalog: EWalletAccount[] = (resolvedMethodsSnapshot.eWallets || [])
         .slice(0, 10)
         .map((w, idx) => ({
           id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
@@ -4275,40 +4428,87 @@ export const PaymentHubService = {
           accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
           ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
         }));
-      for (const w of hubSummary.eWallets) {
-        if (!allOwnerWallets.some((ow) => ow.id === w.id) && allOwnerWallets.length < 10) {
-          allOwnerWallets.push(w);
+      for (const pw of existingPayerConfigRaw?.availableEWallets || []) {
+        if (pw?.id?.startsWith('payer_') && !sessionWalletsCatalog.some((w) => w.id === pw.id) && sessionWalletsCatalog.length < 10) {
+          sessionWalletsCatalog.push(pw);
         }
       }
+
+      const existingEnabledBankSet = new Set(existingPayerConfigRaw?.enabledBankIds || []);
+      const enabledBankIds = sessionBanksCatalog
+        .filter((b) =>
+          b.id.startsWith('payer_')
+            ? existingEnabledBankSet.has(b.id)
+            : hubSummary.bankAccounts.some((hb) => hb.id === b.id) || existingEnabledBankSet.has(b.id)
+        )
+        .map((b) => b.id);
+      const activeConfigBanks = sessionBanksCatalog.filter((b) => enabledBankIds.includes(b.id));
+
+      const existingEnabledWalletSet = new Set(existingPayerConfigRaw?.enabledWalletIds || []);
+      const enabledWalletIds = sessionWalletsCatalog
+        .filter((w) =>
+          w.id.startsWith('payer_')
+            ? existingEnabledWalletSet.has(w.id)
+            : hubSummary.eWallets.some((hw) => hw.id === w.id) || existingEnabledWalletSet.has(w.id)
+        )
+        .map((w) => w.id);
+      const activeConfigWallets = sessionWalletsCatalog.filter((w) => enabledWalletIds.includes(w.id));
+
       const enabledQrisIds = hubSummary.hasQris
         ? (hubSummary.qrisOptions && hubSummary.qrisOptions.length > 0
             ? hubSummary.qrisOptions.map((q) => q.id)
-            : allOwnerQris[0]
-              ? [allOwnerQris[0].id]
+            : sessionQrisCatalog[0]
+              ? [sessionQrisCatalog[0].id]
               : [])
         : [];
+      const activeConfigQris = sessionQrisCatalog.filter((q) => enabledQrisIds.includes(q.id));
+      const effectiveIncludeQris = Boolean(hubSummary.hasQris && activeConfigQris.length > 0);
       const payerStaticQris =
         resolvedMethodsSnapshot.qrisPayload &&
         resolvedMethodsSnapshot.qrisPayload.length <= 1024
           ? resolvedMethodsSnapshot.qrisPayload
-          : allOwnerQris.find((q) => enabledQrisIds.includes(q.id))?.payload ||
-            allOwnerQris[0]?.payload ||
-            null;
+          : activeConfigQris[0]?.payload || sessionQrisCatalog[0]?.payload || null;
+
+      // Keep Firestore hubSummary consistent if Payer had previously added active payer_* methods
+      if (
+        JSON.stringify(activeConfigBanks) !== JSON.stringify(hubSummary.bankAccounts) ||
+        JSON.stringify(activeConfigWallets) !== JSON.stringify(hubSummary.eWallets)
+      ) {
+        hubSummary.bankAccounts = activeConfigBanks;
+        hubSummary.eWallets = activeConfigWallets;
+        if (canUseRest && idToken) {
+          await firestoreRestPatchDocFields({
+            docPathSegments: [PAYMENT_HUBS_COLLECTION, shareToken],
+            fields: {
+              bankAccounts: toFirestoreRestValue(activeConfigBanks),
+              eWallets: toFirestoreRestValue(activeConfigWallets),
+              updatedAt: { integerValue: String(Math.trunc(now)) },
+            },
+            updateMaskPaths: ['bankAccounts', 'eWallets', 'updatedAt'],
+            idToken,
+            appCheckToken,
+            timeoutMs: 6000,
+            requireExists: true,
+            stageLabel: 'menjaga rekening aktif Payment Hub',
+          }).catch(() => {});
+        }
+      }
+
       const payerConfigPayload: PayerHubMethodsConfig = sanitizeForFirestore({
         shareToken,
         ownerUid: user.uid,
         staticQrisPayload: payerStaticQris,
-        qrisMerchantName: hubSummary.qrisMerchantName || allOwnerQris[0]?.merchantName || null,
-        includeQris: Boolean(hubSummary.hasQris),
-        qrisOptions: hubSummary.qrisOptions || [],
-        availableQrisAccounts: allOwnerQris,
-        enabledQrisIds,
-        availableBankAccounts: allOwnerBanks,
-        enabledBankIds: hubSummary.bankAccounts.map((b) => b.id),
-        availableEWallets: allOwnerWallets,
-        enabledWalletIds: hubSummary.eWallets.map((w) => w.id),
-        bankAccounts: hubSummary.bankAccounts,
-        eWallets: hubSummary.eWallets,
+        qrisMerchantName: hubSummary.qrisMerchantName || activeConfigQris[0]?.merchantName || null,
+        includeQris: effectiveIncludeQris,
+        qrisOptions: effectiveIncludeQris ? buildPublicQrisOptionsFromCatalog(activeConfigQris) : [],
+        availableQrisAccounts: sessionQrisCatalog,
+        enabledQrisIds: effectiveIncludeQris ? enabledQrisIds : [],
+        availableBankAccounts: sessionBanksCatalog,
+        enabledBankIds,
+        availableEWallets: sessionWalletsCatalog,
+        enabledWalletIds,
+        bankAccounts: activeConfigBanks,
+        eWallets: activeConfigWallets,
         updatedAt: now,
       });
 
@@ -4702,26 +4902,52 @@ export const PaymentHubService = {
     const cached = receiptImageCache.get(cacheKey);
     if (cached) return cached;
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
+    const path = `hub_receipts/${ownerUid}/${shareToken}/${rtdbReceiptKey}`;
+    await resolveActiveRtdb().catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Foto struk'));
     });
+    const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
 
-    const receiptNodeRef = rtdbRef(activeRtdb, `hub_receipts/${ownerUid}/${shareToken}/${rtdbReceiptKey}`);
-    const snap = await withTimeout(
-      rtdbGet(receiptNodeRef),
-      10000,
-      variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk'
-    ).catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Foto struk'));
-    });
-
-    if (!snap.exists()) {
-      throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
+    let dataUrl = '';
+    if (typeof fetch === 'function' && rtdbBase) {
+      try {
+        const publicUser = FirebaseService.getPublicHubAuthUser();
+        const idToken = publicUser ? await publicUser.getIdToken(false).catch(() => null) : null;
+        const val = await rtdbRestGetJson<{ dataUrl?: string }>({
+          rtdbBaseUrl: rtdbBase,
+          path,
+          idToken,
+          timeoutMs: 10000,
+          stageLabel: variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk',
+        });
+        dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
+      } catch {
+        // fallback cleanly to SDK below
+      }
     }
-    const val = snap.val();
-    const dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
+
+    if (!dataUrl) {
+      const activeRtdb = await resolveRtdbForPublicCaller().catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Foto struk'));
+      });
+      const receiptNodeRef = rtdbRef(activeRtdb, path);
+      const snap = await withTimeout(
+        rtdbGet(receiptNodeRef),
+        10000,
+        variant === 'original' ? 'memuat foto struk asli' : 'memuat hasil scan struk'
+      ).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Foto struk'));
+      });
+
+      if (!snap.exists()) {
+        throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
+      }
+      const val = snap.val();
+      dataUrl = typeof val?.dataUrl === 'string' ? val.dataUrl : '';
+    }
+
     if (!dataUrl.startsWith('data:image/jpeg;base64,')) {
-      throw new Error('Format foto struk di database tidak valid.');
+      throw new Error('Foto struk belum diunggah atau tidak tersedia untuk sesi ini.');
     }
     setBoundedCache(receiptImageCache, cacheKey, dataUrl);
     return dataUrl;
@@ -4835,7 +5061,7 @@ export const PaymentHubService = {
       return cached;
     }
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
+    const activeRtdb = await resolveRtdbForPublicCaller().catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Bukti pembayaran'));
     });
     const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
@@ -4898,8 +5124,9 @@ export const PaymentHubService = {
     memberName: string;
     file: File | Blob;
     senderNote?: string;
+    reuseSlot?: { slotId: string; proofId: string } | null;
   }): Promise<TransferProofSubmission> {
-    const { shareToken, ownerUid, sessionId, memberId, memberName, file, senderNote } = params;
+    const { shareToken, ownerUid, sessionId, memberId, memberName, file, senderNote, reuseSlot } = params;
     if (!file) {
       throw new Error('Pilih foto bukti transfer terlebih dahulu.');
     }
@@ -4929,32 +5156,95 @@ export const PaymentHubService = {
       throw new Error(formatPaymentHubError(err, 'Autentikasi pengunjung'));
     });
     const visitorUid = visitorUser.uid;
+    const visitorToken = await withTimeout(
+      visitorUser.getIdToken(false),
+      10000,
+      'verifikasi token pengunjung'
+    ).catch(() => null);
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
+    const activeRtdb = await resolveRtdbForPublicCaller().catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Realtime Database'));
     });
+    const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+    const visitorSlotsPath = `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${visitorUid}`;
 
-    const visitorSlotsRef = rtdbRef(
-      activeRtdb,
-      `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${visitorUid}`
+    let existingSlots: Record<string, any> = {};
+    let readSlotsViaRest = false;
+    if (typeof fetch === 'function' && rtdbBase && visitorToken) {
+      try {
+        const restSlots = await rtdbRestGetJson<Record<string, any>>({
+          rtdbBaseUrl: rtdbBase,
+          path: visitorSlotsPath,
+          idToken: visitorToken,
+          timeoutMs: 8000,
+          stageLabel: 'memeriksa kuota upload pengunjung',
+        });
+        existingSlots = restSlots && typeof restSlots === 'object' ? restSlots : {};
+        readSlotsViaRest = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+          throw new Error(formatPaymentHubError(restErr, 'Memeriksa slot bukti'));
+        }
+      }
+    }
+
+    if (!readSlotsViaRest) {
+      const visitorSlotsRef = rtdbRef(activeRtdb, visitorSlotsPath);
+      const existingSlotsSnap = await withTimeout(
+        rtdbGet(visitorSlotsRef),
+        10000,
+        'memeriksa kuota upload pengunjung'
+      ).catch((err) => {
+        throw new Error(formatPaymentHubError(err, 'Memeriksa slot bukti'));
+      });
+      existingSlots = existingSlotsSnap.exists() ? existingSlotsSnap.val() || {} : {};
+    }
+
+    const canReuseGivenSlot = Boolean(
+      reuseSlot?.slotId &&
+        reuseSlot?.proofId &&
+        (PROOF_SLOTS as readonly string[]).includes(reuseSlot.slotId) &&
+        (!existingSlots[reuseSlot.slotId] ||
+          (existingSlots[reuseSlot.slotId]?.proofId === reuseSlot.proofId &&
+            existingSlots[reuseSlot.slotId]?.status === 'pending_review'))
     );
-    const existingSlotsSnap = await withTimeout(
-      rtdbGet(visitorSlotsRef),
-      10000,
-      'memeriksa kuota upload pengunjung'
-    ).catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Memeriksa slot bukti'));
-    });
 
-    const existingSlots = existingSlotsSnap.exists() ? existingSlotsSnap.val() || {} : {};
-    const freeSlotId = PROOF_SLOTS.find((slot) => !existingSlots[slot]);
+    const freeSlotId = canReuseGivenSlot
+      ? reuseSlot!.slotId
+      : PROOF_SLOTS.find((slot) => !existingSlots[slot]);
+
     if (!freeSlotId) {
       throw new Error(
-        'Batas maksimum 3 upload bukti untuk sesi browser ini telah tercapai. Hubungi pemilik tagihan jika perlu mengirim ulang.'
+        'Batas maksimum 3 upload bukti untuk sesi browser ini telah tercapai. Hubungi Payer atau pemilik tagihan jika perlu mengirim ulang.'
       );
     }
 
-    const proofId = generateProofId();
+    const proofId = canReuseGivenSlot ? reuseSlot!.proofId : generateProofId();
+    if (existingSlots[freeSlotId]?.proofId === proofId) {
+      // Idempotent retry: already safely committed on RTDB during previous network blip
+      const existingItem = existingSlots[freeSlotId] as TransferProofSubmission;
+      await writePublicProofRefBestEffort({
+        ownerUid,
+        shareToken,
+        memberId,
+        proofRef: buildPublicProofRefPayload({
+          proofId,
+          visitorUid,
+          slotId: freeSlotId,
+          status: existingItem.status || 'pending_review',
+          submittedAt: existingItem.submittedAt || Date.now(),
+        }),
+        idToken: visitorToken,
+      });
+      setBoundedCache(proofImageCache, `${ownerUid}:${shareToken}:${proofId}`, dataUrl);
+      return normalizeStaleProofAiState({
+        ...existingItem,
+        memberId: existingItem.memberId || memberId,
+        visitorUid: existingItem.visitorUid || visitorUid,
+        slotId: existingItem.slotId || freeSlotId,
+      });
+    }
+
     const cleanNote = senderNote?.trim() ? senderNote.trim().slice(0, 200) : undefined;
     const proofPayload: TransferProofSubmission = {
       proofId,
@@ -4975,15 +5265,38 @@ export const PaymentHubService = {
       ...(cleanNote ? { senderNote: cleanNote } : {}),
     };
 
-    const slotRef = rtdbRef(
-      activeRtdb,
-      `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${visitorUid}/${freeSlotId}`
-    );
-    await withTimeout(rtdbSet(slotRef, proofPayload), 15000, 'mengirim bukti transfer').catch((err) => {
-      throw new Error(formatPaymentHubError(err, 'Mengirim bukti transfer'));
-    });
+    const slotPath = `${visitorSlotsPath}/${freeSlotId}`;
+    const retrySlot = { slotId: freeSlotId, proofId };
+    let writtenViaRest = false;
+    if (typeof fetch === 'function' && rtdbBase && visitorToken) {
+      try {
+        await rtdbRestSetJson({
+          rtdbBaseUrl: rtdbBase,
+          path: slotPath,
+          payload: proofPayload,
+          idToken: visitorToken,
+          timeoutMs: 12000,
+          stageLabel: 'mengirim bukti transfer',
+        });
+        writtenViaRest = true;
+      } catch (restErr: any) {
+        if (restErr?.isDefinitiveRuleOrAuthError || isRtdbPermissionDeniedError(restErr)) {
+          const wrapped: any = new Error(formatPaymentHubError(restErr, 'Mengirim bukti transfer'));
+          wrapped.retrySlot = retrySlot;
+          throw wrapped;
+        }
+      }
+    }
 
-    const visitorToken = await visitorUser.getIdToken(false).catch(() => null);
+    if (!writtenViaRest) {
+      const slotRef = rtdbRef(activeRtdb, slotPath);
+      await withTimeout(rtdbSet(slotRef, proofPayload), 15000, 'mengirim bukti transfer').catch((err) => {
+        const wrapped: any = new Error(formatPaymentHubError(err, 'Mengirim bukti transfer'));
+        wrapped.retrySlot = retrySlot;
+        throw wrapped;
+      });
+    }
+
     const refPayload = buildPublicProofRefPayload({
       proofId,
       visitorUid,
@@ -5007,28 +5320,45 @@ export const PaymentHubService = {
   async fetchVisitorLatestProofForMember(
     ownerUid: string,
     shareToken: string,
-    memberId: string
+    memberId: string,
+    uidOverride?: string | null
   ): Promise<TransferProofSubmission | null> {
     const currentUser = FirebaseService.getPublicHubAuthUser();
-    if (!currentUser || !ownerUid || !shareToken || !memberId) {
+    const targetUid = uidOverride || currentUser?.uid || '';
+    if (!targetUid || !ownerUid || !shareToken || !memberId) {
       return null;
     }
 
-    const activeRtdb = await resolveActiveRtdb().catch(() => null);
-    if (!activeRtdb) return null;
+    const visitorSlotsPath = `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${targetUid}`;
+    await resolveActiveRtdb().catch(() => null);
+    const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+    const idToken = currentUser ? await currentUser.getIdToken(false).catch(() => null) : null;
 
-    const visitorSlotsRef = rtdbRef(
-      activeRtdb,
-      `hub_proofs/${ownerUid}/${shareToken}/${memberId}/${currentUser.uid}`
-    );
-    const snap = await withTimeout(
-      rtdbGet(visitorSlotsRef),
-      8000,
-      'memeriksa bukti transfer sebelumnya'
-    ).catch(() => null);
+    let rawSlots: Record<string, any> | null = null;
+    if (typeof fetch === 'function' && rtdbBase && idToken) {
+      rawSlots = await rtdbRestGetJson<Record<string, any>>({
+        rtdbBaseUrl: rtdbBase,
+        path: visitorSlotsPath,
+        idToken,
+        timeoutMs: 7000,
+        stageLabel: 'memeriksa bukti transfer sebelumnya',
+      }).catch(() => null);
+    }
 
-    if (!snap || !snap.exists()) return null;
-    const rawSlots = snap.val();
+    if (!rawSlots) {
+      const activeRtdb = await resolveRtdbForPublicCaller().catch(() => null);
+      if (!activeRtdb) return null;
+      const visitorSlotsRef = rtdbRef(activeRtdb, visitorSlotsPath);
+      const snap = await withTimeout(
+        rtdbGet(visitorSlotsRef),
+        8000,
+        'memeriksa bukti transfer sebelumnya'
+      ).catch(() => null);
+      if (snap && snap.exists()) {
+        rawSlots = snap.val();
+      }
+    }
+
     if (!rawSlots || typeof rawSlots !== 'object') return null;
 
     const list: TransferProofSubmission[] = [];
@@ -5040,14 +5370,16 @@ export const PaymentHubService = {
           parsedReport = JSON.parse(item.verificationReportJson) as ProofVerificationReport;
         } catch {}
       }
-      list.push({
-        ...(item as TransferProofSubmission),
-        memberId: item.memberId || memberId,
-        visitorUid: item.visitorUid || currentUser.uid,
-        slotId: item.slotId || slotId,
-        aiHintStatus: item.aiHintStatus || 'not_requested',
-        verificationReport: parsedReport || item.verificationReport || null,
-      });
+      list.push(
+        normalizeStaleProofAiState({
+          ...(item as TransferProofSubmission),
+          memberId: item.memberId || memberId,
+          visitorUid: item.visitorUid || targetUid,
+          slotId: item.slotId || slotId,
+          aiHintStatus: item.aiHintStatus || 'not_requested',
+          verificationReport: parsedReport || item.verificationReport || null,
+        })
+      );
     }
 
     if (list.length === 0) return null;
@@ -5080,7 +5412,15 @@ export const PaymentHubService = {
         unsubscribeRtdb = undefined;
       }
 
-      resolveActiveRtdb()
+      void this.fetchVisitorLatestProofForMember(ownerUid, shareToken, memberId, uid)
+        .then((initialProof) => {
+          if (!destroyed && initialProof) {
+            onProof(initialProof);
+          }
+        })
+        .catch(() => {});
+
+      resolveRtdbForPublicCaller()
         .then((activeRtdb) => {
           if (destroyed || attachedUid !== uid) return;
           const visitorSlotsRef = rtdbRef(
@@ -5109,14 +5449,16 @@ export const PaymentHubService = {
                     parsedReport = JSON.parse(item.verificationReportJson) as ProofVerificationReport;
                   } catch {}
                 }
-                list.push({
-                  ...(item as TransferProofSubmission),
-                  memberId: item.memberId || memberId,
-                  visitorUid: item.visitorUid || uid,
-                  slotId: item.slotId || slotId,
-                  aiHintStatus: item.aiHintStatus || 'not_requested',
-                  verificationReport: parsedReport || item.verificationReport || null,
-                });
+                list.push(
+                  normalizeStaleProofAiState({
+                    ...(item as TransferProofSubmission),
+                    memberId: item.memberId || memberId,
+                    visitorUid: item.visitorUid || uid,
+                    slotId: item.slotId || slotId,
+                    aiHintStatus: item.aiHintStatus || 'not_requested',
+                    verificationReport: parsedReport || item.verificationReport || null,
+                  })
+                );
               }
               if (list.length === 0) {
                 onProof(null);
@@ -5247,7 +5589,7 @@ export const PaymentHubService = {
 
       const persistVisitorAiPatchToRtdb = async (patch: Record<string, any>) => {
         try {
-          const activeRtdb = await resolveActiveRtdb();
+          const activeRtdb = await resolveRtdbForPublicCaller();
           const rtdbPath = `hub_proofs/${proof.ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
           const slotRef = rtdbRef(activeRtdb, rtdbPath);
           const idToken = await FirebaseService.getAuthIdToken().catch(() => null);
@@ -5335,7 +5677,7 @@ export const PaymentHubService = {
           const resp = await fetchWithTimeout(
             '/api/payment-hub/visitor-verify-proof',
             { method: 'POST', headers, body: requestBody },
-            55000,
+            28000,
             'pemeriksaan AI bukti transfer'
           );
           lastRespStatus = resp.status;
@@ -5536,7 +5878,7 @@ export const PaymentHubService = {
           item.aiHintStatus === 'rate_limited')
           ? 'available'
           : item.aiHintStatus || 'not_requested';
-      const normalized: TransferProofSubmission = {
+      const normalized: TransferProofSubmission = normalizeStaleProofAiState({
         ...item,
         memberId: item.memberId || memberId,
         visitorUid: item.visitorUid || visitorUid,
@@ -5551,7 +5893,7 @@ export const PaymentHubService = {
           (resolvedAiHintStatus === 'unavailable' || resolvedAiHintStatus === 'rate_limited')
             ? item.aiLastError || proofErrorCache.get(errKey) || null
             : null,
-      };
+      });
       if (normalized.imageDataUrl) {
         setBoundedCache(
           proofImageCache,
@@ -6004,7 +6346,7 @@ export const PaymentHubService = {
           const resp = await fetchWithTimeout(
             '/api/payment-hub/analyze-proof-hint',
             { method: 'POST', headers, body: requestBody },
-            55000,
+            28000,
             'verifikasi AI bukti transfer'
           );
           lastRespStatus = resp.status;
@@ -7281,7 +7623,7 @@ export const PaymentHubService = {
     void this.fetchPayerMethodsConfig(shareToken).then(emit).catch(() => {});
 
     const unsubSnap = onSnapshot(
-      doc(db, PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
+      doc(getPublicHubFirestore(), PAYMENT_HUBS_COLLECTION, shareToken, 'payer_config', 'methods'),
       (snap) => {
         if (destroyed || !snap.exists()) return;
         emit(snap.data() as PayerHubMethodsConfig);
@@ -7318,30 +7660,6 @@ export const PaymentHubService = {
     );
     if (sessions.length === 0) return 0;
 
-    const ownerQris = buildSanitizedQrisCatalogEntries(
-      StorageService.getQrisAccounts(),
-      StorageService.getDefaultQris(),
-      StorageService.getDefaultQrisMerchant()
-    );
-    const ownerBanks: BankAccount[] = StorageService.getBankAccounts()
-      .slice(0, 10)
-      .map((b, idx) => ({
-        id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
-        bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
-        accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
-        accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
-        ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
-      }));
-    const ownerWallets: EWalletAccount[] = StorageService.getEWallets()
-      .slice(0, 10)
-      .map((w, idx) => ({
-        id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
-        walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
-        accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
-        accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
-        ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
-      }));
-
     let syncedCount = 0;
     const now = Date.now();
 
@@ -7360,20 +7678,48 @@ export const PaymentHubService = {
           ? (fromFirestoreRestValue({ mapValue: { fields: existingDoc.fields } }) as Partial<PayerHubMethodsConfig> | null)
           : null;
 
-        // Preserve any Payer-added custom methods while keeping NanSplit's latest owner catalog up to date
-        const mergedQris: PayerQrisCatalogEntry[] = [...ownerQris];
+        // Sync strictly methods selected/enabled on THIS Bill session (never leak unselected global catalog accounts)
+        const resolvedSessMethods = StorageService.resolveSessionPaymentMethods(sess);
+        const sessionQris = resolvedSessMethods.includeQris
+          ? buildSanitizedQrisCatalogEntries(
+              resolvedSessMethods.activeQrisAccounts || [],
+              resolvedSessMethods.qrisPayload,
+              resolvedSessMethods.qrisName || sess.merchantQrisName
+            )
+          : [];
+        const sessionBanks: BankAccount[] = (resolvedSessMethods.bankAccounts || [])
+          .slice(0, 10)
+          .map((b, idx) => ({
+            id: sanitizeDocId(b.id, `bank_${idx + 1}`, 80),
+            bankName: nonEmptyBounded(b.bankName, 'Bank', 80),
+            accountNumber: nonEmptyBounded(b.accountNumber, '-', 80),
+            accountHolder: nonEmptyBounded(b.accountHolder, 'Pemilik', 120),
+            ...(typeof b.isDefault === 'boolean' ? { isDefault: b.isDefault } : {}),
+          }));
+        const sessionWallets: EWalletAccount[] = (resolvedSessMethods.eWallets || [])
+          .slice(0, 10)
+          .map((w, idx) => ({
+            id: sanitizeDocId(w.id, `wallet_${idx + 1}`, 80),
+            walletType: nonEmptyBounded(w.walletType, 'E-Wallet', 80),
+            accountNumber: nonEmptyBounded(w.accountNumber, '-', 80),
+            accountHolder: nonEmptyBounded(w.accountHolder, 'Pemilik', 120),
+            ...(typeof w.isDefault === 'boolean' ? { isDefault: w.isDefault } : {}),
+          }));
+
+        // Preserve any Payer-added custom methods while keeping this Bill's active NanSplit selection in sync
+        const mergedQris: PayerQrisCatalogEntry[] = [...sessionQris];
         for (const q of existingRaw?.availableQrisAccounts || []) {
           if (q?.id?.startsWith('payer_') && !mergedQris.some((o) => o.id === q.id) && mergedQris.length < 15) {
             mergedQris.push(q);
           }
         }
-        const mergedBanks: BankAccount[] = [...ownerBanks];
+        const mergedBanks: BankAccount[] = [...sessionBanks];
         for (const b of existingRaw?.availableBankAccounts || []) {
           if (b?.id?.startsWith('payer_') && !mergedBanks.some((o) => o.id === b.id) && mergedBanks.length < 10) {
             mergedBanks.push(b);
           }
         }
-        const mergedWallets: EWalletAccount[] = [...ownerWallets];
+        const mergedWallets: EWalletAccount[] = [...sessionWallets];
         for (const w of existingRaw?.availableEWallets || []) {
           if (w?.id?.startsWith('payer_') && !mergedWallets.some((o) => o.id === w.id) && mergedWallets.length < 10) {
             mergedWallets.push(w);
@@ -7384,7 +7730,7 @@ export const PaymentHubService = {
           ? existingRaw!.enabledQrisIds!
           : Array.isArray(existingRaw?.qrisOptions)
             ? existingRaw!.qrisOptions!.map((q) => q.id)
-            : [];
+            : sessionQris.map((q) => q.id);
         const existingEnabledBanks = Array.isArray(existingRaw?.enabledBankIds)
           ? existingRaw!.enabledBankIds!
           : (existingRaw?.bankAccounts || sess.bankAccounts || []).map((b) => b.id);
@@ -7392,11 +7738,36 @@ export const PaymentHubService = {
           ? existingRaw!.enabledWalletIds!
           : (existingRaw?.eWallets || sess.eWallets || []).map((w) => w.id);
 
-        const activeBanks = mergedBanks.filter((b) => existingEnabledBanks.includes(b.id));
-        const activeWallets = mergedWallets.filter((w) => existingEnabledWallets.includes(w.id));
-        const activeQris = mergedQris.filter((q) => existingEnabledQris.includes(q.id));
+        const prevBankIds = new Set(
+          (existingRaw?.availableBankAccounts || []).map((b) => b.id).filter(Boolean)
+        );
+        const prevWalletIds = new Set(
+          (existingRaw?.availableEWallets || []).map((w) => w.id).filter(Boolean)
+        );
+        const prevQrisIds = new Set(
+          (existingRaw?.availableQrisAccounts || []).map((q) => q.id).filter(Boolean)
+        );
+
+        const activeBanks = mergedBanks.filter((b) =>
+          b.id.startsWith('payer_')
+            ? existingEnabledBanks.includes(b.id)
+            : sessionBanks.some((sb) => sb.id === b.id) &&
+              (existingRaw && prevBankIds.has(b.id) ? existingEnabledBanks.includes(b.id) : true)
+        );
+        const activeWallets = mergedWallets.filter((w) =>
+          w.id.startsWith('payer_')
+            ? existingEnabledWallets.includes(w.id)
+            : sessionWallets.some((sw) => sw.id === w.id) &&
+              (existingRaw && prevWalletIds.has(w.id) ? existingEnabledWallets.includes(w.id) : true)
+        );
+        const activeQris = mergedQris.filter((q) =>
+          q.id.startsWith('payer_')
+            ? existingEnabledQris.includes(q.id)
+            : sessionQris.some((sq) => sq.id === q.id) &&
+              (existingRaw && prevQrisIds.has(q.id) ? existingEnabledQris.includes(q.id) : true)
+        );
         const qrisOptions = buildPublicQrisOptionsFromCatalog(activeQris);
-        const includeQris = Boolean(existingRaw?.includeQris && activeQris.length > 0);
+        const includeQris = Boolean((existingRaw ? existingRaw.includeQris : resolvedSessMethods.includeQris) && activeQris.length > 0);
         const primaryQris = activeQris[0] || mergedQris[0] || null;
 
         const nextConfig: PayerHubMethodsConfig = sanitizeForFirestore({
@@ -7412,8 +7783,8 @@ export const PaymentHubService = {
           enabledBankIds: activeBanks.map((b) => b.id),
           availableEWallets: mergedWallets,
           enabledWalletIds: activeWallets.map((w) => w.id),
-          bankAccounts: activeBanks.length > 0 || existingRaw ? activeBanks : [],
-          eWallets: activeWallets.length > 0 || existingRaw ? activeWallets : [],
+          bankAccounts: activeBanks,
+          eWallets: activeWallets,
           updatedAt: now,
         });
 
@@ -7463,9 +7834,50 @@ export const PaymentHubService = {
     }
     let destroyed = false;
     let unsubscribeRtdb: (() => void) | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
     let seq = 0;
 
-    resolveActiveRtdb()
+    const handleRawTree = (rawTree: any) => {
+      if (destroyed) return;
+      const curSeq = ++seq;
+      this._hydrateProofsTree(ownerUid, shareToken, rawTree)
+        .then((list) => {
+          if (!destroyed && curSeq === seq) {
+            onProofs(list);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const fetchViaRestOnce = async (allowRetry: boolean): Promise<boolean> => {
+      if (destroyed || typeof fetch !== 'function') return false;
+      const token = await FirebaseService.getAuthIdToken().catch(() => null);
+      if (!token || destroyed) return false;
+      await resolveActiveRtdb().catch(() => null);
+      const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+      if (!rtdbBase) return false;
+      try {
+        const rawTree = await rtdbRestGetJson<any>({
+          rtdbBaseUrl: rtdbBase,
+          path: `hub_proofs/${ownerUid}/${shareToken}`,
+          idToken: token,
+          timeoutMs: 8000,
+          stageLabel: 'memuat bukti transfer di Mode Payer',
+        });
+        handleRawTree(rawTree);
+        return true;
+      } catch (err: any) {
+        if (allowRetry && isRtdbPermissionDeniedError(err)) {
+          await new Promise((r) => setTimeout(r, 750));
+          return fetchViaRestOnce(false);
+        }
+        return false;
+      }
+    };
+
+    void fetchViaRestOnce(true);
+
+    resolveRtdbForPublicCaller()
       .then((activeRtdb) => {
         if (destroyed) return;
         const proofsRootRef = rtdbRef(activeRtdb, `hub_proofs/${ownerUid}/${shareToken}`);
@@ -7473,20 +7885,16 @@ export const PaymentHubService = {
           proofsRootRef,
           (snap) => {
             if (destroyed) return;
-            const curSeq = ++seq;
-            const rawTree = snap.exists() ? snap.val() : null;
-            this._hydrateProofsTree(ownerUid, shareToken, rawTree)
-              .then((list) => {
-                if (!destroyed && curSeq === seq) {
-                  onProofs(list);
-                }
-              })
-              .catch(() => {});
+            handleRawTree(snap.exists() ? snap.val() : null);
           },
           (err) => {
-            if (!destroyed && onError) {
-              onError(formatPaymentHubError(err, 'Memuat bukti transfer di Mode Payer'));
-            }
+            if (destroyed) return;
+            // Fallback to authenticated REST poll if WebSocket hits transient race condition
+            void fetchViaRestOnce(true).then((ok) => {
+              if (!ok && !destroyed && onError) {
+                onError(formatPaymentHubError(err, 'Memuat bukti transfer di Mode Payer'));
+              }
+            });
           }
         );
       })
@@ -7496,9 +7904,17 @@ export const PaymentHubService = {
         }
       });
 
+    // Periodic lightweight REST sync backup while Payer dashboard stays open
+    pollTimer = setInterval(() => {
+      if (!destroyed) {
+        void fetchViaRestOnce(false);
+      }
+    }, 12000);
+
     return () => {
       destroyed = true;
       if (unsubscribeRtdb) unsubscribeRtdb();
+      if (pollTimer) clearInterval(pollTimer);
     };
   },
 
@@ -7519,7 +7935,7 @@ export const PaymentHubService = {
       throw new Error('Sesi Payer tidak aktif. Muat ulang link Payer Anda.');
     }
 
-    const activeRtdb = await resolveActiveRtdb().catch((err) => {
+    const activeRtdb = await resolveRtdbForPublicCaller().catch((err) => {
       throw new Error(formatPaymentHubError(err, 'Menyimpan review bukti'));
     });
 
@@ -8240,7 +8656,7 @@ export const PaymentHubService = {
           aiNextRetryAt?: number | null;
         }
       ): Promise<void> => {
-        const activeRtdb = await resolveActiveRtdb().catch(() => null);
+        const activeRtdb = await resolveRtdbForPublicCaller().catch(() => null);
         if (!activeRtdb) return;
 
         const rtdbPath = `hub_proofs/${ownerUid}/${shareToken}/${proof.memberId}/${proof.visitorUid}/${proof.slotId}`;
@@ -8349,7 +8765,7 @@ export const PaymentHubService = {
           const resp = await fetchWithTimeout(
             '/api/payment-hub/analyze-proof-hint',
             { method: 'POST', headers, body: requestBody },
-            55000,
+            28000,
             'verifikasi AI bukti transfer oleh Payer'
           );
           lastRespStatus = resp.status;

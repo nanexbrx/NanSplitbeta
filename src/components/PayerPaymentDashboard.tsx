@@ -3,7 +3,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Banknote,
-  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,7 +16,6 @@ import {
   Loader2,
   Lock,
   QrCode,
-  Receipt as ReceiptIcon,
   RefreshCw,
   Share2,
   ShieldAlert,
@@ -47,6 +45,7 @@ import {
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
+import { HubReceiptGallery } from './HubReceiptGallery';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 const MATCH_STATE_BADGE: Record<FieldMatchState, { label: string; className: string }> = {
@@ -480,7 +479,14 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       onProofUpdated(updated);
       showSuccess(`Analisis AI untuk bukti ${proof.memberName} selesai.`);
     } catch (err: any) {
-      setActionError(err?.message || 'Gagal menjalankan analisis AI bukti transfer.');
+      const msg = err?.message || 'Gagal menjalankan analisis AI bukti transfer.';
+      onProofUpdated({
+        ...proof,
+        aiInProgress: false,
+        aiJobState: 'pending_reanalysis',
+        aiLastError: msg,
+      });
+      setActionError(msg);
     } finally {
       setBusyKey(null);
     }
@@ -909,12 +915,13 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </div>
         ) : (
           (() => {
-            const isRetryingAuto = proof.aiJobState === 'retrying_auto';
-            const isAnalyzingNow =
-              isAiBusy || proof.aiJobState === 'analyzing' || lifecycle.isAnalyzing;
+            const isAnalyzingNow = isAiBusy || lifecycle.isAnalyzing;
+            const isRetryingAuto = isAnalyzingNow && proof.aiJobState === 'retrying_auto';
             const isPendingReanalysis =
-              proof.aiJobState === 'pending_reanalysis' ||
-              (!isAnalyzingNow && !isRetryingAuto && Boolean(proof.aiLastError));
+              !isAnalyzingNow &&
+              (proof.aiJobState === 'pending_reanalysis' ||
+                lifecycle.needsManualReview ||
+                Boolean(proof.aiLastError));
             return (
               <div
                 className={`p-3 rounded-xl border flex items-center justify-between gap-2 flex-wrap text-xs ${
@@ -1914,44 +1921,6 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 </strong>
               </div>
             </div>
-
-            {receiptsMeta.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="text-xs font-bold text-slate-700">
-                  Foto Struk Belanja Asli ({receiptsMeta.length}) — Read-Only
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {receiptsMeta.map((rec) => (
-                    <div
-                      key={rec.receiptId}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <ReceiptIcon className="w-4 h-4 text-indigo-600 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">
-                            {rec.merchantName || rec.name || 'Struk Belanja'}
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-500 tabular-nums">
-                            {formatCurrency(rec.grandTotal ?? 0, currency)}
-                          </div>
-                        </div>
-                      </div>
-                      {rec.hasImage && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenReceiptPhoto(rec.receiptId)}
-                          className="min-h-[36px] px-3 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-indigo-700 inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                        >
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>Lihat Struk</span>
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </section>
 
           {/* Activity History */}
@@ -1984,6 +1953,25 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             )}
           </section>
         </div>
+      )}
+
+      {/* Original Bill Receipts (Strictly Separated from Member Payment Proofs) */}
+      {receiptsMeta.length > 0 && (
+        <section
+          aria-label="Struk tagihan asli"
+          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5"
+        >
+          <HubReceiptGallery
+            ownerUid={hub.ownerUid}
+            shareToken={hub.shareToken}
+            hubUpdatedAt={hub.updatedAt}
+            currency={currency}
+            receiptsMeta={receiptsMeta}
+            onOpenReceiptPhoto={onOpenReceiptPhoto}
+            title={`Struk Tagihan Asli (${receiptsMeta.length}) — Sumber Tagihan`}
+            subtitle="Terpisah dari bukti transfer anggota. Ketuk foto struk untuk membuka ukuran penuh & zoom."
+          />
+        </section>
       )}
     </div>
   );

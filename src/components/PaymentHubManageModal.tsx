@@ -1205,7 +1205,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         </div>
 
                         {/* Live Auto-Analysis Progress Indicator */}
-                        {proof.aiJobState === 'retrying_auto' ? (
+                        {lifecycle.isAnalyzing && proof.aiJobState === 'retrying_auto' ? (
                           <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
                             <Loader2 className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
                             <span className="font-semibold">
@@ -1213,7 +1213,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               {proof.aiRetryCount ? ` (Percobaan ${proof.aiRetryCount}/3)` : ''}
                             </span>
                           </div>
-                        ) : isAnalyzingThis || proof.aiJobState === 'analyzing' ? (
+                        ) : isAnalyzingThis || lifecycle.isAnalyzing ? (
                           <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center gap-2">
                             <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
                             <span className="font-semibold">
@@ -1223,8 +1223,11 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         ) : null}
 
                         {/* Error banner with explicit retry button */}
-                        {(hasAiFailure || (!report && proof.aiJobState === 'pending_reanalysis')) &&
-                        proof.aiJobState !== 'retrying_auto' &&
+                        {(hasAiFailure ||
+                          (!report &&
+                            (proof.aiJobState === 'pending_reanalysis' ||
+                              lifecycle.needsManualReview))) &&
+                        !(lifecycle.isAnalyzing && proof.aiJobState === 'retrying_auto') &&
                         !isAnalyzingThis && (
                           <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-start gap-2 min-w-0">
