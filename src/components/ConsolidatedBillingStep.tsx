@@ -1475,6 +1475,13 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           <ReceiptPhotoModal
             receipt={viewingReceiptPhoto}
             isOpen={Boolean(viewingReceiptPhoto)}
+            sessionId={session.id}
+            ownerUid={ownerAuthUid || session.userId}
+            shareToken={activeShareToken || undefined}
+            receiptIndex={Math.max(
+              0,
+              session.receipts.findIndex((r) => r.id === viewingReceiptPhoto.id)
+            )}
             onClose={() => setViewingReceiptPhoto(null)}
             onUpdateReceipt={(updatedRec) => {
               setViewingReceiptPhoto(updatedRec);

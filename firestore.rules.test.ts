@@ -173,7 +173,10 @@ function runStaticRulesAudit(
         firestoreRules.includes("'enabledWalletIds'") &&
         Boolean(proofSlotRule?.aiJobState?.['.validate']) &&
         Boolean(proofSlotRule?.aiRetryCount?.['.validate']) &&
-        Boolean(proofSlotRule?.aiNextRetryAt?.['.validate']),
+        Boolean(proofSlotRule?.aiNextRetryAt?.['.validate']) &&
+        String(databaseRules.rules?.owner_receipts?.$ownerUid?.['.read'] || '').includes("sign_in_provider != 'anonymous'") &&
+        String(databaseRules.rules?.owner_receipts?.$ownerUid?.$sessionId?.['.write'] || '').includes("auth.uid === $ownerUid") &&
+        String(databaseRules.rules?.owner_receipts?.$ownerUid?.$sessionId?.$receiptId?.['.validate'] || '').includes('204800'),
     ],
   ];
 
@@ -726,6 +729,53 @@ function evaluateRtdbReceiptAccess(params: {
   );
 }
 
+function evaluateRtdbOwnerReceiptAccess(params: {
+  action: 'read' | 'write';
+  auth: AuthContext | null;
+  ownerUid: string;
+  sessionId: string;
+  receiptId: string;
+  payload?: Record<string, any>;
+}): boolean {
+  const isGoogleOwner = Boolean(
+    params.auth && params.auth.uid === params.ownerUid && params.auth.provider !== 'anonymous'
+  );
+  if (params.action === 'read') {
+    return isGoogleOwner;
+  }
+  const p = params.payload;
+  if (!p) return false;
+  const allowedKeys = new Set([
+    'receiptId',
+    'sessionId',
+    'ownerUid',
+    'isOriginal',
+    'sourceReceiptId',
+    'dataUrl',
+    'mimeType',
+    'sizeBytes',
+    'updatedAt',
+  ]);
+  if (Object.keys(p).some((k) => !allowedKeys.has(k))) return false;
+  return (
+    isGoogleOwner &&
+    /^[A-Za-z0-9_-]{1,120}$/.test(params.sessionId) &&
+    /^rec_[A-Za-z0-9_-]{1,76}$/.test(params.receiptId) &&
+    p.receiptId === params.receiptId &&
+    p.sessionId === params.sessionId &&
+    p.ownerUid === params.ownerUid &&
+    p.mimeType === 'image/jpeg' &&
+    typeof p.sizeBytes === 'number' &&
+    p.sizeBytes > 0 &&
+    p.sizeBytes <= 204800 &&
+    typeof p.dataUrl === 'string' &&
+    p.dataUrl.startsWith('data:image/jpeg;base64,') &&
+    p.dataUrl.length >= 160 &&
+    p.dataUrl.length <= 285000 &&
+    typeof p.updatedAt === 'number'
+  );
+}
+
 function evaluateRtdbProofSlotAccess(params: {
   action: 'read' | 'write';
   auth: AuthContext | null;
@@ -1077,7 +1127,106 @@ function runRegressionScenarios() {
     }),
     true
   );
-  console.log('PASS: RTDB hub_receipts rules invariants verified (owner <= 200KB, public read gated on isActive)');
+  // Owner-only private receipt vault checks
+  const ownerReceiptReadExpr = String(
+    JSON.parse(fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8'))
+      .rules?.owner_receipts?.$ownerUid?.['.read'] || ''
+  );
+  const ownerReceiptWriteExpr = String(
+    JSON.parse(fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8'))
+      .rules?.owner_receipts?.$ownerUid?.$sessionId?.['.write'] || ''
+  );
+  assert.equal(ownerReceiptReadExpr.includes('auth.uid === $ownerUid'), true);
+  assert.equal(ownerReceiptReadExpr.includes("sign_in_provider != 'anonymous'"), true);
+  assert.equal(ownerReceiptWriteExpr.includes('auth.uid === $ownerUid'), true);
+  assert.equal(ownerReceiptWriteExpr.includes("sign_in_provider != 'anonymous'"), true);
+
+  const validOwnerReceiptPayload = {
+    receiptId: 'rec_17000001',
+    sessionId,
+    ownerUid,
+    isOriginal: false,
+    sourceReceiptId: 'rec_17000001',
+    dataUrl: sampleDataUrl,
+    mimeType: 'image/jpeg',
+    sizeBytes: 12000,
+    updatedAt: now,
+  };
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'write',
+      auth: ownerAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+      payload: validOwnerReceiptPayload,
+    }),
+    true
+  );
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'read',
+      auth: ownerAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+    }),
+    true
+  );
+  // Reject anonymous, unauthenticated, and non-owner access on owner_receipts
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'write',
+      auth: anonAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+      payload: validOwnerReceiptPayload,
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'read',
+      auth: anonAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'read',
+      auth: null,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'read',
+      auth: attackerAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+    }),
+    false
+  );
+  assert.equal(
+    evaluateRtdbOwnerReceiptAccess({
+      action: 'write',
+      auth: ownerAuth,
+      ownerUid,
+      sessionId,
+      receiptId: 'rec_17000001',
+      payload: { ...validOwnerReceiptPayload, sizeBytes: 220000 },
+    }),
+    false
+  );
+  console.log('PASS: RTDB hub_receipts & owner_receipts rules invariants verified (owner <= 200KB, private owner isolation)');
 
   // RTDB Proofs Checks (anonymous 3-slot create-only, visitor isolation, no self-approval)
   const validProofPayload = {

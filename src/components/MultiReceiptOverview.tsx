@@ -256,6 +256,13 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
           <ReceiptPhotoModal
             receipt={viewingReceiptForPhoto}
             isOpen={Boolean(viewingReceiptForPhoto)}
+            sessionId={session.id}
+            ownerUid={session.userId}
+            shareToken={session.paymentHub?.shareToken}
+            receiptIndex={Math.max(
+              0,
+              receipts.findIndex((r) => r.id === viewingReceiptForPhoto.id)
+            )}
             onClose={() => setViewingReceiptForPhoto(null)}
             onUpdateReceipt={(updated) => {
               setViewingReceiptForPhoto(updated);

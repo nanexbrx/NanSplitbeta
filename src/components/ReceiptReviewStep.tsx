@@ -53,6 +53,10 @@ const CHARGE_CATEGORY_CONFIG: Record<
 interface ReceiptReviewStepProps {
   initialReceipt: Receipt;
   members?: Member[];
+  sessionId?: string;
+  ownerUid?: string;
+  shareToken?: string;
+  receiptIndex?: number;
   onSaveReceipt: (receipt: Receipt) => void;
   onUpdateReceipt?: (receipt: Receipt) => void;
   onBack: () => void;
@@ -61,6 +65,10 @@ interface ReceiptReviewStepProps {
 export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
   initialReceipt,
   members = [],
+  sessionId,
+  ownerUid,
+  shareToken,
+  receiptIndex,
   onSaveReceipt,
   onUpdateReceipt,
   onBack,
@@ -1037,6 +1045,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
             }}
             isOpen={showReceiptPhotoModal}
+            sessionId={sessionId}
+            ownerUid={ownerUid}
+            shareToken={shareToken}
+            receiptIndex={receiptIndex}
             onClose={() => setShowReceiptPhotoModal(false)}
             onUpdateReceipt={(updated) => {
               setReceiptMediaState({

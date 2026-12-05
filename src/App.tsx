@@ -219,6 +219,15 @@ function OwnerSplitBillApp({
         setAuthNeedsRelogin(false);
         setCloudSyncError(null);
       }
+      import('./services/paymentHubService')
+        .then(({ PaymentHubService }) => {
+          res.sessions.forEach((sess, idx) => {
+            if ((sess.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+              PaymentHubService.scheduleOwnerReceiptsSync(sess, 250 + idx * 150);
+            }
+          });
+        })
+        .catch(() => {});
     } catch (err: any) {
       setCloudSyncStatus('offline');
       setCloudSyncError(err?.message || 'Gagal menyinkronkan data cloud. Data lokal tetap aman.');
@@ -280,6 +289,15 @@ function OwnerSplitBillApp({
                   setCloudSyncStatus('synced');
                   setCloudSyncError(null);
                 }
+                import('./services/paymentHubService')
+                  .then(({ PaymentHubService }) => {
+                    res.sessions.forEach((sess, idx) => {
+                      if ((sess.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+                        PaymentHubService.scheduleOwnerReceiptsSync(sess, 350 + idx * 150);
+                      }
+                    });
+                  })
+                  .catch(() => {});
               });
 
               unsubscribeSessions = FirebaseService.subscribeSessions(
@@ -370,6 +388,11 @@ function OwnerSplitBillApp({
     if (!justSynced && updatedSession.paymentHub?.shareToken) {
       import('./services/paymentHubService')
         .then(({ PaymentHubService }) => PaymentHubService.scheduleBackgroundSyncIfActive(updatedSession))
+        .catch(() => {});
+    }
+    if ((updatedSession.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+      import('./services/paymentHubService')
+        .then(({ PaymentHubService }) => PaymentHubService.scheduleOwnerReceiptsSync(updatedSession))
         .catch(() => {});
     }
   };
@@ -743,6 +766,13 @@ function OwnerSplitBillApp({
             <ReceiptReviewStep
               initialReceipt={currentReceipt}
               members={activeSession?.members || []}
+              sessionId={activeSession?.id}
+              ownerUid={activeSession?.userId || currentUser?.uid}
+              shareToken={activeSession?.paymentHub?.shareToken}
+              receiptIndex={Math.max(
+                0,
+                (activeSession?.receipts || []).findIndex((r) => r.id === currentReceipt.id)
+              )}
               onSaveReceipt={handleSaveReviewedReceipt}
               onUpdateReceipt={handleUpdateReceiptInSession}
               onBack={() => setCurrentView('add_receipt')}

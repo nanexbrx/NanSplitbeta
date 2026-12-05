@@ -415,6 +415,13 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
           <ReceiptPhotoModal
             receipt={receipt}
             isOpen={showReceiptPhotoModal}
+            sessionId={session.id}
+            ownerUid={session.userId}
+            shareToken={session.paymentHub?.shareToken}
+            receiptIndex={Math.max(
+              0,
+              (session.receipts || []).findIndex((r) => r.id === receipt.id)
+            )}
             onClose={() => setShowReceiptPhotoModal(false)}
             onUpdateReceipt={onUpdateReceipt}
           />

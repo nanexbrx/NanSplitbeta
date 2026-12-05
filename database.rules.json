@@ -78,6 +78,28 @@
       }
     },
 
+    "owner_receipts": {
+      "$ownerUid": {
+        ".read": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous'",
+        "$sessionId": {
+          ".write": "auth != null && auth.uid === $ownerUid && auth.token.firebase.sign_in_provider != 'anonymous' && $sessionId.matches(/^[A-Za-z0-9_-]{1,120}$/)",
+          "$receiptId": {
+            ".validate": "$receiptId.matches(/^rec_[A-Za-z0-9_-]{1,76}$/) && newData.hasChildren(['receiptId', 'sessionId', 'ownerUid', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt']) && newData.child('receiptId').val() === $receiptId && newData.child('sessionId').val() === $sessionId && newData.child('ownerUid').val() === $ownerUid && newData.child('mimeType').val() === 'image/jpeg' && newData.child('sizeBytes').isNumber() && newData.child('sizeBytes').val() > 0 && newData.child('sizeBytes').val() <= 204800 && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length >= 160 && newData.child('dataUrl').val().length <= 285000 && newData.child('dataUrl').val().beginsWith('data:image/jpeg;base64,') && newData.child('updatedAt').isNumber()",
+            "receiptId": { ".validate": "newData.isString()" },
+            "sessionId": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120" },
+            "ownerUid": { ".validate": "newData.isString()" },
+            "isOriginal": { ".validate": "newData.isBoolean()" },
+            "sourceReceiptId": { ".validate": "newData.isString() && newData.val().length <= 120" },
+            "dataUrl": { ".validate": "newData.isString()" },
+            "mimeType": { ".validate": "newData.isString()" },
+            "sizeBytes": { ".validate": "newData.isNumber()" },
+            "updatedAt": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    },
+
     "hub_proofs": {
       "$ownerUid": {
         "$shareToken": {

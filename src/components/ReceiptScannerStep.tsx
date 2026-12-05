@@ -297,6 +297,23 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
       }
 
+      // Immediately push receipt binary to centralized owner_receipts RTDB vault for cross-device sync
+      await Promise.race([
+        import('../services/paymentHubService')
+          .then(({ PaymentHubService }) =>
+            PaymentHubService.syncSingleReceiptToOwnerVault({
+              sessionId: session.id,
+              receiptId: newReceiptId,
+              receiptIndex: Math.max(0, receiptNumber - 1),
+              primarySource: scanProcessResult ? scanProcessResult.primaryBlob : previewImage,
+              originalSource: scanProcessResult ? scanProcessResult.originalBlob : previewImage,
+              shareToken: session.paymentHub?.shareToken,
+            })
+          )
+          .catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+      ]);
+
       const parsedReceiptDate =
         typeof data.date === 'string' && data.date.trim()
           ? parseIndonesianDateTime(data.date).calendarDateIso || data.date.trim()

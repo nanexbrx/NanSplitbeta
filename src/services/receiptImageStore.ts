@@ -120,6 +120,73 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+const JPEG_DATA_URL_PREFIX = 'data:image/jpeg;base64,';
+
+export function validateJpegBase64DataUrl(
+  dataUrl: unknown,
+  options?: { minLength?: number; maxBytes?: number }
+): { valid: boolean; sizeBytes: number; reason?: string } {
+  const minLength = options?.minLength ?? 160;
+  const maxBytes = options?.maxBytes ?? MAX_STORAGE_IMAGE_BYTES;
+  if (typeof dataUrl !== 'string') {
+    return { valid: false, sizeBytes: 0, reason: 'Data gambar bukan string.' };
+  }
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith(JPEG_DATA_URL_PREFIX)) {
+    return { valid: false, sizeBytes: 0, reason: 'Format gambar harus JPEG Base64.' };
+  }
+  if (trimmed.length < minLength) {
+    return { valid: false, sizeBytes: 0, reason: 'Payload gambar terlalu kecil atau korup.' };
+  }
+  if (trimmed.length > 285000) {
+    return { valid: false, sizeBytes: 0, reason: 'Payload Base64 melebihi batas 285.000 karakter.' };
+  }
+  const b64 = trimmed.slice(JPEG_DATA_URL_PREFIX.length).replace(/\s+/g, '');
+  if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    return { valid: false, sizeBytes: 0, reason: 'Encoding Base64 gambar tidak valid.' };
+  }
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  const sizeBytes = Math.floor((b64.length * 3) / 4) - padding;
+  if (sizeBytes <= 0 || sizeBytes > maxBytes) {
+    return {
+      valid: false,
+      sizeBytes: Math.max(0, sizeBytes),
+      reason: `Ukuran gambar (${sizeBytes} byte) melebihi batas ${maxBytes} byte.`,
+    };
+  }
+  return { valid: true, sizeBytes };
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob | null {
+  if (typeof dataUrl !== 'string') return null;
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0 || !dataUrl.startsWith('data:image/')) return null;
+  const header = dataUrl.slice(0, commaIdx);
+  const b64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+  const mimeMatch = /^data:([^;]+);base64$/i.exec(header);
+  if (!mimeMatch || !b64) return null;
+  try {
+    let bytes: Uint8Array;
+    if (typeof atob === 'function') {
+      const binary = atob(b64);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+    } else if (typeof Buffer !== 'undefined') {
+      bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+    } else {
+      return null;
+    }
+    if (bytes.length === 0) return null;
+    const arrayCopy = new Uint8Array(bytes.length);
+    arrayCopy.set(bytes);
+    return new Blob([arrayCopy.buffer], { type: mimeMatch[1] || 'image/jpeg' });
+  } catch {
+    return null;
+  }
+}
+
 async function decodeDrawableSource(
   source: File | Blob | string
 ): Promise<{
@@ -186,7 +253,7 @@ export async function compressImageToJpegLimit(
   try {
     let width = decoded.width;
     let height = decoded.height;
-    const maxDim = 1280;
+    const maxDim = 1600;
     if (width > maxDim || height > maxDim) {
       const ratio = Math.min(maxDim / width, maxDim / height);
       width = Math.max(1, Math.round(width * ratio));
@@ -199,9 +266,9 @@ export async function compressImageToJpegLimit(
       throw new Error('Canvas 2D tidak tersedia pada browser ini.');
     }
 
-    const scales = [1, 0.82, 0.66, 0.5, 0.38];
-    const qHigh = 0.8;
-    const qLow = 0.25;
+    const scales = [1, 0.85, 0.72, 0.58, 0.45, 0.35];
+    const qHigh = 0.84;
+    const qLow = 0.3;
 
     for (const scale of scales) {
       const targetW = Math.max(120, Math.round(width * scale));
@@ -249,7 +316,7 @@ export async function compressImageToJpegLimit(
   }
 }
 
-async function normalizeToStorableJpegBlob(source: Blob | string): Promise<Blob> {
+export async function normalizeToStorableJpegBlob(source: Blob | string): Promise<Blob> {
   if (typeof source === 'string') {
     const compressed = await compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES);
     return compressed.blob;
@@ -403,6 +470,34 @@ export const ReceiptImageStore = {
     if (!receiptId) return;
     await deleteBlobAtKey(receiptId);
     await deleteBlobAtKey(getOriginalReceiptImageKey(receiptId));
+  },
+
+  async cacheReceiptDataUrlPair(
+    receiptId: string,
+    primaryDataUrl?: string | null,
+    originalDataUrl?: string | null
+  ): Promise<void> {
+    if (!receiptId) return;
+    if (primaryDataUrl && primaryDataUrl.startsWith('data:image/')) {
+      const primaryBlob = dataUrlToBlob(primaryDataUrl);
+      if (primaryBlob && primaryBlob.size > 0 && primaryBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
+        await putBlobAtKey(receiptId, primaryBlob);
+      } else {
+        await this.saveReceiptImage(receiptId, primaryDataUrl).catch(() => {});
+      }
+    }
+    if (originalDataUrl && originalDataUrl.startsWith('data:image/')) {
+      const origKey = getOriginalReceiptImageKey(receiptId);
+      const existingOrig = await getBlobAtKey(origKey);
+      if (!existingOrig) {
+        const origBlob = dataUrlToBlob(originalDataUrl);
+        if (origBlob && origBlob.size > 0 && origBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
+          await putBlobAtKey(origKey, origBlob);
+        } else {
+          await this.saveOriginalReceiptImage(receiptId, originalDataUrl).catch(() => {});
+        }
+      }
+    }
   },
 
   async saveProofVerificationReport(

@@ -29,7 +29,10 @@ import {
   computeInverseHomography,
   detectReceiptBoundaryFromRgba,
 } from '../services/receiptScannerEnhancer';
-import { getOriginalReceiptImageKey } from '../services/receiptImageStore';
+import {
+  getOriginalReceiptImageKey,
+  validateJpegBase64DataUrl,
+} from '../services/receiptImageStore';
 import {
   DEFAULT_PUBLIC_HUB_ORIGIN,
   detectPublicHubRoute,
@@ -50,6 +53,10 @@ import {
   parseMemberDetailFromRestFields,
   buildPublicProofRefPayload,
   normalizePublicProofRefsMap,
+  getOwnerReceiptSessionKey,
+  buildOwnerReceiptPayload,
+  parseReceiptImagePayload,
+  detectMissingMediaReceipts,
 } from '../services/paymentHubService';
 import type { PublicPaymentHubSummary } from '../types';
 
@@ -5366,6 +5373,141 @@ async function runAuditAndFix14ScenariosTests() {
   console.log('ALL 14 AUDIT & FIX VERIFICATION SCENARIOS PASSED.');
 }
 
+async function runCrossDeviceReceiptSyncTests() {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Payload validation & 200KB JPEG Base64 integrity checks
+  const validJpegBuf = makeFakeJpeg(4096, 0x33);
+  const validJpegDataUrl = `data:image/jpeg;base64,${validJpegBuf.toString('base64')}`;
+  const validCheck = validateJpegBase64DataUrl(validJpegDataUrl);
+  assert.equal(validCheck.valid, true);
+  assert.equal(validCheck.sizeBytes, 4096);
+
+  const oversizedBuf = makeFakeJpeg(210000, 0x11);
+  const oversizedDataUrl = `data:image/jpeg;base64,${oversizedBuf.toString('base64')}`;
+  assert.equal(validateJpegBase64DataUrl(oversizedDataUrl).valid, false);
+  assert.equal(validateJpegBase64DataUrl('data:image/png;base64,' + 'A'.repeat(200)).valid, false);
+  assert.equal(validateJpegBase64DataUrl('data:image/jpeg;base64,not_valid_b64!@#').valid, false);
+
+  // 2. Session key sanitization & owner_receipts payload structure (primary + distinct original)
+  assert.equal(getOwnerReceiptSessionKey('sess_17000001:abc/xyz'), 'sess_17000001_abc_xyz');
+  assert.equal(/^[A-Za-z0-9_-]{1,120}$/.test(getOwnerReceiptSessionKey('  ***  ')), true);
+
+  const ownerUid = 'uid_owner_hp_ipad';
+  const sessionKey = getOwnerReceiptSessionKey('sess_hp_multi_1');
+  const primaryPayload = buildOwnerReceiptPayload({
+    receiptId: 'rec_17000001',
+    sessionId: sessionKey,
+    ownerUid,
+    sourceReceiptId: 'rec_17000001',
+    isOriginal: false,
+    dataUrl: validJpegDataUrl,
+    updatedAt: 1700000123,
+  });
+  assert.equal(primaryPayload.receiptId, 'rec_17000001');
+  assert.equal(primaryPayload.sessionId, sessionKey);
+  assert.equal(primaryPayload.ownerUid, ownerUid);
+  assert.equal(primaryPayload.isOriginal, false);
+  assert.equal(primaryPayload.mimeType, 'image/jpeg');
+  assert.equal(primaryPayload.sizeBytes, 4096);
+
+  const origKey = getOriginalReceiptImageKey('rec_17000001');
+  const origPayload = buildOwnerReceiptPayload({
+    receiptId: origKey,
+    sessionId: sessionKey,
+    ownerUid,
+    sourceReceiptId: 'rec_17000001',
+    isOriginal: true,
+    dataUrl: validJpegDataUrl,
+  });
+  assert.equal(origPayload.receiptId, 'rec_17000001_orig');
+  assert.equal(origPayload.isOriginal, true);
+
+  assert.throws(
+    () =>
+      buildOwnerReceiptPayload({
+        receiptId: 'bad_id',
+        sessionId: sessionKey,
+        ownerUid,
+        dataUrl: validJpegDataUrl,
+      }),
+    /ID foto struk tidak valid/
+  );
+  assert.throws(
+    () =>
+      buildOwnerReceiptPayload({
+        receiptId: 'rec_17000001',
+        sessionId: sessionKey,
+        ownerUid,
+        dataUrl: oversizedDataUrl,
+      }),
+    /melebihi batas/
+  );
+
+  // 3. Parsing RTDB receipt payload & strict missing-media Hub activation guard
+  const parsedPrimary = parseReceiptImagePayload(primaryPayload);
+  assert.ok(parsedPrimary);
+  assert.equal(parsedPrimary.dataUrl, validJpegDataUrl);
+  assert.equal(parseReceiptImagePayload({ dataUrl: 'corrupted' }), null);
+
+  const receiptList = [
+    { id: 'rec_17000001', name: 'Bakmi GM', hasReceiptImage: true },
+    { id: 'rec_17000002', name: 'Kopi Kenangan', hasReceiptImage: true },
+    { id: 'rec_17000003', name: 'Parkir Manual', hasReceiptImage: false },
+  ];
+  const partialMap = new Map<string, boolean>([
+    ['rec_17000001', true],
+    ['rec_17000002', false],
+  ]);
+  assert.deepEqual(detectMissingMediaReceipts(receiptList, partialMap), ['Kopi Kenangan']);
+
+  const fullMap = new Map<string, boolean>([
+    ['rec_17000001', true],
+    ['rec_17000002', true],
+  ]);
+  assert.deepEqual(detectMissingMediaReceipts(receiptList, fullMap), []);
+
+  // 4. End-to-end architectural wiring checks across HP -> Cloud -> iPad -> Payment Hub
+  const scannerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/ReceiptScannerStep.tsx'),
+    'utf8'
+  );
+  const photoModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/ReceiptPhotoModal.tsx'),
+    'utf8'
+  );
+  const manageModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PaymentHubManageModal.tsx'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  const serviceSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/paymentHubService.ts'),
+    'utf8'
+  );
+  const dbRulesSrc = fs.readFileSync(path.join(process.cwd(), 'database.rules.json'), 'utf8');
+
+  assert.equal(scannerSrc.includes('syncSingleReceiptToOwnerVault'), true);
+  assert.equal(appSrc.includes('scheduleOwnerReceiptsSync'), true);
+  assert.equal(appSrc.includes('sessionId={activeSession?.id}'), true);
+  assert.equal(photoModalSrc.includes('resolveOwnerReceiptImage'), true);
+  assert.equal(photoModalSrc.includes('Periksa Ulang Cloud'), true);
+  assert.equal(photoModalSrc.includes('Unggah Foto di Perangkat Ini'), true);
+  assert.equal(
+    photoModalSrc.includes('aktifkan Payment Hub untuk menyinkronkan foto'),
+    false,
+    'ReceiptPhotoModal must NEVER tell user to activate Payment Hub to sync receipt photos'
+  );
+  assert.equal(manageModalSrc.includes('inspectSessionReceiptsCloudStatus'), true);
+  assert.equal(manageModalSrc.includes('Lihat Foto'), true);
+  assert.equal(serviceSrc.includes('missingMediaReceipts'), true);
+  assert.equal(serviceSrc.includes('cacheReceiptDataUrlPair'), true);
+  assert.equal(dbRulesSrc.includes('"owner_receipts"'), true);
+
+  console.log('CROSS-DEVICE RECEIPT CLOUD SYNC TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -5386,6 +5528,7 @@ Promise.all([
   runPriority2PaymentMethodsIntegrationTests(),
   runPriority3GeminiOverloadResilienceTests(),
   runAuditAndFix14ScenariosTests(),
+  runCrossDeviceReceiptSyncTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

@@ -45,6 +45,7 @@ import {
   compressImageToJpegLimit,
   getOriginalReceiptImageKey,
   MAX_STORAGE_IMAGE_BYTES,
+  validateJpegBase64DataUrl,
 } from './receiptImageStore';
 import { calculateSessionBill } from './calculationEngine';
 import { generateMemberPaymentQris } from './qrisEngine';
@@ -116,6 +117,138 @@ const proofErrorCache = new Map<string, string>();
 const backfilledProofRefsCache = new Map<string, string>();
 const uploadedReceiptFingerprintCache = new Map<string, string>();
 const parsedVerificationReportCache = new Map<string, { sig: string; report: ProofVerificationReport }>();
+const inFlightOwnerReceiptSyncs = new Map<string, Promise<OwnerReceiptsSyncResult>>();
+const scheduledOwnerReceiptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export type OwnerReceiptCloudStatus =
+  | 'synced_cloud'
+  | 'local_ready'
+  | 'missing_cloud_and_local'
+  | 'no_image'
+  | 'offline_or_unauth';
+
+export interface ReceiptSyncInspectionItem {
+  receiptId: string;
+  storageRecId: string;
+  name: string;
+  hasReceiptImage: boolean;
+  hasLocalPrimary: boolean;
+  hasLocalOriginal: boolean;
+  hasCloudPrimary: boolean;
+  hasCloudOriginal: boolean;
+  status: OwnerReceiptCloudStatus;
+  error?: string;
+}
+
+export interface OwnerReceiptsSyncResult {
+  syncedReceiptIds: string[];
+  missingReceiptIds: string[];
+  warnings: string[];
+  hasPermissionDenied: boolean;
+}
+
+export interface OwnerReceiptPayload {
+  receiptId: string;
+  sessionId: string;
+  ownerUid: string;
+  isOriginal: boolean;
+  sourceReceiptId: string;
+  dataUrl: string;
+  mimeType: 'image/jpeg';
+  sizeBytes: number;
+  updatedAt: number;
+}
+
+export function getOwnerReceiptSessionKey(sessionId: string | undefined | null): string {
+  const raw = typeof sessionId === 'string' ? sessionId.trim() : '';
+  const cleaned = raw.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
+  const bounded = (cleaned || 'sess').slice(0, 120);
+  return /^[A-Za-z0-9_-]{1,120}$/.test(bounded) ? bounded : 'sess';
+}
+
+export function buildOwnerReceiptPayload(params: {
+  receiptId: string;
+  sessionId: string;
+  ownerUid: string;
+  sourceReceiptId?: string;
+  isOriginal?: boolean;
+  dataUrl: string;
+  updatedAt?: number;
+}): OwnerReceiptPayload {
+  const receiptId = String(params.receiptId || '').trim();
+  if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(receiptId)) {
+    throw new Error(`ID foto struk tidak valid untuk cloud sync: ${receiptId || '(kosong)'}`);
+  }
+  const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
+  const ownerUid = String(params.ownerUid || '').trim();
+  if (!ownerUid) {
+    throw new Error('UID pemilik tidak valid untuk cloud sync foto struk.');
+  }
+  const validation = validateJpegBase64DataUrl(params.dataUrl, {
+    minLength: 160,
+    maxBytes: MAX_STORAGE_IMAGE_BYTES,
+  });
+  if (!validation.valid) {
+    throw new Error(validation.reason || 'Format JPEG Base64 foto struk tidak valid.');
+  }
+  const cleanSource = boundUtf8(
+    String(params.sourceReceiptId || receiptId).trim() || receiptId,
+    120
+  );
+  return {
+    receiptId,
+    sessionId: sessionKey,
+    ownerUid,
+    isOriginal: Boolean(params.isOriginal),
+    sourceReceiptId: cleanSource,
+    dataUrl: params.dataUrl.trim(),
+    mimeType: 'image/jpeg',
+    sizeBytes: validation.sizeBytes,
+    updatedAt:
+      typeof params.updatedAt === 'number' && Number.isFinite(params.updatedAt)
+        ? params.updatedAt
+        : Date.now(),
+  };
+}
+
+export function parseReceiptImagePayload(
+  raw: unknown
+): { dataUrl: string; sizeBytes: number; isOriginal?: boolean } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawUrl = typeof obj.dataUrl === 'string' ? obj.dataUrl.trim() : '';
+  const validation = validateJpegBase64DataUrl(rawUrl, {
+    minLength: 32,
+    maxBytes: MAX_STORAGE_IMAGE_BYTES,
+  });
+  if (!validation.valid) return null;
+  return {
+    dataUrl: rawUrl,
+    sizeBytes:
+      typeof obj.sizeBytes === 'number' && obj.sizeBytes > 0 && obj.sizeBytes <= MAX_STORAGE_IMAGE_BYTES
+        ? obj.sizeBytes
+        : validation.sizeBytes,
+    ...(typeof obj.isOriginal === 'boolean' ? { isOriginal: obj.isOriginal } : {}),
+  };
+}
+
+export function detectMissingMediaReceipts(
+  receipts: Array<{ id: string; name?: string; merchantName?: string; hasReceiptImage?: boolean; imageUrl?: string }>,
+  resolvedImageMap: Map<string, boolean>
+): string[] {
+  const missing: string[] = [];
+  (receipts || []).slice(0, 15).forEach((rec, idx) => {
+    const expectsImage = Boolean(rec.hasReceiptImage || rec.imageUrl);
+    if (!expectsImage) return;
+    const storageRecId = getHubReceiptStorageId(rec.id, idx);
+    const available =
+      resolvedImageMap.get(rec.id) === true || resolvedImageMap.get(storageRecId) === true;
+    if (!available) {
+      missing.push(rec.name || rec.merchantName || `Struk ${idx + 1}`);
+    }
+  });
+  return missing;
+}
 
 interface SharedProofStream {
   key: string;
@@ -2054,6 +2187,160 @@ async function writeRtdbJsonFast(params: {
   await withTimeout(rtdbSet(targetRef, params.payload), params.timeoutMs ?? 10000, params.stageLabel);
 }
 
+async function sourceToRtdbJpeg(
+  source: Blob | string,
+  stageLabel: string
+): Promise<{ dataUrl: string; sizeBytes: number; fingerprint: string }> {
+  if (typeof source === 'string') {
+    const validExisting = validateJpegBase64DataUrl(source, {
+      minLength: 160,
+      maxBytes: MAX_STORAGE_IMAGE_BYTES,
+    });
+    if (validExisting.valid) {
+      const trimmed = source.trim();
+      return {
+        dataUrl: trimmed,
+        sizeBytes: validExisting.sizeBytes,
+        fingerprint: `${validExisting.sizeBytes}:image/jpeg`,
+      };
+    }
+    const compressed = await withTimeout(
+      compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES),
+      10000,
+      stageLabel
+    );
+    return {
+      dataUrl: compressed.dataUrl,
+      sizeBytes: compressed.sizeBytes,
+      fingerprint: `${compressed.sizeBytes}:image/jpeg`,
+    };
+  }
+
+  if (source.type === 'image/jpeg' && source.size > 0 && source.size <= MAX_STORAGE_IMAGE_BYTES) {
+    const dataUrl = await blobToDataUrl(source);
+    const check = validateJpegBase64DataUrl(dataUrl, {
+      minLength: 160,
+      maxBytes: MAX_STORAGE_IMAGE_BYTES,
+    });
+    if (check.valid) {
+      return {
+        dataUrl: dataUrl.trim(),
+        sizeBytes: check.sizeBytes,
+        fingerprint: `${source.size}:${source.type || 'image/jpeg'}`,
+      };
+    }
+  }
+
+  const compressed = await withTimeout(
+    compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES),
+    10000,
+    stageLabel
+  );
+  return {
+    dataUrl: compressed.dataUrl,
+    sizeBytes: compressed.sizeBytes,
+    fingerprint: `${source.size}:${source.type || 'unknown'}`,
+  };
+}
+
+async function readOwnerVaultSessionMap(params: {
+  ownerUid: string;
+  sessionId: string;
+  idToken?: string | null;
+}): Promise<{ data: Record<string, any> | null; permissionDenied: boolean; error?: string }> {
+  const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
+  const path = `owner_receipts/${params.ownerUid}/${sessionKey}`;
+  try {
+    await resolveActiveRtdb();
+    const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+    if (typeof fetch === 'function' && rtdbBase && params.idToken) {
+      try {
+        const res = await rtdbRestGetJson<Record<string, any>>({
+          rtdbBaseUrl: rtdbBase,
+          path,
+          idToken: params.idToken,
+          timeoutMs: 7000,
+          stageLabel: 'memeriksa arsip cloud foto struk',
+        });
+        return { data: res && typeof res === 'object' ? res : null, permissionDenied: false };
+      } catch (restErr: any) {
+        if (restErr?.code === 'PERMISSION_DENIED' || restErr?.isDefinitiveRuleOrAuthError) {
+          return {
+            data: null,
+            permissionDenied: true,
+            error: formatPaymentHubError(restErr, 'Arsip cloud foto struk'),
+          };
+        }
+      }
+    }
+    const activeRtdb = await resolveActiveRtdb();
+    const snap = await withTimeout(
+      rtdbGet(rtdbRef(activeRtdb, path)),
+      8000,
+      'memeriksa arsip cloud foto struk'
+    );
+    const val = snap.exists() ? snap.val() : null;
+    return { data: val && typeof val === 'object' ? val : null, permissionDenied: false };
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    const isPermDenied = code.includes('permission') || msg.includes('permission denied');
+    return {
+      data: null,
+      permissionDenied: isPermDenied,
+      error: formatPaymentHubError(err, 'Arsip cloud foto struk'),
+    };
+  }
+}
+
+async function resolveLocalReceiptBlobs(rec: {
+  id: string;
+  imageUrl?: string;
+}, storageRecId: string): Promise<{ primaryBlob: Blob | null; originalBlob: Blob | null }> {
+  let primaryBlob: Blob | null = await withTimeout(
+    ReceiptImageStore.getReceiptImageBlob(rec.id),
+    4000,
+    'baca cache foto struk'
+  ).catch(() => null);
+
+  if (!primaryBlob && storageRecId !== rec.id) {
+    primaryBlob = await withTimeout(
+      ReceiptImageStore.getReceiptImageBlob(storageRecId),
+      4000,
+      'baca cache foto struk'
+    ).catch(() => null);
+  }
+
+  let originalBlob: Blob | null = await withTimeout(
+    ReceiptImageStore.getOriginalReceiptImageBlob(rec.id),
+    4000,
+    'baca cadangan foto struk asli'
+  ).catch(() => null);
+
+  if (!originalBlob && storageRecId !== rec.id) {
+    originalBlob = await withTimeout(
+      ReceiptImageStore.getOriginalReceiptImageBlob(storageRecId),
+      4000,
+      'baca cadangan foto struk asli'
+    ).catch(() => null);
+  }
+
+  if (!primaryBlob && originalBlob) {
+    primaryBlob = originalBlob;
+  }
+
+  if (!primaryBlob && typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:image/')) {
+    try {
+      const resp = await fetch(rec.imageUrl);
+      if (resp.ok) {
+        primaryBlob = await resp.blob();
+      }
+    } catch {}
+  }
+
+  return { primaryBlob, originalBlob };
+}
+
 async function syncHubRegistryAndReceiptsToRtdb(
   session: BillSession,
   ownerUid: string,
@@ -2061,10 +2348,11 @@ async function syncHubRegistryAndReceiptsToRtdb(
   isActive: boolean,
   fallbackReceiptDataUrls?: Map<string, { dataUrl: string; sizeBytes: number }>,
   idToken?: string | null
-): Promise<{ imageMap: Map<string, boolean>; warnings: string[] }> {
+): Promise<{ imageMap: Map<string, boolean>; warnings: string[]; missingMediaReceipts: string[] }> {
   const imageMap = new Map<string, boolean>();
   const warnings: string[] = [];
   const now = Date.now();
+  const sessionKey = getOwnerReceiptSessionKey(session.id);
 
   const rawMembersMap = buildActiveRegistryMembersMap(session);
   if (Object.keys(rawMembersMap).length === 0) {
@@ -2093,10 +2381,25 @@ async function syncHubRegistryAndReceiptsToRtdb(
     throw new Error(formatPaymentHubError(err, 'Realtime Database'));
   });
 
-  // 2. Upload compressed <= 200 KB JPEG receipt images concurrently (bounded to 3 at a time)
+  // Fetch owner_receipts vault ONCE per publish so cross-device devices (e.g. iPad) retrieve HP photos without extra round trips
   const receipts = (session.receipts || []).slice(0, 15);
+  const needsCloudLookup = receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl));
+  const ownerVaultPromise = needsCloudLookup
+    ? readOwnerVaultSessionMap({ ownerUid, sessionId: session.id, idToken })
+    : Promise.resolve({ data: null, permissionDenied: false });
+
+  const ownerVaultResult = await ownerVaultPromise;
+  if (ownerVaultResult.permissionDenied) {
+    warnings.push(
+      'Izin RTDB owner_receipts belum aktif. Publikasikan database.rules.json terbaru agar sinkronisasi lintas perangkat berjalan optimal.'
+    );
+  }
+  const ownerVaultMap = ownerVaultResult.data || {};
+
+  // 2. Upload or copy compressed <= 200 KB JPEG receipt images concurrently (bounded to 3 at a time)
   const uploadReceiptsTask = runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
     const storageRecId = getHubReceiptStorageId(rec.id, idx);
+    const origKey = getOriginalReceiptImageKey(storageRecId);
     const primaryPath = `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`;
     const setRecImagePresence = (val: boolean) => {
       imageMap.set(rec.id, val);
@@ -2104,75 +2407,34 @@ async function syncHubRegistryAndReceiptsToRtdb(
     };
 
     try {
-      let localBlob: Blob | null = await withTimeout(
-        ReceiptImageStore.getReceiptImageBlob(rec.id),
-        4000,
-        'baca cache foto struk'
-      ).catch(() => null);
+      const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
 
-      if (!localBlob && storageRecId !== rec.id) {
-        localBlob = await withTimeout(
-          ReceiptImageStore.getReceiptImageBlob(storageRecId),
-          4000,
-          'baca cache foto struk'
-        ).catch(() => null);
-      }
-
-      if (!localBlob) {
-        localBlob = await withTimeout(
-          ReceiptImageStore.getOriginalReceiptImageBlob(rec.id),
-          4000,
-          'baca cadangan foto struk asli'
-        ).catch(() => null);
-      }
-
-      if (!localBlob && typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:image/')) {
-        try {
-          const resp = await fetch(rec.imageUrl);
-          if (resp.ok) {
-            localBlob = await resp.blob();
-          }
-        } catch {}
-      }
-
-      if (localBlob) {
+      if (primaryBlob) {
         const primaryFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:primary`;
-        const blobFingerprint = `${localBlob.size}:${localBlob.type || 'unknown'}`;
-        if (uploadedReceiptFingerprintCache.get(primaryFingerprintKey) === blobFingerprint) {
+        const ownerFingerprintKey = `owner:${ownerUid}:${sessionKey}:${storageRecId}:primary`;
+        const blobFingerprint = `${primaryBlob.size}:${primaryBlob.type || 'unknown'}`;
+        const existingOwnerPrimary = parseReceiptImagePayload(ownerVaultMap[storageRecId]);
+
+        if (
+          uploadedReceiptFingerprintCache.get(primaryFingerprintKey) === blobFingerprint &&
+          existingOwnerPrimary
+        ) {
           setRecImagePresence(true);
           return;
         }
 
-        let primaryDataUrl: string;
-        let primarySizeBytes: number;
-        if (localBlob.type === 'image/jpeg' && localBlob.size > 0 && localBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
-          primaryDataUrl = await blobToDataUrl(localBlob);
-          primarySizeBytes = localBlob.size;
-        } else {
-          const compressed = await withTimeout(
-            compressImageToJpegLimit(localBlob, MAX_STORAGE_IMAGE_BYTES),
-            10000,
-            `kompresi foto struk ${rec.name || storageRecId}`
-          );
-          primaryDataUrl = compressed.dataUrl;
-          primarySizeBytes = compressed.sizeBytes;
-        }
-
-        if (
-          primarySizeBytes > MAX_STORAGE_IMAGE_BYTES ||
-          !primaryDataUrl.startsWith('data:image/jpeg;base64,') ||
-          primaryDataUrl.length > 285000
-        ) {
-          throw new Error('Hasil kompresi JPEG melebihi batas 200 KB.');
-        }
+        const primaryConverted = await sourceToRtdbJpeg(
+          primaryBlob,
+          `kompresi foto struk ${rec.name || storageRecId}`
+        );
 
         const primaryUploadPromise = writeRtdbJsonFast({
           path: primaryPath,
           payload: {
             receiptId: storageRecId,
-            dataUrl: primaryDataUrl,
+            dataUrl: primaryConverted.dataUrl,
             mimeType: 'image/jpeg',
-            sizeBytes: primarySizeBytes,
+            sizeBytes: primaryConverted.sizeBytes,
             updatedAt: now,
           },
           idToken,
@@ -2188,43 +2450,71 @@ async function syncHubRegistryAndReceiptsToRtdb(
           setBoundedCache(
             receiptImageCache,
             `${ownerUid}:${shareToken}:${storageRecId}:primary:${now}`,
-            primaryDataUrl
+            primaryConverted.dataUrl
           );
         });
 
-        // Also sync immutable original backup under {storageRecId}_orig concurrently when distinct
-        const origKey = getOriginalReceiptImageKey(storageRecId);
+        // Best-effort ensure owner_receipts cloud vault is also populated from this device
+        const mirrorOwnerPrimaryPromise =
+          !ownerVaultResult.permissionDenied &&
+          !existingOwnerPrimary &&
+          uploadedReceiptFingerprintCache.get(ownerFingerprintKey) !== blobFingerprint
+            ? writeRtdbJsonFast({
+                path: `owner_receipts/${ownerUid}/${sessionKey}/${storageRecId}`,
+                payload: buildOwnerReceiptPayload({
+                  receiptId: storageRecId,
+                  sessionId: sessionKey,
+                  ownerUid,
+                  sourceReceiptId: rec.id,
+                  isOriginal: false,
+                  dataUrl: primaryConverted.dataUrl,
+                  updatedAt: now,
+                }),
+                idToken,
+                timeoutMs: 9000,
+                stageLabel: `menyinkronkan foto struk ${rec.name || storageRecId} ke cloud`,
+              })
+                .then(() => {
+                  setBoundedCache(
+                    uploadedReceiptFingerprintCache,
+                    ownerFingerprintKey,
+                    blobFingerprint,
+                    120
+                  );
+                })
+                .catch(() => {})
+            : Promise.resolve();
+
+        // Also sync immutable original backup under {storageRecId}_orig when distinct
         const origUploadPromise = (async () => {
           if (!/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) return;
-          const origBlob = await ReceiptImageStore.getOriginalReceiptImageBlob(rec.id);
-          if (!origBlob || origBlob.size <= 0 || origBlob.size === primarySizeBytes) return;
-          const origFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:orig`;
-          const origFingerprint = `${origBlob.size}:${origBlob.type || 'unknown'}`;
-          if (uploadedReceiptFingerprintCache.get(origFingerprintKey) === origFingerprint) return;
-
-          let origDataUrl: string;
-          let origSizeBytes: number;
-          if (origBlob.type === 'image/jpeg' && origBlob.size <= MAX_STORAGE_IMAGE_BYTES) {
-            origDataUrl = await blobToDataUrl(origBlob);
-            origSizeBytes = origBlob.size;
-          } else {
-            const compressedOrig = await compressImageToJpegLimit(origBlob, MAX_STORAGE_IMAGE_BYTES);
-            origDataUrl = compressedOrig.dataUrl;
-            origSizeBytes = compressedOrig.sizeBytes;
+          if (!originalBlob || originalBlob.size <= 0 || originalBlob.size === primaryConverted.sizeBytes) {
+            return;
           }
+          const origFingerprintKey = `${ownerUid}:${shareToken}:${storageRecId}:orig`;
+          const ownerOrigFingerprintKey = `owner:${ownerUid}:${sessionKey}:${origKey}`;
+          const origFingerprint = `${originalBlob.size}:${originalBlob.type || 'unknown'}`;
+          const existingOwnerOrig = parseReceiptImagePayload(ownerVaultMap[origKey]);
+
           if (
-            origSizeBytes <= MAX_STORAGE_IMAGE_BYTES &&
-            origDataUrl.startsWith('data:image/jpeg;base64,') &&
-            origDataUrl.length <= 285000 &&
-            origDataUrl !== primaryDataUrl
+            uploadedReceiptFingerprintCache.get(origFingerprintKey) === origFingerprint &&
+            existingOwnerOrig
           ) {
+            return;
+          }
+
+          const origConverted = await sourceToRtdbJpeg(
+            originalBlob,
+            `kompresi foto struk asli ${rec.name || storageRecId}`
+          );
+          if (origConverted.dataUrl !== primaryConverted.dataUrl) {
             await writeRtdbJsonFast({
               path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
               payload: {
                 receiptId: origKey,
-                dataUrl: origDataUrl,
+                dataUrl: origConverted.dataUrl,
                 mimeType: 'image/jpeg',
-                sizeBytes: origSizeBytes,
+                sizeBytes: origConverted.sizeBytes,
                 updatedAt: now,
               },
               idToken,
@@ -2235,14 +2525,45 @@ async function syncHubRegistryAndReceiptsToRtdb(
             setBoundedCache(
               receiptImageCache,
               `${ownerUid}:${shareToken}:${storageRecId}:original:${now}`,
-              origDataUrl
+              origConverted.dataUrl
             );
+
+            if (
+              !ownerVaultResult.permissionDenied &&
+              !existingOwnerOrig &&
+              uploadedReceiptFingerprintCache.get(ownerOrigFingerprintKey) !== origFingerprint
+            ) {
+              await writeRtdbJsonFast({
+                path: `owner_receipts/${ownerUid}/${sessionKey}/${origKey}`,
+                payload: buildOwnerReceiptPayload({
+                  receiptId: origKey,
+                  sessionId: sessionKey,
+                  ownerUid,
+                  sourceReceiptId: rec.id,
+                  isOriginal: true,
+                  dataUrl: origConverted.dataUrl,
+                  updatedAt: now,
+                }),
+                idToken,
+                timeoutMs: 9000,
+                stageLabel: `menyinkronkan foto struk asli ${rec.name || storageRecId} ke cloud`,
+              })
+                .then(() => {
+                  setBoundedCache(
+                    uploadedReceiptFingerprintCache,
+                    ownerOrigFingerprintKey,
+                    origFingerprint,
+                    120
+                  );
+                })
+                .catch(() => {});
+            }
           }
         })().catch(() => {
-          // Non-fatal: primary enhanced scan is already uploaded
+          // Non-fatal: primary scan is already uploaded
         });
 
-        await Promise.all([primaryUploadPromise, origUploadPromise]);
+        await Promise.all([primaryUploadPromise, mirrorOwnerPrimaryPromise, origUploadPromise]);
         setRecImagePresence(true);
         return;
       }
@@ -2266,33 +2587,89 @@ async function syncHubRegistryAndReceiptsToRtdb(
         return;
       }
 
-      // Always verify if image already exists in RTDB (multi-device or refreshed session where IndexedDB is empty)
+      // Cross-device cloud source: copy from owner_receipts/{ownerUid}/{sessionKey} -> hub_receipts/{ownerUid}/{shareToken}
+      const vaultPrimary =
+        parseReceiptImagePayload(ownerVaultMap[storageRecId]) ||
+        (rec.id && getHubReceiptStorageId(rec.id, 0) !== storageRecId
+          ? parseReceiptImagePayload(ownerVaultMap[getHubReceiptStorageId(rec.id, 0)])
+          : null);
+      const vaultOrig =
+        parseReceiptImagePayload(ownerVaultMap[origKey]) ||
+        (rec.id && getHubReceiptStorageId(rec.id, 0) !== storageRecId
+          ? parseReceiptImagePayload(ownerVaultMap[getOriginalReceiptImageKey(getHubReceiptStorageId(rec.id, 0))])
+          : null);
+
+      const resolvedCloudPrimary = vaultPrimary || vaultOrig;
+      if (resolvedCloudPrimary) {
+        const copyPrimaryTask = writeRtdbJsonFast({
+          path: primaryPath,
+          payload: {
+            receiptId: storageRecId,
+            dataUrl: resolvedCloudPrimary.dataUrl,
+            mimeType: 'image/jpeg',
+            sizeBytes: resolvedCloudPrimary.sizeBytes,
+            updatedAt: now,
+          },
+          idToken,
+          timeoutMs: 10000,
+          stageLabel: `menyalin foto struk ${rec.name || storageRecId} dari cloud`,
+        });
+
+        const copyOrigTask =
+          vaultOrig &&
+          /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey) &&
+          vaultOrig.dataUrl !== resolvedCloudPrimary.dataUrl
+            ? writeRtdbJsonFast({
+                path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+                payload: {
+                  receiptId: origKey,
+                  dataUrl: vaultOrig.dataUrl,
+                  mimeType: 'image/jpeg',
+                  sizeBytes: vaultOrig.sizeBytes,
+                  updatedAt: now,
+                },
+                idToken,
+                timeoutMs: 10000,
+                stageLabel: `menyalin foto struk asli ${rec.name || storageRecId} dari cloud`,
+              }).catch(() => {})
+            : Promise.resolve();
+
+        await Promise.all([copyPrimaryTask, copyOrigTask]);
+        await ReceiptImageStore.cacheReceiptDataUrlPair(
+          rec.id,
+          resolvedCloudPrimary.dataUrl,
+          vaultOrig?.dataUrl || null
+        ).catch(() => {});
+        setRecImagePresence(true);
+        return;
+      }
+
+      // Legacy fallback: verify if image already exists in hub_receipts (Bills created before owner_receipts existed)
       const activeRtdb = await resolveActiveRtdb();
       const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
-      let existsInRtdb = false;
+      let existingHubPrimaryData: { dataUrl: string; sizeBytes: number } | null = null;
+      let existingHubOrigData: { dataUrl: string; sizeBytes: number } | null = null;
+
       if (typeof fetch === 'function' && rtdbBase) {
         try {
-          const existingPrimary = await rtdbRestGetJson<{ dataUrl?: string }>({
+          const existingPrimary = await rtdbRestGetJson<{ dataUrl?: string; sizeBytes?: number }>({
             rtdbBaseUrl: rtdbBase,
             path: primaryPath,
             idToken,
             timeoutMs: 6000,
             stageLabel: `periksa foto struk ${rec.name || storageRecId}`,
           });
-          if (existingPrimary?.dataUrl?.startsWith('data:image/jpeg;base64,')) {
-            existsInRtdb = true;
-          } else {
-            const origKey = getOriginalReceiptImageKey(storageRecId);
-            if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
-              const existingOrig = await rtdbRestGetJson<{ dataUrl?: string }>({
-                rtdbBaseUrl: rtdbBase,
-                path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
-                idToken,
-                timeoutMs: 6000,
-                stageLabel: `periksa cadangan foto struk ${rec.name || storageRecId}`,
-              });
-              existsInRtdb = Boolean(existingOrig?.dataUrl?.startsWith('data:image/jpeg;base64,'));
-            }
+          existingHubPrimaryData = parseReceiptImagePayload(existingPrimary);
+
+          if (/^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+            const existingOrig = await rtdbRestGetJson<{ dataUrl?: string; sizeBytes?: number }>({
+              rtdbBaseUrl: rtdbBase,
+              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+              idToken,
+              timeoutMs: 6000,
+              stageLabel: `periksa cadangan foto struk ${rec.name || storageRecId}`,
+            }).catch(() => null);
+            existingHubOrigData = parseReceiptImagePayload(existingOrig);
           }
         } catch {
           const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
@@ -2301,7 +2678,9 @@ async function syncHubRegistryAndReceiptsToRtdb(
             8000,
             `periksa foto struk ${rec.name || storageRecId}`
           ).catch(() => null);
-          existsInRtdb = Boolean(existingSnap?.exists());
+          if (existingSnap?.exists()) {
+            existingHubPrimaryData = parseReceiptImagePayload(existingSnap.val());
+          }
         }
       } else {
         const receiptNodeRef = rtdbRef(activeRtdb, primaryPath);
@@ -2310,9 +2689,40 @@ async function syncHubRegistryAndReceiptsToRtdb(
           8000,
           `periksa foto struk ${rec.name || storageRecId}`
         );
-        existsInRtdb = existingSnap.exists();
+        if (existingSnap.exists()) {
+          existingHubPrimaryData = parseReceiptImagePayload(existingSnap.val());
+        }
       }
-      setRecImagePresence(existsInRtdb);
+
+      const fallbackHubImage = existingHubPrimaryData || existingHubOrigData;
+      if (fallbackHubImage) {
+        // Backfill owner_receipts + local IndexedDB from legacy hub_receipts so future devices see it
+        await ReceiptImageStore.cacheReceiptDataUrlPair(
+          rec.id,
+          fallbackHubImage.dataUrl,
+          existingHubOrigData?.dataUrl || null
+        ).catch(() => {});
+        if (!ownerVaultResult.permissionDenied) {
+          await writeRtdbJsonFast({
+            path: `owner_receipts/${ownerUid}/${sessionKey}/${storageRecId}`,
+            payload: buildOwnerReceiptPayload({
+              receiptId: storageRecId,
+              sessionId: sessionKey,
+              ownerUid,
+              sourceReceiptId: rec.id,
+              isOriginal: false,
+              dataUrl: fallbackHubImage.dataUrl,
+              updatedAt: now,
+            }),
+            idToken,
+            timeoutMs: 7000,
+            stageLabel: 'backfill foto struk ke arsip cloud',
+          }).catch(() => {});
+        }
+        setRecImagePresence(true);
+      } else {
+        setRecImagePresence(false);
+      }
     } catch (err: any) {
       setRecImagePresence(false);
       warnings.push(
@@ -2322,7 +2732,8 @@ async function syncHubRegistryAndReceiptsToRtdb(
   });
 
   await Promise.all([writeRegistryTask, uploadReceiptsTask]);
-  return { imageMap, warnings };
+  const missingMediaReceipts = detectMissingMediaReceipts(receipts, imageMap);
+  return { imageMap, warnings, missingMediaReceipts };
 }
 
 const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
@@ -3714,6 +4125,7 @@ export const PaymentHubService = {
       onStage?: (stageLabel: string) => void;
       onWarning?: (warningMsg: string) => void;
       fallbackReceiptDataUrls?: Map<string, { dataUrl: string; sizeBytes: number }>;
+      allowPartialReceiptSync?: boolean;
     }
   ): Promise<BillSession> {
     const existingPromise = inFlightPublishPromises.get(session.id);
@@ -3937,7 +4349,7 @@ export const PaymentHubService = {
         }),
       ]);
 
-      let { imageMap, warnings } = rtdbResInitial;
+      let { imageMap, warnings, missingMediaReceipts } = rtdbResInitial;
       let existingHubData = hubInspectInitial.data;
       let existingDetailIds = hubInspectInitial.staleMemberIds;
       let hubGetStatus = hubInspectInitial.getStatus;
@@ -3981,6 +4393,7 @@ export const PaymentHubService = {
         ]);
         imageMap = reSync[0].imageMap;
         warnings = reSync[0].warnings;
+        missingMediaReceipts = reSync[0].missingMediaReceipts;
         existingHubData = reSync[1].data;
         existingDetailIds = reSync[1].staleMemberIds;
         hubGetStatus = `${hubGetStatus}->${reSync[1].getStatus}`;
@@ -3988,6 +4401,22 @@ export const PaymentHubService = {
 
       if (warnings.length > 0) {
         options?.onWarning?.(warnings[0]);
+      }
+
+      if (isActive && !options?.allowPartialReceiptSync && missingMediaReceipts.length > 0) {
+        if (isInitialCreate) {
+          await writeRtdbJsonFast({
+            path: `hub_registry/${user.uid}/${shareToken}`,
+            payload: buildDeletedRegistryPayload(session.id, now),
+            idToken,
+            timeoutMs: 5000,
+            stageLabel: 'menonaktifkan registri sementara',
+          }).catch(() => {});
+        }
+        throw new Error(
+          `Foto struk belum tersedia di cloud untuk: ${missingMediaReceipts.join(', ')}. ` +
+            `Buka NanSplit di perangkat yang mengunggah foto tersebut dalam kondisi online agar foto tersinkron ke cloud, lalu aktifkan Payment Hub kembali.`
+        );
       }
 
       const sessionWithHub: BillSession = {
@@ -4951,6 +5380,626 @@ export const PaymentHubService = {
     }
     setBoundedCache(receiptImageCache, cacheKey, dataUrl);
     return dataUrl;
+  },
+
+  async syncSingleReceiptToOwnerVault(params: {
+    sessionId: string;
+    receiptId: string;
+    receiptIndex?: number;
+    primarySource: Blob | string;
+    originalSource?: Blob | string | null;
+    shareToken?: string;
+  }): Promise<{ synced: boolean; warning?: string; permissionDenied?: boolean }> {
+    const user = FirebaseService.getCurrentUser();
+    if (!user || user.isAnonymous || !params.sessionId || !params.receiptId) {
+      return { synced: false };
+    }
+    const idToken = await FirebaseService.getIdToken().catch(() => null);
+    if (!idToken) return { synced: false };
+
+    const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
+    const storageRecId = getHubReceiptStorageId(params.receiptId, params.receiptIndex ?? 0);
+    const origKey = getOriginalReceiptImageKey(storageRecId);
+    const now = Date.now();
+
+    try {
+      const primaryConverted = await sourceToRtdbJpeg(
+        params.primarySource,
+        'mengompresi foto struk untuk cloud sync'
+      );
+      await writeRtdbJsonFast({
+        path: `owner_receipts/${user.uid}/${sessionKey}/${storageRecId}`,
+        payload: buildOwnerReceiptPayload({
+          receiptId: storageRecId,
+          sessionId: sessionKey,
+          ownerUid: user.uid,
+          sourceReceiptId: params.receiptId,
+          isOriginal: false,
+          dataUrl: primaryConverted.dataUrl,
+          updatedAt: now,
+        }),
+        idToken,
+        timeoutMs: 10000,
+        stageLabel: 'menyinkronkan foto struk ke cloud',
+      });
+      setBoundedCache(
+        uploadedReceiptFingerprintCache,
+        `owner:${user.uid}:${sessionKey}:${storageRecId}:primary`,
+        primaryConverted.fingerprint,
+        120
+      );
+
+      if (params.shareToken && isValidShareTokenFormat(params.shareToken)) {
+        await writeRtdbJsonFast({
+          path: `hub_receipts/${user.uid}/${params.shareToken}/${storageRecId}`,
+          payload: {
+            receiptId: storageRecId,
+            dataUrl: primaryConverted.dataUrl,
+            mimeType: 'image/jpeg',
+            sizeBytes: primaryConverted.sizeBytes,
+            updatedAt: now,
+          },
+          idToken,
+          timeoutMs: 9000,
+          stageLabel: 'memperbarui foto struk di Payment Hub',
+        }).catch(() => {});
+      }
+
+      if (params.originalSource && /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+        const origConverted = await sourceToRtdbJpeg(
+          params.originalSource,
+          'mengompresi foto struk asli untuk cloud sync'
+        );
+        if (origConverted.dataUrl !== primaryConverted.dataUrl) {
+          await writeRtdbJsonFast({
+            path: `owner_receipts/${user.uid}/${sessionKey}/${origKey}`,
+            payload: buildOwnerReceiptPayload({
+              receiptId: origKey,
+              sessionId: sessionKey,
+              ownerUid: user.uid,
+              sourceReceiptId: params.receiptId,
+              isOriginal: true,
+              dataUrl: origConverted.dataUrl,
+              updatedAt: now,
+            }),
+            idToken,
+            timeoutMs: 10000,
+            stageLabel: 'menyinkronkan foto struk asli ke cloud',
+          }).catch(() => {});
+          setBoundedCache(
+            uploadedReceiptFingerprintCache,
+            `owner:${user.uid}:${sessionKey}:${origKey}`,
+            origConverted.fingerprint,
+            120
+          );
+
+          if (params.shareToken && isValidShareTokenFormat(params.shareToken)) {
+            await writeRtdbJsonFast({
+              path: `hub_receipts/${user.uid}/${params.shareToken}/${origKey}`,
+              payload: {
+                receiptId: origKey,
+                dataUrl: origConverted.dataUrl,
+                mimeType: 'image/jpeg',
+                sizeBytes: origConverted.sizeBytes,
+                updatedAt: now,
+              },
+              idToken,
+              timeoutMs: 9000,
+              stageLabel: 'memperbarui foto struk asli di Payment Hub',
+            }).catch(() => {});
+          }
+        }
+      }
+
+      return { synced: true };
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const msg = String(err?.message || '').toLowerCase();
+      const permissionDenied = code.includes('permission') || msg.includes('permission denied');
+      return {
+        synced: false,
+        permissionDenied,
+        warning: formatPaymentHubError(err, 'Cloud sync foto struk'),
+      };
+    }
+  },
+
+  async syncSessionReceiptsToOwnerVault(
+    session: BillSession,
+    options?: { force?: boolean }
+  ): Promise<OwnerReceiptsSyncResult> {
+    const emptyRes: OwnerReceiptsSyncResult = {
+      syncedReceiptIds: [],
+      missingReceiptIds: [],
+      warnings: [],
+      hasPermissionDenied: false,
+    };
+    const user = FirebaseService.getCurrentUser();
+    if (!user || user.isAnonymous || !session?.id) {
+      return emptyRes;
+    }
+    const receipts = (session.receipts || []).slice(0, 15);
+    if (!receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+      return emptyRes;
+    }
+
+    const existingInFlight = inFlightOwnerReceiptSyncs.get(session.id);
+    if (existingInFlight && !options?.force) {
+      return existingInFlight;
+    }
+
+    const runPromise = (async (): Promise<OwnerReceiptsSyncResult> => {
+      const idToken = await FirebaseService.getIdToken().catch(() => null);
+      if (!idToken) return emptyRes;
+
+      const sessionKey = getOwnerReceiptSessionKey(session.id);
+      const vaultState = await readOwnerVaultSessionMap({
+        ownerUid: user.uid,
+        sessionId: session.id,
+        idToken,
+      });
+      if (vaultState.permissionDenied) {
+        return {
+          syncedReceiptIds: [],
+          missingReceiptIds: receipts
+            .filter((r) => Boolean(r.hasReceiptImage || r.imageUrl))
+            .map((r) => r.id),
+          warnings: [
+            vaultState.error ||
+              'Izin RTDB owner_receipts belum aktif. Publikasikan database.rules.json di Firebase Console.',
+          ],
+          hasPermissionDenied: true,
+        };
+      }
+
+      const vaultMap = vaultState.data || {};
+      const now = Date.now();
+      const syncedReceiptIds: string[] = [];
+      const missingReceiptIds: string[] = [];
+      const warnings: string[] = [];
+      let hasPermissionDenied = false;
+
+      await runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
+        const expectsImage = Boolean(rec.hasReceiptImage || rec.imageUrl);
+        if (!expectsImage) return;
+
+        const storageRecId = getHubReceiptStorageId(rec.id, idx);
+        const origKey = getOriginalReceiptImageKey(storageRecId);
+        const existingPrimary = parseReceiptImagePayload(vaultMap[storageRecId]);
+        const existingOrig = parseReceiptImagePayload(vaultMap[origKey]);
+
+        const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
+
+        try {
+          if (primaryBlob) {
+            const fpKey = `owner:${user.uid}:${sessionKey}:${storageRecId}:primary`;
+            const fp = `${primaryBlob.size}:${primaryBlob.type || 'unknown'}`;
+            let primaryConverted: { dataUrl: string; sizeBytes: number; fingerprint: string } | null = null;
+
+            if (!existingPrimary || options?.force || uploadedReceiptFingerprintCache.get(fpKey) !== fp) {
+              if (!existingPrimary || options?.force) {
+                primaryConverted = await sourceToRtdbJpeg(
+                  primaryBlob,
+                  `kompresi foto struk ${rec.name || storageRecId}`
+                );
+                await writeRtdbJsonFast({
+                  path: `owner_receipts/${user.uid}/${sessionKey}/${storageRecId}`,
+                  payload: buildOwnerReceiptPayload({
+                    receiptId: storageRecId,
+                    sessionId: sessionKey,
+                    ownerUid: user.uid,
+                    sourceReceiptId: rec.id,
+                    isOriginal: false,
+                    dataUrl: primaryConverted.dataUrl,
+                    updatedAt: now,
+                  }),
+                  idToken,
+                  timeoutMs: 9000,
+                  stageLabel: `menyinkronkan foto struk ${rec.name || storageRecId}`,
+                });
+              }
+              setBoundedCache(uploadedReceiptFingerprintCache, fpKey, fp, 120);
+            }
+
+            if (
+              originalBlob &&
+              originalBlob.size > 0 &&
+              /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey) &&
+              (!existingOrig || options?.force)
+            ) {
+              const origFpKey = `owner:${user.uid}:${sessionKey}:${origKey}`;
+              const origFp = `${originalBlob.size}:${originalBlob.type || 'unknown'}`;
+              if (!existingOrig || uploadedReceiptFingerprintCache.get(origFpKey) !== origFp) {
+                const origConverted = await sourceToRtdbJpeg(
+                  originalBlob,
+                  `kompresi foto struk asli ${rec.name || storageRecId}`
+                );
+                const compareUrl = primaryConverted?.dataUrl || existingPrimary?.dataUrl;
+                if (!compareUrl || origConverted.dataUrl !== compareUrl) {
+                  await writeRtdbJsonFast({
+                    path: `owner_receipts/${user.uid}/${sessionKey}/${origKey}`,
+                    payload: buildOwnerReceiptPayload({
+                      receiptId: origKey,
+                      sessionId: sessionKey,
+                      ownerUid: user.uid,
+                      sourceReceiptId: rec.id,
+                      isOriginal: true,
+                      dataUrl: origConverted.dataUrl,
+                      updatedAt: now,
+                    }),
+                    idToken,
+                    timeoutMs: 9000,
+                    stageLabel: `menyinkronkan foto struk asli ${rec.name || storageRecId}`,
+                  }).catch(() => {});
+                  setBoundedCache(uploadedReceiptFingerprintCache, origFpKey, origFp, 120);
+                }
+              }
+            }
+
+            syncedReceiptIds.push(rec.id);
+            return;
+          }
+
+          if (existingPrimary || existingOrig) {
+            await ReceiptImageStore.cacheReceiptDataUrlPair(
+              rec.id,
+              (existingPrimary || existingOrig)!.dataUrl,
+              existingOrig?.dataUrl || null
+            ).catch(() => {});
+            syncedReceiptIds.push(rec.id);
+            return;
+          }
+
+          // Legacy backfill from hub_receipts if this session already has an active/existing hub
+          const shareToken = session.paymentHub?.shareToken;
+          if (shareToken && isValidShareTokenFormat(shareToken)) {
+            const legacyPrimary = await this.fetchPublicReceiptImageDataUrl(
+              user.uid,
+              shareToken,
+              storageRecId,
+              session.updatedAt,
+              'primary'
+            ).catch(() => '');
+            const legacyOrig = await this.fetchPublicReceiptImageDataUrl(
+              user.uid,
+              shareToken,
+              storageRecId,
+              session.updatedAt,
+              'original'
+            ).catch(() => '');
+            const best = legacyPrimary || legacyOrig;
+            if (best && best.startsWith('data:image/jpeg;base64,')) {
+              await ReceiptImageStore.cacheReceiptDataUrlPair(
+                rec.id,
+                best,
+                legacyOrig || null
+              ).catch(() => {});
+              await writeRtdbJsonFast({
+                path: `owner_receipts/${user.uid}/${sessionKey}/${storageRecId}`,
+                payload: buildOwnerReceiptPayload({
+                  receiptId: storageRecId,
+                  sessionId: sessionKey,
+                  ownerUid: user.uid,
+                  sourceReceiptId: rec.id,
+                  isOriginal: false,
+                  dataUrl: best,
+                  updatedAt: now,
+                }),
+                idToken,
+                timeoutMs: 9000,
+                stageLabel: 'backfill foto struk ke arsip cloud',
+              }).catch(() => {});
+              syncedReceiptIds.push(rec.id);
+              return;
+            }
+          }
+
+          missingReceiptIds.push(rec.id);
+        } catch (err: any) {
+          const code = String(err?.code || '').toLowerCase();
+          const msg = String(err?.message || '').toLowerCase();
+          if (code.includes('permission') || msg.includes('permission denied')) {
+            hasPermissionDenied = true;
+          }
+          missingReceiptIds.push(rec.id);
+          warnings.push(
+            formatPaymentHubError(err, `Sync foto struk ${rec.name || storageRecId}`)
+          );
+        }
+      });
+
+      return { syncedReceiptIds, missingReceiptIds, warnings, hasPermissionDenied };
+    })();
+
+    inFlightOwnerReceiptSyncs.set(session.id, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      if (inFlightOwnerReceiptSyncs.get(session.id) === runPromise) {
+        inFlightOwnerReceiptSyncs.delete(session.id);
+      }
+    }
+  },
+
+  scheduleOwnerReceiptsSync(session: BillSession, delayMs = 450): void {
+    const user = FirebaseService.getCurrentUser();
+    if (!user || user.isAnonymous || !session?.id) return;
+    if (!(session.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+      return;
+    }
+    const prevTimer = scheduledOwnerReceiptTimers.get(session.id);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(() => {
+      scheduledOwnerReceiptTimers.delete(session.id);
+      this.syncSessionReceiptsToOwnerVault(session).catch(() => {});
+    }, delayMs);
+    scheduledOwnerReceiptTimers.set(session.id, timer);
+  },
+
+  async inspectSessionReceiptsCloudStatus(
+    session: BillSession
+  ): Promise<{ items: ReceiptSyncInspectionItem[]; permissionDenied: boolean; warning?: string }> {
+    const receipts = (session.receipts || []).slice(0, 15);
+    const user = FirebaseService.getCurrentUser();
+    const ownerUid =
+      user && !user.isAnonymous ? user.uid : session.userId || '';
+    const isGoogleOwner = Boolean(user && !user.isAnonymous);
+    const idToken = isGoogleOwner ? await FirebaseService.getIdToken().catch(() => null) : null;
+
+    let vaultMap: Record<string, any> = {};
+    let permissionDenied = false;
+    let vaultWarning: string | undefined;
+
+    if (isGoogleOwner && idToken && receipts.some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+      const vaultRes = await readOwnerVaultSessionMap({
+        ownerUid: user!.uid,
+        sessionId: session.id,
+        idToken,
+      });
+      if (vaultRes.permissionDenied) {
+        permissionDenied = true;
+        vaultWarning =
+          'Izin RTDB owner_receipts belum aktif. Publikasikan database.rules.json di Firebase Console agar sinkronisasi lintas perangkat bekerja.';
+      } else if (vaultRes.error && !vaultRes.data) {
+        vaultWarning = vaultRes.error;
+      }
+      vaultMap = vaultRes.data || {};
+    }
+
+    const shareToken = session.paymentHub?.shareToken;
+    const rtdbBase = (cachedActiveRtdbUrl || rtdbDatabaseUrl).replace(/\/+$/, '');
+
+    const items = await runWithBoundedConcurrency(receipts, 3, async (rec, idx) => {
+      const storageRecId = getHubReceiptStorageId(rec.id, idx);
+      const origKey = getOriginalReceiptImageKey(storageRecId);
+      const name = rec.name || rec.merchantName || `Struk ${idx + 1}`;
+      const expectsImage = Boolean(rec.hasReceiptImage || rec.imageUrl);
+
+      if (!expectsImage) {
+        return {
+          receiptId: rec.id,
+          storageRecId,
+          name,
+          hasReceiptImage: false,
+          hasLocalPrimary: false,
+          hasLocalOriginal: false,
+          hasCloudPrimary: false,
+          hasCloudOriginal: false,
+          status: 'no_image' as OwnerReceiptCloudStatus,
+        };
+      }
+
+      const { primaryBlob, originalBlob } = await resolveLocalReceiptBlobs(rec, storageRecId);
+      const hasLocalPrimary = Boolean(primaryBlob);
+      const hasLocalOriginal = Boolean(originalBlob);
+
+      let hasCloudPrimary = Boolean(parseReceiptImagePayload(vaultMap[storageRecId]));
+      let hasCloudOriginal = Boolean(parseReceiptImagePayload(vaultMap[origKey]));
+
+      if (!hasCloudPrimary && !hasCloudOriginal && ownerUid && shareToken && isValidShareTokenFormat(shareToken) && rtdbBase) {
+        try {
+          const hubPrimary = await rtdbRestGetJson<{ dataUrl?: string }>({
+            rtdbBaseUrl: rtdbBase,
+            path: `hub_receipts/${ownerUid}/${shareToken}/${storageRecId}`,
+            idToken,
+            timeoutMs: 4500,
+            stageLabel: 'periksa foto Payment Hub',
+          });
+          hasCloudPrimary = Boolean(parseReceiptImagePayload(hubPrimary));
+        } catch {}
+        if (!hasCloudPrimary && /^rec_[A-Za-z0-9_-]{1,76}$/.test(origKey)) {
+          try {
+            const hubOrig = await rtdbRestGetJson<{ dataUrl?: string }>({
+              rtdbBaseUrl: rtdbBase,
+              path: `hub_receipts/${ownerUid}/${shareToken}/${origKey}`,
+              idToken,
+              timeoutMs: 4500,
+              stageLabel: 'periksa foto asli Payment Hub',
+            });
+            hasCloudOriginal = Boolean(parseReceiptImagePayload(hubOrig));
+          } catch {}
+        }
+      }
+
+      let status: OwnerReceiptCloudStatus;
+      if (hasCloudPrimary || hasCloudOriginal) {
+        status = 'synced_cloud';
+      } else if (hasLocalPrimary || hasLocalOriginal) {
+        status = 'local_ready';
+      } else if (!isGoogleOwner) {
+        status = 'offline_or_unauth';
+      } else {
+        status = 'missing_cloud_and_local';
+      }
+
+      return {
+        receiptId: rec.id,
+        storageRecId,
+        name,
+        hasReceiptImage: true,
+        hasLocalPrimary,
+        hasLocalOriginal,
+        hasCloudPrimary,
+        hasCloudOriginal,
+        status,
+      };
+    });
+
+    return { items, permissionDenied, warning: vaultWarning };
+  },
+
+  async resolveOwnerReceiptImage(params: {
+    ownerUid?: string;
+    sessionId?: string;
+    receiptId: string;
+    receiptIndex?: number;
+    shareToken?: string;
+    variant?: 'primary' | 'original';
+    forceCloudRefresh?: boolean;
+  }): Promise<{
+    dataUrl: string | null;
+    source: 'local' | 'owner_cloud' | 'hub_cloud' | 'none';
+    permissionDenied?: boolean;
+    error?: string;
+  }> {
+    const variant = params.variant === 'original' ? 'original' : 'primary';
+    const receiptId = String(params.receiptId || '').trim();
+    if (!receiptId) return { dataUrl: null, source: 'none' };
+
+    const storageRecId = getHubReceiptStorageId(receiptId, params.receiptIndex ?? 0);
+    const candidateKeys = Array.from(
+      new Set([
+        storageRecId,
+        ...(getHubReceiptStorageId(receiptId, 0) !== storageRecId
+          ? [getHubReceiptStorageId(receiptId, 0)]
+          : []),
+      ])
+    );
+
+    if (!params.forceCloudRefresh) {
+      if (variant === 'original') {
+        const localOrig =
+          (await ReceiptImageStore.getOriginalReceiptImageDataUrl(receiptId).catch(() => null)) ||
+          (storageRecId !== receiptId
+            ? await ReceiptImageStore.getOriginalReceiptImageDataUrl(storageRecId).catch(() => null)
+            : null);
+        if (localOrig) return { dataUrl: localOrig, source: 'local' };
+      } else {
+        const localPrimary =
+          (await ReceiptImageStore.getReceiptImageDataUrl(receiptId).catch(() => null)) ||
+          (storageRecId !== receiptId
+            ? await ReceiptImageStore.getReceiptImageDataUrl(storageRecId).catch(() => null)
+            : null);
+        if (localPrimary) return { dataUrl: localPrimary, source: 'local' };
+      }
+    }
+
+    const currentUser = FirebaseService.getCurrentUser();
+    const resolvedOwnerUid =
+      currentUser && !currentUser.isAnonymous
+        ? currentUser.uid
+        : params.ownerUid || '';
+    const idToken =
+      currentUser && !currentUser.isAnonymous
+        ? await FirebaseService.getIdToken().catch(() => null)
+        : null;
+
+    let permissionDenied = false;
+
+    // 1. Try owner_receipts/{ownerUid}/{sessionKey}/{key}
+    if (resolvedOwnerUid && params.sessionId && idToken) {
+      const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
+      const vaultRes = await readOwnerVaultSessionMap({
+        ownerUid: resolvedOwnerUid,
+        sessionId: params.sessionId,
+        idToken,
+      });
+      if (vaultRes.permissionDenied) {
+        permissionDenied = true;
+      } else if (vaultRes.data) {
+        for (const key of candidateKeys) {
+          const targetKey = variant === 'original' ? getOriginalReceiptImageKey(key) : key;
+          const parsed = parseReceiptImagePayload(vaultRes.data[targetKey]);
+          if (parsed) {
+            await ReceiptImageStore.cacheReceiptDataUrlPair(
+              receiptId,
+              variant === 'primary' ? parsed.dataUrl : null,
+              variant === 'original' ? parsed.dataUrl : null
+            ).catch(() => {});
+            setBoundedCache(
+              receiptImageCache,
+              `owner:${resolvedOwnerUid}:${sessionKey}:${targetKey}`,
+              parsed.dataUrl
+            );
+            return { dataUrl: parsed.dataUrl, source: 'owner_cloud' };
+          }
+        }
+      }
+    }
+
+    // 2. Fallback: hub_receipts/{ownerUid}/{shareToken}/{key} (for existing Payment Hubs / legacy Bills)
+    if (resolvedOwnerUid && params.shareToken && isValidShareTokenFormat(params.shareToken)) {
+      for (const key of candidateKeys) {
+        const hubDataUrl = await this.fetchPublicReceiptImageDataUrl(
+          resolvedOwnerUid,
+          params.shareToken,
+          key,
+          undefined,
+          variant
+        ).catch(() => '');
+        if (hubDataUrl && hubDataUrl.startsWith('data:image/jpeg;base64,')) {
+          await ReceiptImageStore.cacheReceiptDataUrlPair(
+            receiptId,
+            variant === 'primary' ? hubDataUrl : null,
+            variant === 'original' ? hubDataUrl : null
+          ).catch(() => {});
+
+          if (currentUser && !currentUser.isAnonymous && params.sessionId && idToken && !permissionDenied) {
+            const sessionKey = getOwnerReceiptSessionKey(params.sessionId);
+            const targetKey = variant === 'original' ? getOriginalReceiptImageKey(key) : key;
+            writeRtdbJsonFast({
+              path: `owner_receipts/${currentUser.uid}/${sessionKey}/${targetKey}`,
+              payload: buildOwnerReceiptPayload({
+                receiptId: targetKey,
+                sessionId: sessionKey,
+                ownerUid: currentUser.uid,
+                sourceReceiptId: receiptId,
+                isOriginal: variant === 'original',
+                dataUrl: hubDataUrl,
+              }),
+              idToken,
+              timeoutMs: 7000,
+              stageLabel: 'backfill foto struk ke arsip cloud',
+            }).catch(() => {});
+          }
+          return { dataUrl: hubDataUrl, source: 'hub_cloud' };
+        }
+      }
+    }
+
+    return {
+      dataUrl: null,
+      source: 'none',
+      permissionDenied,
+      error: permissionDenied
+        ? 'Izin RTDB owner_receipts belum dipublikasikan di Firebase Console.'
+        : undefined,
+    };
+  },
+
+  async fetchOwnerReceiptImageDataUrl(params: {
+    ownerUid?: string;
+    sessionId?: string;
+    receiptId: string;
+    receiptIndex?: number;
+    shareToken?: string;
+    variant?: 'primary' | 'original';
+    forceCloudRefresh?: boolean;
+  }): Promise<string | null> {
+    const res = await this.resolveOwnerReceiptImage(params);
+    return res.dataUrl;
   },
 
   // Public one-shot lightweight pointer map for which members have transfer proofs (never downloads image blobs)
@@ -7400,9 +8449,16 @@ export const PaymentHubService = {
       }
     }
 
-    // 5. Clean local cache & receipt images ONLY after cloud deactivation + deletion succeed
+    // 5. Clean local cache, private owner_receipts cloud vault, & local IndexedDB ONLY after cloud deactivation + deletion succeed
     clearPendingShareToken(session.id);
     StorageService.deleteSessionLocalOnly(session.id);
+    writeRtdbJsonFast({
+      path: `owner_receipts/${user.uid}/${getOwnerReceiptSessionKey(session.id)}`,
+      payload: null,
+      idToken,
+      timeoutMs: 6000,
+      stageLabel: 'membersihkan arsip cloud foto struk',
+    }).catch(() => {});
     await Promise.allSettled(
       (session.receipts || []).map((r) => ReceiptImageStore.deleteReceiptImage(r.id))
     );
