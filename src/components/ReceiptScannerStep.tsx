@@ -19,7 +19,7 @@ import { ReceiptImageStore } from '../services/receiptImageStore';
 import {
   prepareReceiptScanDraft,
   renderReceiptScanDraft,
-  orderQuadCorners,
+  preserveAnchorOrderQuad,
   ReceiptScanDraft,
   ReceiptScanProcessResult,
   ReceiptQuad,
@@ -35,17 +35,17 @@ const SCAN_MODE_OPTIONS: Array<{
   {
     id: 'enhanced_color',
     label: 'Enhanced Color',
-    desc: 'Rekomendasi • Bersih & tajam dengan warna logo tetap hidup',
+    desc: 'Rekomendasi • Warna natural dengan kontras & pencahayaan diperbaiki',
   },
   {
     id: 'document',
     label: 'Document',
-    desc: 'Kertas putih bersih & teks gelap kontras tinggi',
+    desc: 'Latar bersih, teks hitam lebih tegas',
   },
   {
     id: 'original_color',
-    label: 'Original Color',
-    desc: 'Luruskan perspektif dengan warna foto natural',
+    label: 'Original',
+    desc: 'Foto asli tanpa perubahan',
   },
 ];
 
@@ -74,7 +74,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   const [activeQuad, setActiveQuad] = useState<ReceiptQuad | null>(null);
   const [hasCustomQuad, setHasCustomQuad] = useState(false);
   const [isEditingCorners, setIsEditingCorners] = useState(false);
-  const [previewMode, setPreviewMode] = useState<'enhanced' | 'original'>('enhanced');
+  const [previewMode, setPreviewMode] = useState<'enhanced' | 'compare' | 'original'>('enhanced');
   const [compressionMetrics, setCompressionMetrics] = useState<{ originalKB: number; compressedKB: number } | null>(null);
 
   // Pre-scan stage state (Fitur 2: Natural Language Contextual Receipt Processing)
@@ -93,14 +93,17 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     draft: ReceiptScanDraft,
     mode: ReceiptScanMode,
     quad: ReceiptQuad | null,
-    originalKB?: number
+    originalKB?: number,
+    preserveCompare = false
   ) => {
     setIsRenderingPreview(true);
     try {
       const result = await renderReceiptScanDraft(draft, { mode, quad });
       setScanProcessResult(result);
       setPreviewImage(result.primaryDataUrl);
-      setPreviewMode(result.status === 'enhanced' || result.wasCropped ? 'enhanced' : 'original');
+      if (!preserveCompare) {
+        setPreviewMode(result.status === 'enhanced' || result.wasCropped ? 'enhanced' : 'original');
+      }
       setCompressionMetrics((prev) => ({
         originalKB: originalKB ?? prev?.originalKB ?? Math.max(1, Math.round(draft.originalSizeBytes / 1024)),
         compressedKB: Math.max(1, Math.round(result.primarySizeBytes / 1024)),
@@ -137,16 +140,32 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   const handleChangeScanMode = async (nextMode: ReceiptScanMode) => {
     setScanMode(nextMode);
     if (!scanDraft) return;
-    await rerenderFromDraft(scanDraft, nextMode, activeQuad);
+    // Original mode strictly preserves the unmodified original photo (no crop, warp, or filter)
+    const effectiveQuad = nextMode === 'original_color' ? null : activeQuad;
+    await rerenderFromDraft(
+      scanDraft,
+      nextMode,
+      effectiveQuad,
+      undefined,
+      previewMode === 'compare'
+    );
   };
 
   const handleApplyCustomQuad = async (rawQuad: ReceiptQuad) => {
     if (!scanDraft) return;
-    const ordered = orderQuadCorners([rawQuad.tl, rawQuad.tr, rawQuad.br, rawQuad.bl]);
+    const ordered = preserveAnchorOrderQuad(rawQuad);
+    const nextMode = scanMode === 'original_color' ? 'enhanced_color' : scanMode;
+    setScanMode(nextMode);
     setActiveQuad(ordered);
     setHasCustomQuad(true);
     setIsEditingCorners(false);
-    await rerenderFromDraft(scanDraft, scanMode, ordered);
+    await rerenderFromDraft(
+      scanDraft,
+      nextMode,
+      ordered,
+      undefined,
+      previewMode === 'compare'
+    );
   };
 
   const handleUseFullFrame = async () => {
@@ -155,6 +174,40 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     setHasCustomQuad(true);
     setIsEditingCorners(false);
     await rerenderFromDraft(scanDraft, scanMode, null);
+  };
+
+  const persistReceiptImageIfAvailable = async (targetReceiptId: string): Promise<boolean> => {
+    if (!scanProcessResult && !previewImage) return false;
+    if (scanProcessResult) {
+      await ReceiptImageStore.saveOriginalReceiptImage(
+        targetReceiptId,
+        scanProcessResult.originalBlob
+      ).catch(() => {});
+      await ReceiptImageStore.saveReceiptImage(
+        targetReceiptId,
+        scanProcessResult.primaryBlob
+      ).catch(() => {});
+    } else if (previewImage) {
+      await ReceiptImageStore.saveOriginalReceiptImage(targetReceiptId, previewImage).catch(() => {});
+      await ReceiptImageStore.saveReceiptImage(targetReceiptId, previewImage).catch(() => {});
+    }
+
+    await Promise.race([
+      import('../services/paymentHubService')
+        .then(({ PaymentHubService }) =>
+          PaymentHubService.syncSingleReceiptToOwnerVault({
+            sessionId: session.id,
+            receiptId: targetReceiptId,
+            receiptIndex: Math.max(0, receiptNumber - 1),
+            primarySource: scanProcessResult ? scanProcessResult.primaryBlob : previewImage!,
+            originalSource: scanProcessResult ? scanProcessResult.originalBlob : previewImage!,
+            shareToken: session.paymentHub?.shareToken,
+          })
+        )
+        .catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+    ]);
+    return true;
   };
 
   // Triggered when user clicks "Process Receipt" / "Proses Struk dengan AI"
@@ -166,71 +219,95 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       setScanError(null);
       setScanStepMessage('Gemini AI sedang membaca menu, mendeteksi semua biaya, dan menerapkan instruksi Anda...');
 
-      let response: Response | null = null;
-      let lastFetchErr: any = null;
+      const callScanEndpoint = async () => {
+        let response: Response | null = null;
+        let lastFetchErr: any = null;
 
-      // Resilient fetch with automatic single retry for transient socket drops
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 85000);
+        // Resilient fetch with automatic single retry for transient socket drops
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 85000);
 
-        try {
-          if (attempt > 1) {
-            setScanStepMessage('Menghubungkan ulang ke server (percobaan 2)...');
-            await new Promise((r) => setTimeout(r, 1200));
+          try {
+            if (attempt > 1) {
+              setScanStepMessage('Menghubungkan ulang ke server (percobaan 2)...');
+              await new Promise((r) => setTimeout(r, 1200));
+            }
+
+            response = await fetch('/api/scan-receipt', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64: previewImage,
+                mimeType: 'image/jpeg',
+                userInstructions: userInstructions.trim() || undefined,
+              }),
+              signal: controller.signal,
+            });
+
+            clearTimeout(timeoutId);
+            if (response) {
+              break;
+            }
+          } catch (fetchErr: any) {
+            clearTimeout(timeoutId);
+            lastFetchErr = fetchErr;
+            if (fetchErr?.name === 'AbortError') {
+              break;
+            }
+            console.warn(`Scan fetch attempt ${attempt} warning:`, fetchErr);
           }
-
-          response = await fetch('/api/scan-receipt', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              imageBase64: previewImage,
-              mimeType: 'image/jpeg',
-              userInstructions: userInstructions.trim() || undefined,
-            }),
-            signal: controller.signal,
-          });
-
-          clearTimeout(timeoutId);
-          if (response) {
-            break;
-          }
-        } catch (fetchErr: any) {
-          clearTimeout(timeoutId);
-          lastFetchErr = fetchErr;
-          if (fetchErr?.name === 'AbortError') {
-            break;
-          }
-          console.warn(`Scan fetch attempt ${attempt} warning:`, fetchErr);
         }
+
+        if (!response) {
+          if (lastFetchErr?.name === 'AbortError') {
+            throw new Error('Waktu tunggu pemrosesan struk habis. Silakan klik "Coba Scan Ulang" atau gunakan opsi Tempel Teks / Input Manual.');
+          }
+          throw new Error('Koneksi terputus saat mengunggah struk. Silakan klik "Coba Scan Ulang" di bawah atau gunakan opsi Tempel Teks / Manual.');
+        }
+
+        const responseText = await response.text();
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(responseText);
+        } catch {
+          if (response.status === 413) {
+            throw new Error('Ukuran foto struk terlalu besar. Silakan pilih foto lain atau gunakan Input Teks / Manual.');
+          }
+          if (response.status === 504 || response.status === 502) {
+            throw new Error('Waktu tunggu koneksi server habis saat memproses struk. Silakan coba scan ulang.');
+          }
+          throw new Error('Server mengembalikan respons yang tidak terduga. Silakan coba scan ulang atau gunakan Fallback Input Teks.');
+        }
+        return { response, result: parsed };
+      };
+
+      let { response, result } = await callScanEndpoint();
+
+      // If upstream Gemini returned a transient 503/429/timeout error, perform one cooled-down retry automatically
+      if (
+        (!response.ok || !result?.success) &&
+        result?.retryable === true &&
+        (result?.errorCode === 'overloaded' ||
+          result?.errorCode === 'rate_limited' ||
+          result?.errorCode === 'timeout' ||
+          result?.errorCode === 'network_error')
+      ) {
+        const waitMs = Math.min(5000, Math.max(2500, Number(result?.retryAfterMs) || 3000));
+        const waitSec = Math.max(2, Math.round(waitMs / 1000));
+        setScanStepMessage(
+          `Layanan AI Gemini sedang padat sementara, mencoba ulang otomatis dalam ${waitSec} detik...`
+        );
+        await new Promise((r) => setTimeout(r, waitMs));
+        setScanStepMessage('Mengirim ulang foto struk ke layanan AI Gemini...');
+        ({ response, result } = await callScanEndpoint());
       }
 
-      if (!response) {
-        if (lastFetchErr?.name === 'AbortError') {
-          throw new Error('Waktu tunggu pemrosesan struk habis. Silakan klik "Coba Scan Ulang" atau gunakan opsi Tempel Teks / Input Manual.');
-        }
-        throw new Error('Koneksi terputus saat mengunggah struk. Silakan klik "Coba Scan Ulang" di bawah atau gunakan opsi Tempel Teks / Manual.');
+      if (!response.ok || !result?.success) {
+        throw new Error(result?.error || 'Gagal memproses struk belanja.');
       }
 
       setScanStepMessage('Struk terdeteksi! Mengisi nama merchant, rincian biaya, dan pesanan...');
-
-      const responseText = await response.text();
-      let result: any = null;
-      try {
-        result = JSON.parse(responseText);
-      } catch (jsonErr) {
-        if (response.status === 413) {
-          throw new Error('Ukuran foto struk terlalu besar. Silakan pilih foto lain atau gunakan Input Teks / Manual.');
-        }
-        if (response.status === 504 || response.status === 502) {
-          throw new Error('Waktu tunggu koneksi server habis saat memproses struk. Silakan coba scan ulang.');
-        }
-        throw new Error('Server mengembalikan respons yang tidak terduga. Silakan coba scan ulang atau gunakan Fallback Input Teks.');
-      }
-
-      if (!response.ok || !result.success) {
-        throw new Error(result?.error || 'Gagal memproses struk belanja.');
-      }
 
       const data = result.data;
 
@@ -283,36 +360,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       const receiptLabel = isGeneric ? `Struk #${receiptNumber}` : detectedMerchant;
 
       const newReceiptId = `rec_${Date.now()}`;
-      if (scanProcessResult) {
-        await ReceiptImageStore.saveOriginalReceiptImage(
-          newReceiptId,
-          scanProcessResult.originalBlob
-        ).catch(() => {});
-        await ReceiptImageStore.saveReceiptImage(
-          newReceiptId,
-          scanProcessResult.primaryBlob
-        ).catch(() => {});
-      } else {
-        await ReceiptImageStore.saveOriginalReceiptImage(newReceiptId, previewImage).catch(() => {});
-        await ReceiptImageStore.saveReceiptImage(newReceiptId, previewImage).catch(() => {});
-      }
-
-      // Immediately push receipt binary to centralized owner_receipts RTDB vault for cross-device sync
-      await Promise.race([
-        import('../services/paymentHubService')
-          .then(({ PaymentHubService }) =>
-            PaymentHubService.syncSingleReceiptToOwnerVault({
-              sessionId: session.id,
-              receiptId: newReceiptId,
-              receiptIndex: Math.max(0, receiptNumber - 1),
-              primarySource: scanProcessResult ? scanProcessResult.primaryBlob : previewImage,
-              originalSource: scanProcessResult ? scanProcessResult.originalBlob : previewImage,
-              shareToken: session.paymentHub?.shareToken,
-            })
-          )
-          .catch(() => {}),
-        new Promise<void>((resolve) => setTimeout(resolve, 3500)),
-      ]);
+      await persistReceiptImageIfAvailable(newReceiptId);
 
       const parsedReceiptDate =
         typeof data.date === 'string' && data.date.trim()
@@ -377,7 +425,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   };
 
   // Fallback: Parse pasted text from WhatsApp / Notes / Grab / GoFood
-  const handleParsePastedText = () => {
+  const handleParsePastedText = async () => {
     if (!pastedText.trim()) return;
 
     const lines = pastedText.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -448,12 +496,22 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     const fallbackDate =
       session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 
+    const newReceiptId = `rec_${Date.now()}`;
+    const hasAttachedImage = await persistReceiptImageIfAvailable(newReceiptId);
+
     const newReceipt: Receipt = {
-      id: `rec_${Date.now()}`,
+      id: newReceiptId,
       name: receiptLabel,
       merchantName: finalMerchantName,
       date: fallbackDate,
       currency: session.currency || 'IDR',
+      ...(hasAttachedImage
+        ? {
+            hasReceiptImage: true,
+            scanImageStatus: scanProcessResult?.status || 'original_fallback',
+            scanMode: scanProcessResult?.scanMode || scanMode,
+          }
+        : {}),
       items: itemsToUse,
       subtotal,
       tax: 0,
@@ -466,20 +524,31 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     };
 
     setShowPasteModal(false);
+    setIsPreScanStage(false);
     onReceiptReady(newReceipt);
   };
 
   // Manual entry fallback
-  const handleManualEntry = () => {
+  const handleManualEntry = async () => {
     const defaultLabel = `Struk #${receiptNumber}`;
     const fallbackDate =
       session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+    const newReceiptId = `rec_${Date.now()}`;
+    const hasAttachedImage = await persistReceiptImageIfAvailable(newReceiptId);
+
     const emptyReceipt: Receipt = {
-      id: `rec_${Date.now()}`,
+      id: newReceiptId,
       name: defaultLabel,
       merchantName: defaultLabel,
       date: fallbackDate,
       currency: session.currency || 'IDR',
+      ...(hasAttachedImage
+        ? {
+            hasReceiptImage: true,
+            scanImageStatus: scanProcessResult?.status || 'original_fallback',
+            scanMode: scanProcessResult?.scanMode || scanMode,
+          }
+        : {}),
       items: [
         {
           id: `item_${Date.now()}_1`,
@@ -500,6 +569,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       discountDistribution: 'proportional',
     };
 
+    setIsPreScanStage(false);
     onReceiptReady(emptyReceipt);
   };
 
@@ -663,7 +733,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
           {/* Interactive Scanner Preview or 4-Corner Editor */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-3">
-            {/* Top View Switcher: Hasil Scan / Foto Asli / Atur 4 Sudut */}
+            {/* Top View Switcher: Hasil Scan / Bandingkan / Foto Asli / Atur 4 Sudut */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
                 <button
@@ -681,6 +751,23 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   <ScanLine className="w-3.5 h-3.5" />
                   <span>Hasil Scan</span>
                 </button>
+                {scanProcessResult?.originalDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingCorners(false);
+                      setPreviewMode('compare');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                      !isEditingCorners && previewMode === 'compare'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Bandingkan</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -729,24 +816,61 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               />
             ) : (
               <>
-                {/* Large Scan Preview Container */}
-                <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 flex items-center justify-center p-2 max-h-80 overflow-auto">
-                  {isRenderingPreview && (
-                    <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
-                      <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
-                      <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                {/* Scan Preview Container (Single or Side-by-Side Comparison) */}
+                {previewMode === 'compare' && scanProcessResult?.originalDataUrl ? (
+                  <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 p-2">
+                    {isRenderingPreview && (
+                      <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
+                        <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
+                        <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2 items-start">
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-600 text-center">
+                          Original
+                        </div>
+                        <div className="bg-white rounded-lg p-1 border border-slate-200 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
+                          <img
+                            src={scanProcessResult.originalDataUrl}
+                            alt="Foto asli struk"
+                            className="max-h-full w-auto max-w-full object-contain rounded-sm"
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-sky-700 text-center">
+                          Hasil Scan ({SCAN_MODE_OPTIONS.find((m) => m.id === scanMode)?.label})
+                        </div>
+                        <div className="bg-white rounded-lg p-1 border border-sky-200 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
+                          <img
+                            src={previewImage}
+                            alt="Hasil scan struk"
+                            className="max-h-full w-auto max-w-full object-contain rounded-sm"
+                          />
+                        </div>
+                      </div>
                     </div>
-                  )}
-                  <img
-                    src={
-                      previewMode === 'original' && scanProcessResult?.originalDataUrl
-                        ? scanProcessResult.originalDataUrl
-                        : previewImage
-                    }
-                    alt={previewMode === 'original' ? 'Foto asli struk' : 'Hasil scan struk'}
-                    className="max-h-72 w-auto max-w-full object-contain rounded-lg shadow-2xs bg-white"
-                  />
-                </div>
+                  </div>
+                ) : (
+                  <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 flex items-center justify-center p-2 max-h-80 overflow-auto">
+                    {isRenderingPreview && (
+                      <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
+                        <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
+                        <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                      </div>
+                    )}
+                    <img
+                      src={
+                        previewMode === 'original' && scanProcessResult?.originalDataUrl
+                          ? scanProcessResult.originalDataUrl
+                          : previewImage
+                      }
+                      alt={previewMode === 'original' ? 'Foto asli struk' : 'Hasil scan struk'}
+                      className="max-h-72 w-auto max-w-full object-contain rounded-lg shadow-2xs bg-white"
+                    />
+                  </div>
+                )}
 
                 {/* 3 Scan Enhancement Modes */}
                 {scanDraft && (
@@ -849,10 +973,12 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 setScanDraft(null);
                 setScanProcessResult(null);
                 setActiveQuad(null);
+                setHasCustomQuad(false);
               }}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
-              Ganti Foto
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Ulangi Scan</span>
             </button>
 
             <button
@@ -862,7 +988,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
-              <span>Proses Struk dengan AI</span>
+              <span>Simpan &amp; Proses Struk</span>
             </button>
           </div>
         </div>

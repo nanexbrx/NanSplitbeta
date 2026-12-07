@@ -1350,7 +1350,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-16">
       {/* Top Bar — Role-Specific Title & Badge */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky top-0 z-30 bg-white/98 border-b border-slate-200">
         <div
           className={`${
             isVerifiedPayerMode ? 'max-w-5xl' : 'max-w-4xl'

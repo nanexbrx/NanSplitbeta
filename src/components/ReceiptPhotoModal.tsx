@@ -251,7 +251,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
     receipt.scanMode === 'document'
       ? 'Document'
       : receipt.scanMode === 'original_color'
-        ? 'Original Color'
+        ? 'Original'
         : 'Enhanced Color';
 
   const hasOriginalOption =

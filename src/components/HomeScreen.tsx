@@ -20,6 +20,7 @@ import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateSessionBill } from '../services/calculationEngine';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg className={className} viewBox="0 0 24 24">
@@ -57,7 +58,23 @@ interface HomeScreenProps {
   onOpenQrisSettings: () => void;
 }
 
-export const HomeScreen: React.FC<HomeScreenProps> = ({
+const sessionBillCalcCache = new WeakMap<
+  BillSession,
+  { sig: string; grandTotal: number }
+>();
+
+function getCachedSessionGrandTotal(s: BillSession): number {
+  const sig = `${s.updatedAt || 0}:${s.receipts?.length || 0}:${s.members?.length || 0}`;
+  const cached = sessionBillCalcCache.get(s);
+  if (cached && cached.sig === sig) {
+    return cached.grandTotal;
+  }
+  const calc = calculateSessionBill(s, { skipQris: true });
+  sessionBillCalcCache.set(s, { sig, grandTotal: calc.grandTotal });
+  return calc.grandTotal;
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   sessions,
   activeSession,
   currentUser,
@@ -71,18 +88,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onDeleteSession,
   onOpenQrisSettings,
 }) => {
+  PerfProfiler.recordRender('HomeScreen');
   const [sessionToDelete, setSessionToDelete] = useState<BillSession | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { sessionTotals, totalVolume } = useMemo(() => {
+    const t0 = performance.now();
     const totals = new Map<string, number>();
     let volume = 0;
     for (const s of sessions) {
-      const calc = calculateSessionBill(s, { skipQris: true });
-      totals.set(s.id, calc.grandTotal);
-      volume += calc.grandTotal;
+      const grandTotal = getCachedSessionGrandTotal(s);
+      totals.set(s.id, grandTotal);
+      volume += grandTotal;
     }
+    PerfProfiler.recordTiming('home_calc_all_sessions', performance.now() - t0, { count: sessions.length });
     return { sessionTotals: totals, totalVolume: volume };
   }, [sessions]);
 
@@ -257,7 +277,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div className="bg-white border border-indigo-200 rounded-xl p-4 sm:p-5 flex items-center justify-between gap-3 shadow-xs">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-indigo-600 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-indigo-600" />
               <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider">
                 Active Session in Progress
               </span>
@@ -486,4 +506,4 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       )}
     </div>
   );
-};
+});

@@ -189,6 +189,65 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
               );
             })}
           </svg>
+
+          {/* Precision magnifying loupe opposite the dragged corner */}
+          {draggingCorner && (() => {
+            const pt = quad[draggingCorner];
+            const viewSpan = Math.max(40, Math.round(Math.min(imgW, imgH) * 0.22));
+            const halfView = viewSpan * 0.5;
+            const placeRight = draggingCorner === 'tl' || draggingCorner === 'bl';
+            const cornerName = CORNER_META.find((c) => c.key === draggingCorner)?.label || '';
+            return (
+              <div
+                className={`pointer-events-none absolute top-2 ${
+                  placeRight ? 'right-2' : 'left-2'
+                } z-20 rounded-xl overflow-hidden border-2 border-sky-400 shadow-lg bg-slate-950`}
+              >
+                <svg
+                  viewBox={`${pt.x - halfView} ${pt.y - halfView} ${viewSpan} ${viewSpan}`}
+                  className="w-20 h-20 block"
+                >
+                  <image
+                    href={imageUrl}
+                    x={0}
+                    y={0}
+                    width={imgW}
+                    height={imgH}
+                    preserveAspectRatio="none"
+                  />
+                  <line
+                    x1={pt.x - halfView}
+                    y1={pt.y}
+                    x2={pt.x + halfView}
+                    y2={pt.y}
+                    stroke="#38BDF8"
+                    strokeWidth={viewSpan * 0.018}
+                    strokeOpacity={0.9}
+                  />
+                  <line
+                    x1={pt.x}
+                    y1={pt.y - halfView}
+                    x2={pt.x}
+                    y2={pt.y + halfView}
+                    stroke="#38BDF8"
+                    strokeWidth={viewSpan * 0.018}
+                    strokeOpacity={0.9}
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={viewSpan * 0.055}
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth={viewSpan * 0.02}
+                  />
+                </svg>
+                <div className="bg-slate-950/90 text-[9px] font-bold text-sky-300 text-center py-0.5 px-1">
+                  {cornerName}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

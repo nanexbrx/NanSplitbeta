@@ -1,4 +1,5 @@
 import type { ProofVerificationReport } from '../types';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 
 const DB_NAME = 'nansplit_receipt_images_v1';
 const DB_VERSION = 2;
@@ -36,8 +37,25 @@ function setLruVerification(key: string, report: ProofVerificationReport) {
   }
 }
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+const missingBlobKeys = new Set<string>();
+const MAX_MISSING_KEYS = 200;
+
+function markMissingKey(key: string): void {
+  if (!key) return;
+  if (missingBlobKeys.size >= MAX_MISSING_KEYS) {
+    missingBlobKeys.clear();
+  }
+  missingBlobKeys.add(key);
+}
+
 function openDb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
+  if (cachedDbPromise) {
+    return cachedDbPromise;
+  }
+  PerfProfiler.incrementCounter('idb_open_calls');
+  const t0 = performance.now();
+  const promise = new Promise<IDBDatabase | null>((resolve) => {
     if (typeof indexedDB === 'undefined') {
       resolve(null);
       return;
@@ -47,6 +65,10 @@ function openDb(): Promise<IDBDatabase | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      PerfProfiler.recordTiming('idb_open', performance.now() - t0);
+      if (!db && cachedDbPromise === promise) {
+        cachedDbPromise = null;
+      }
       resolve(db);
     };
     const timer = setTimeout(() => finish(null), 2500);
@@ -61,13 +83,27 @@ function openDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(VERIFY_STORE_NAME);
         }
       };
-      req.onsuccess = () => finish(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          if (cachedDbPromise === promise) cachedDbPromise = null;
+        };
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {}
+          if (cachedDbPromise === promise) cachedDbPromise = null;
+        };
+        finish(db);
+      };
       req.onerror = () => finish(null);
       req.onblocked = () => finish(null);
     } catch {
       finish(null);
     }
   });
+  cachedDbPromise = promise;
+  return promise;
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -329,6 +365,9 @@ export async function normalizeToStorableJpegBlob(source: Blob | string): Promis
 }
 
 async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
+  PerfProfiler.incrementCounter('idb_put_calls');
+  const t0 = performance.now();
+  missingBlobKeys.delete(key);
   setLruBlob(key, blob);
   const db = await openDb();
   if (!db) return;
@@ -339,6 +378,7 @@ async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      PerfProfiler.recordTiming('idb_put', performance.now() - t0);
       resolve();
     };
     const timer = setTimeout(done, 3000);
@@ -356,10 +396,17 @@ async function putBlobAtKey(key: string, blob: Blob): Promise<void> {
 
 async function getBlobAtKey(key: string): Promise<Blob | null> {
   if (!key) return null;
+  PerfProfiler.incrementCounter('idb_get_calls');
+  const t0 = performance.now();
   const mem = memoryFallback.get(key);
   if (mem) {
     setLruBlob(key, mem);
+    PerfProfiler.incrementCounter('idb_get_mem_hits');
     return mem;
+  }
+  if (missingBlobKeys.has(key)) {
+    PerfProfiler.incrementCounter('idb_get_neg_hits');
+    return null;
   }
 
   const db = await openDb();
@@ -371,6 +418,7 @@ async function getBlobAtKey(key: string): Promise<Blob | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      PerfProfiler.recordTiming('idb_get', performance.now() - t0);
       resolve(val);
     };
     const timer = setTimeout(() => done(null), 3000);
@@ -380,9 +428,11 @@ async function getBlobAtKey(key: string): Promise<Blob | null> {
       req.onsuccess = () => {
         const res = req.result;
         if (res instanceof Blob) {
+          missingBlobKeys.delete(key);
           setLruBlob(key, res);
           done(res);
         } else {
+          markMissingKey(key);
           done(null);
         }
       };
@@ -396,6 +446,7 @@ async function getBlobAtKey(key: string): Promise<Blob | null> {
 
 async function deleteBlobAtKey(key: string): Promise<void> {
   memoryFallback.delete(key);
+  markMissingKey(key);
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {

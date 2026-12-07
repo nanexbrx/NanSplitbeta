@@ -34,12 +34,28 @@ export default defineConfig(() => {
       outDir: 'dist',
       rollupOptions: {
         output: {
-          manualChunks: {
-            vendor: ['react', 'react-dom'],
-            'firebase-core': ['firebase/app', 'firebase/auth'],
-            'firebase-firestore': ['firebase/firestore'],
-            'firebase-rtdb': ['firebase/database'],
-            icons: ['lucide-react'],
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'vendor';
+            }
+            if (id.includes('/node_modules/lucide-react/')) {
+              return 'icons';
+            }
+            if (id.includes('/node_modules/@firebase/firestore') || id.includes('/node_modules/firebase/firestore')) {
+              return 'firebase-firestore';
+            }
+            if (id.includes('/node_modules/@firebase/database') || id.includes('/node_modules/firebase/database')) {
+              return 'firebase-rtdb';
+            }
+            if (id.includes('/node_modules/@firebase/') || id.includes('/node_modules/firebase/')) {
+              return 'firebase-core';
+            }
+            return undefined;
           },
         },
       },

@@ -1,8 +1,10 @@
-import React, { useState, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useMemo, useRef, useEffect, Suspense, lazy } from 'react';
 import { Sparkles, MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
 import { BillSession, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
+import { PerfProfiler } from '../utils/perfInstrumentation';
+import { useSafeAutoFocus } from '../utils/safeAutoFocus';
 
 const SessionPaymentMethodsModal = lazy(() =>
   import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
@@ -40,6 +42,18 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
   onCancel,
   onOpenPaymentSettings,
 }) => {
+  PerfProfiler.recordRender('SessionSetupStep');
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  useSafeAutoFocus(nameInputRef, true);
+
+  useEffect(() => {
+    PerfProfiler.markSetupMounted();
+    // Preload MembersStep chunk gently during idle so Step 1 -> Step 2 is instant
+    const timer = setTimeout(() => {
+      import('./MembersStep').catch(() => {});
+    }, 350);
+    return () => clearTimeout(timer);
+  }, []);
   const [name, setName] = useState(initialSession.name || '');
   const [location, setLocation] = useState(initialSession.location || '');
   const [date, setDate] = useState(
@@ -66,7 +80,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
   const [selectedWalletIds, setSelectedWalletIds] = useState<string[] | undefined>(
     initialSession.selectedEWalletIds
   );
-  const [includeQris, setIncludeQris] = useState<boolean>(
+  const [includeQris, setIncludeQris] = useState<boolean>(() =>
     initialSession.includeQris !== undefined
       ? initialSession.includeQris
       : Boolean(initialSession.merchantQrisPayload || StorageService.getDefaultQris())
@@ -145,13 +159,13 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           </div>
           <div className="relative">
             <input
+              ref={nameInputRef}
               id="session-name-input"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Kosongkan untuk otomatis dari nama resto di struk, atau ketik nama sesi..."
               className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all text-sm sm:text-base font-medium"
-              autoFocus
             />
           </div>
           <p className="text-[11px] text-slate-500 leading-relaxed">

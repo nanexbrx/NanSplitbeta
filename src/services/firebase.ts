@@ -28,7 +28,6 @@ import {
   type Auth,
   User,
 } from 'firebase/auth';
-import { getDatabase } from 'firebase/database';
 import {
   initializeAppCheck,
   ReCaptchaV3Provider,
@@ -37,6 +36,7 @@ import {
 } from 'firebase/app-check';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { BillSession, BankAccount, EWalletAccount } from '../types';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 
 // Initialize Firebase App singleton (Owner / NanSplit primary IndexedDB persistence)
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -75,7 +75,7 @@ function getOrCreateVisitorAuth(): Auth {
 export function getVisitorFirestore(): Firestore {
   if (visitorFirestoreInstance) return visitorFirestoreInstance;
   const visitorApp = getVisitorFirebaseApp();
-  const settings = { experimentalForceLongPolling: true };
+  const settings = { experimentalAutoDetectLongPolling: true };
   try {
     visitorFirestoreInstance = firebaseConfig.firestoreDatabaseId
       ? initializeFirestore(visitorApp, settings, firebaseConfig.firestoreDatabaseId)
@@ -89,7 +89,7 @@ export function getVisitorFirestore(): Firestore {
 }
 
 function createFirestoreClient(): Firestore {
-  const settings = { experimentalForceLongPolling: true };
+  const settings = { experimentalAutoDetectLongPolling: true };
   try {
     return firebaseConfig.firestoreDatabaseId
       ? initializeFirestore(firebaseApp, settings, firebaseConfig.firestoreDatabaseId)
@@ -114,10 +114,6 @@ const resolvedDatabaseUrl =
 export const rtdbDatabaseUrl = resolvedDatabaseUrl
   ? String(resolvedDatabaseUrl).replace(/\/+$/, '')
   : `https://${firebaseConfig.projectId}-default-rtdb.asia-southeast1.firebasedatabase.app`;
-
-export const rtdb = rtdbDatabaseUrl
-  ? getDatabase(firebaseApp, rtdbDatabaseUrl)
-  : getDatabase(firebaseApp);
 
 export function isGoogleOwnerUser(user: User | null | undefined): user is User {
   return Boolean(user && !user.isAnonymous);
@@ -494,9 +490,14 @@ export const FirebaseService = {
   },
 
   subscribeAuth(callback: (user: User | null) => void): () => void {
-    return onAuthStateChanged(auth, (fbUser) => {
+    PerfProfiler.adjustListener('authListeners', 1);
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
       callback(isGoogleOwnerUser(fbUser) ? fbUser : null);
     });
+    return () => {
+      PerfProfiler.adjustListener('authListeners', -1);
+      unsub();
+    };
   },
 
   subscribePublicHubAuth(callback: (user: User | null) => void): () => void {
@@ -625,21 +626,27 @@ export const FirebaseService = {
     const activeUserId =
       filterUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
     if (!activeUserId) return { sessions: [] };
+    const t0 = performance.now();
+    PerfProfiler.incrementCounter('firestore_get_sessions');
     try {
       const q = query(
         collection(db, SESSIONS_COLLECTION),
         where('userId', '==', activeUserId),
         limit(50)
       );
-      const snapshot = await getDocs(q);
+      const snapshot = await withTimeout(getDocs(q), 10000, 'memuat sesi tagihan');
       const sessions: BillSession[] = [];
       snapshot.forEach((d) => {
         const data = d.data() as BillSession;
         sessions.push({ ...data, syncState: 'synced' });
       });
       sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      PerfProfiler.recordTiming('firestore_get_sessions', performance.now() - t0, {
+        count: sessions.length,
+      });
       return { sessions };
     } catch (error) {
+      PerfProfiler.recordTiming('firestore_get_sessions_err', performance.now() - t0);
       const info = handleFirestoreError(error, OperationType.LIST, SESSIONS_COLLECTION);
       return { sessions: [], error: info.error };
     }
@@ -668,9 +675,11 @@ export const FirebaseService = {
         where('userId', '==', targetUser),
         limit(50)
       );
-      return onSnapshot(
+      PerfProfiler.adjustListener('firestoreSnapshots', 1);
+      const unsub = onSnapshot(
         q,
         (snapshot) => {
+          PerfProfiler.incrementCounter('firestore_snapshot_events');
           const list: BillSession[] = [];
           snapshot.forEach((d) => {
             const data = d.data() as BillSession;
@@ -684,6 +693,10 @@ export const FirebaseService = {
           onError?.(info.error);
         }
       );
+      return () => {
+        PerfProfiler.adjustListener('firestoreSnapshots', -1);
+        unsub();
+      };
     } catch (err) {
       const info = handleFirestoreError(err, OperationType.GET, SESSIONS_COLLECTION);
       onError?.(info.error);

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import type { BillSession, Member, Receipt } from '../types';
 import { calculateSessionBill } from '../services/calculationEngine';
@@ -6,6 +7,8 @@ import {
   warpPerspectiveRgba,
   type ReceiptQuad,
 } from '../services/receiptScannerEnhancer';
+import { PerfProfiler } from '../utils/perfInstrumentation';
+import { isTouchOrIosDevice } from '../utils/safeAutoFocus';
 
 // Mock localStorage for Node benchmark before importing StorageService
 const lsStore = new Map<string, string>();
@@ -124,6 +127,39 @@ async function runBenchmarks() {
   const ok = enhanceReceiptRgba(warped, W, H, 'enhanced_color');
   const enhanceMs = performance.now() - t3;
 
+  // 4. Verify backup-write deduplication & PerfProfiler invariants
+  const beforeBackupWrites = PerfProfiler.getSnapshot().counters['ls_backup_writes'] || 0;
+  const dupList = Array.from({ length: 5 }, (_, i) => ({ ...sampleSession, id: `sess_dup_${i}` }));
+  StorageService.saveSessions(dupList);
+  const afterFirstSave = PerfProfiler.getSnapshot().counters['ls_backup_writes'] || 0;
+  StorageService.saveSessions(dupList);
+  const afterSecondSave = PerfProfiler.getSnapshot().counters['ls_backup_writes'] || 0;
+  assert.equal(afterFirstSave, beforeBackupWrites + 1, 'First populated save should write backup once');
+  assert.equal(afterSecondSave, afterFirstSave, 'Identical consecutive save must skip redundant backup write');
+
+  // 5. Verify iOS/touch detection guard for safeAutoFocus
+  assert.equal(isTouchOrIosDevice(), false, 'Node non-browser environment should not falsely report iOS');
+  const prevWin = (globalThis as any).window;
+  const prevNav = (globalThis as any).navigator;
+  try {
+    (globalThis as any).window = {};
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      },
+    });
+    assert.equal(isTouchOrIosDevice(), true, 'iPhone Safari UA must skip blocking autoFocus');
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+    if (prevNav === undefined) delete (globalThis as any).navigator;
+    else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
+
   console.log(
     JSON.stringify({
       storageResolveAndGet500xMs: Math.round(storageMs * 100) / 100,
@@ -131,6 +167,8 @@ async function runBenchmarks() {
       warp960x1280Ms: Math.round(warpMs * 100) / 100,
       enhance960x1280Ms: Math.round(enhanceMs * 100) / 100,
       enhanceOk: ok,
+      backupDedupVerified: true,
+      iosAutoFocusGuardVerified: true,
     })
   );
 }

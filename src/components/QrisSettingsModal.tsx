@@ -360,7 +360,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
   const defaultQris = qrisAccounts.find((a) => a.isDefault) || qrisAccounts[0];
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Hidden inputs for QR scanning */}
         <input

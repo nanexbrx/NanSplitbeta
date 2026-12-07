@@ -124,7 +124,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Cloud
               className={`w-3.5 h-3.5 ${
                 cloudSyncStatus === 'syncing'
-                  ? 'text-amber-500 animate-pulse'
+                  ? 'text-amber-500'
                   : 'text-emerald-600'
               }`}
             />

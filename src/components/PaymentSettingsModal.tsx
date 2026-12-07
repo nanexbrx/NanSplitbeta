@@ -304,8 +304,8 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-8 animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-8">
         {/* Hidden inputs for QR upload */}
         <input
           ref={fileInputRef}
@@ -405,7 +405,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             <QrCode className="w-3.5 h-3.5" />
             <span>QRIS Statis</span>
             {qrisPayload && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
             )}
           </button>
         </div>

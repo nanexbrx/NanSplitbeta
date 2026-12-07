@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Plus,
   X,
@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { BillSession, Member, SavedCircle, SavedPerson } from '../types';
 import { StorageService } from '../services/storage';
+import { PerfProfiler } from '../utils/perfInstrumentation';
+import { useSafeAutoFocus } from '../utils/safeAutoFocus';
 
 interface MembersStepProps {
   session: BillSession;
@@ -47,6 +49,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   onContinue,
   onBack,
 }) => {
+  PerfProfiler.recordRender('MembersStep');
   const [members, setMembers] = useState<Member[]>(session.members || []);
   const [payerMemberId, setPayerMemberId] = useState<string | undefined>(
     session.payerMemberId || session.members?.[0]?.id
@@ -54,9 +57,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const [newMemberName, setNewMemberName] = useState('');
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
 
-  // Saved Persons & Circles state
-  const [savedPersons, setSavedPersons] = useState<SavedPerson[]>(StorageService.getSavedPersons());
-  const [savedCircles, setSavedCircles] = useState<SavedCircle[]>(StorageService.getSavedCircles());
+  // Saved Persons & Circles state (lazy initializers avoid reading localStorage on every render)
+  const [savedPersons, setSavedPersons] = useState<SavedPerson[]>(() => StorageService.getSavedPersons());
+  const [savedCircles, setSavedCircles] = useState<SavedCircle[]>(() => StorageService.getSavedCircles());
 
   // Modals / forms
   const [showSaveCircleModal, setShowSaveCircleModal] = useState(false);
@@ -65,6 +68,13 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const [personNameInput, setPersonNameInput] = useState('');
   const [personPhoneInput, setPersonPhoneInput] = useState('');
   const [personBankInput, setPersonBankInput] = useState('');
+
+  const memberInputRef = useRef<HTMLInputElement>(null);
+  const circleInputRef = useRef<HTMLInputElement>(null);
+  const personInputRef = useRef<HTMLInputElement>(null);
+  useSafeAutoFocus(memberInputRef, true);
+  useSafeAutoFocus(circleInputRef, showSaveCircleModal);
+  useSafeAutoFocus(personInputRef, showSavePersonModal);
 
   // Active sub-tab: 'current' | 'circles' | 'contacts'
   const [viewTab, setViewTab] = useState<'current' | 'circles' | 'contacts'>('current');
@@ -300,6 +310,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
             <div className="flex gap-2">
               <input
+                ref={memberInputRef}
                 id="add-member-input"
                 type="text"
                 value={newMemberName}
@@ -307,7 +318,6 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 onKeyDown={handleKeyDown}
                 placeholder="Ketik nama teman (contoh: Adnan, Budi)..."
                 className="flex-1 px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 text-sm font-medium"
-                autoFocus
               />
               <button
                 id="add-member-btn"
@@ -703,8 +713,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Modal: Simpan Circle Baru */}
       {showSaveCircleModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">Simpan Sebagai Circle</h3>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -715,12 +725,12 @@ export const MembersStep: React.FC<MembersStepProps> = ({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Circle</label>
               <input
+                ref={circleInputRef}
                 type="text"
                 value={circleNameInput}
                 onChange={(e) => setCircleNameInput(e.target.value)}
                 placeholder="Contoh: Teman Kantor / Anak Kos / Futsal"
                 className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
-                autoFocus
               />
             </div>
 
@@ -747,8 +757,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Modal: Tambah Kontak Baru */}
       {showSavePersonModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">Tambah Kontak Baru</h3>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -760,12 +770,12 @@ export const MembersStep: React.FC<MembersStepProps> = ({
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Teman *</label>
                 <input
+                  ref={personInputRef}
                   type="text"
                   value={personNameInput}
                   onChange={(e) => setPersonNameInput(e.target.value)}
                   placeholder="Contoh: Budi"
                   className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
-                  autoFocus
                 />
               </div>
 
@@ -804,7 +814,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Warning confirmation modal if removing member with items */}
       {memberToDelete && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-slate-200">
             <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
               <AlertTriangle className="w-5 h-5" />

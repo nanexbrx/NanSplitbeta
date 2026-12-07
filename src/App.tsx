@@ -1,9 +1,11 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQrisAccount } from './types';
 import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
+import { SessionSetupStep } from './components/SessionSetupStep';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { PerfProfiler } from './utils/perfInstrumentation';
 
 import {
   detectPublicHubRoute,
@@ -11,10 +13,9 @@ import {
   PublicHubRouteMatch,
 } from './utils/hubRoute';
 
-// Lazy load non-home owner views, modals, and Payment Hub routes to optimize initial bundle size & load speed
+// Lazy load heavy secondary steps, modals, and Payment Hub routes
 const PaymentHubPage = lazy(() => import('./components/PaymentHubPage').then((m) => ({ default: m.PaymentHubPage })));
 const PublicHubPortal = lazy(() => import('./components/PublicHubPortal').then((m) => ({ default: m.PublicHubPortal })));
-const SessionSetupStep = lazy(() => import('./components/SessionSetupStep').then((m) => ({ default: m.SessionSetupStep })));
 const MembersStep = lazy(() => import('./components/MembersStep').then((m) => ({ default: m.MembersStep })));
 const ReceiptScannerStep = lazy(() => import('./components/ReceiptScannerStep').then((m) => ({ default: m.ReceiptScannerStep })));
 const ReceiptReviewStep = lazy(() => import('./components/ReceiptReviewStep').then((m) => ({ default: m.ReceiptReviewStep })));
@@ -173,6 +174,7 @@ function OwnerSplitBillApp({
 }: {
   onPreviewPublicHub: (token: string, payerKey?: string | null) => void;
 }) {
+  PerfProfiler.recordRender('OwnerSplitBillApp');
   // Saved sessions and active state
   const [sessions, setSessions] = useState<BillSession[]>([]);
   const [activeSession, setActiveSession] = useState<BillSession | null>(null);
@@ -195,7 +197,23 @@ function OwnerSplitBillApp({
   const [showQrisSettings, setShowQrisSettings] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
 
-  const handleRetryCloudSync = async () => {
+  const currentViewRef = useRef<ViewMode>(currentView);
+  currentViewRef.current = currentView;
+  const activeSessionRef = useRef<BillSession | null>(activeSession);
+  activeSessionRef.current = activeSession;
+  const hostQrisPayloadRef = useRef<string>(hostQrisPayload);
+  hostQrisPayloadRef.current = hostQrisPayload;
+  const lastStartNewAtRef = useRef<number>(0);
+  const loadedPaymentHubRef = useRef<typeof import('./services/paymentHubService') | null>(null);
+
+  const getReceiptImagesSig = (sess?: BillSession | null): string => {
+    if (!sess?.receipts?.length) return '';
+    return sess.receipts
+      .map((r) => `${r.id}:${r.hasReceiptImage ? 1 : 0}:${r.imageUrl ? r.imageUrl.length : 0}`)
+      .join('|');
+  };
+
+  const handleRetryCloudSync = useCallback(async () => {
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
     try {
@@ -219,22 +237,26 @@ function OwnerSplitBillApp({
         setAuthNeedsRelogin(false);
         setCloudSyncError(null);
       }
-      import('./services/paymentHubService')
-        .then(({ PaymentHubService }) => {
-          res.sessions.forEach((sess, idx) => {
-            if ((sess.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
-              PaymentHubService.scheduleOwnerReceiptsSync(sess, 250 + idx * 150);
-            }
-          });
-        })
-        .catch(() => {});
+      // Only sync pending un-uploaded receipt photos if explicitly queued locally
+      const pendingVaultIds = new Set(StorageService.getPendingVaultSyncSessionIds());
+      if (pendingVaultIds.size > 0) {
+        import('./services/paymentHubService')
+          .then((mod) => {
+            loadedPaymentHubRef.current = mod;
+            const pendingSessions = res.sessions.filter((s) => pendingVaultIds.has(s.id));
+            pendingSessions.forEach((sess, idx) => {
+              mod.PaymentHubService.scheduleOwnerReceiptsSync(sess, 600 + idx * 450);
+            });
+          })
+          .catch(() => {});
+      }
     } catch (err: any) {
       setCloudSyncStatus('offline');
       setCloudSyncError(err?.message || 'Gagal menyinkronkan data cloud. Data lokal tetap aman.');
     }
-  };
+  }, []);
 
-  // Load initial data instantly from local cache, then sync in background
+  // Load initial data instantly from local cache, then sync in background when idle
   useEffect(() => {
     // 1. Instant local render (0ms block)
     const cachedProfile = StorageService.getUserProfile();
@@ -249,21 +271,33 @@ function OwnerSplitBillApp({
     }
     setSessions(loadedSessions);
 
-    // 2. Non-blocking background network synchronization (lazy-loads Firebase SDK after initial paint)
+    // 2. Non-blocking background network synchronization (runs on idle after initial paint)
     let cancelled = false;
     let unsubscribeSessions: (() => void) | undefined;
     let unsubscribeAuth: (() => void) | undefined;
+    let pendingBackfillTimer: ReturnType<typeof setTimeout> | undefined;
+    let syncSafetyTimer: ReturnType<typeof setTimeout> | undefined;
 
     const startBackgroundSync = () => {
+      if (cancelled) return;
+      // Avoid loading heavy Firebase chunks mid-interaction when user just tapped Start New
+      if (currentViewRef.current === 'setup' || currentViewRef.current === 'members') {
+        bgTimer = setTimeout(startBackgroundSync, 2000);
+        return;
+      }
       import('./services/firebase')
         .then(({ FirebaseService }) => {
           if (cancelled) return;
 
-          // Auth state listener (supports initial hydration, cloud subscription & safe identity preservation)
+          // Auth state listener (single real-time sessions snapshot listener — no duplicate getDocs)
           unsubscribeAuth = FirebaseService.subscribeAuth((fbUser) => {
             if (unsubscribeSessions) {
               unsubscribeSessions();
               unsubscribeSessions = undefined;
+            }
+            if (syncSafetyTimer) {
+              clearTimeout(syncSafetyTimer);
+              syncSafetyTimer = undefined;
             }
 
             if (fbUser && !fbUser.isAnonymous) {
@@ -278,36 +312,31 @@ function OwnerSplitBillApp({
               setCloudSyncError(null);
               setCloudSyncStatus('syncing');
               StorageService.saveUserProfile(profile);
-              StorageService.syncSettingsFromCloud();
-              StorageService.syncFromCloudWithResult().then((res) => {
-                if (cancelled) return;
-                setSessions(res.sessions);
-                if (res.error) {
-                  setCloudSyncStatus('offline');
-                  setCloudSyncError(res.error);
-                } else {
-                  setCloudSyncStatus('synced');
-                  setCloudSyncError(null);
-                }
-                import('./services/paymentHubService')
-                  .then(({ PaymentHubService }) => {
-                    res.sessions.forEach((sess, idx) => {
-                      if ((sess.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
-                        PaymentHubService.scheduleOwnerReceiptsSync(sess, 350 + idx * 150);
-                      }
-                    });
-                  })
-                  .catch(() => {});
-              });
 
+              // Safety guard so cloudSyncStatus never gets stuck animating if network drops
+              syncSafetyTimer = setTimeout(() => {
+                if (!cancelled) {
+                  setCloudSyncStatus((prev) => (prev === 'syncing' ? 'synced' : prev));
+                }
+              }, 10000);
+
+              // Push any locally dirty sessions & sync settings cleanly in background
+              StorageService.syncSettingsFromCloud();
+              StorageService.pushPendingSessionsToCloud();
+
+              let didScheduleBackfill = false;
               unsubscribeSessions = FirebaseService.subscribeSessions(
                 (cloudSessions) => {
+                  if (cancelled) return;
+                  if (syncSafetyTimer) {
+                    clearTimeout(syncSafetyTimer);
+                    syncSafetyTimer = undefined;
+                  }
                   const cleaned = cloudSessions.filter(
                     (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
                   );
-                  // Defensive anti-regression merge: never wipe populated local data with an empty/stale cloud snapshot
                   const merged = StorageService.mergeCloudSnapshot(cleaned);
-                  setSessions(merged);
+                  setSessions((prev) => (prev === merged ? prev : merged));
                   setActiveSession((prev) => {
                     if (!prev) return prev;
                     const mergedMatch = merged.find((c) => c.id === prev.id);
@@ -319,23 +348,45 @@ function OwnerSplitBillApp({
                   setCloudSyncStatus('synced');
                   setCloudSyncError(null);
                   setAuthNeedsRelogin(false);
+
+                  // Only backfill locally queued un-uploaded receipt images, and ONLY while idle on Home
+                  if (!didScheduleBackfill) {
+                    didScheduleBackfill = true;
+                    const pendingVaultIds = new Set(StorageService.getPendingVaultSyncSessionIds());
+                    if (pendingVaultIds.size > 0 && currentViewRef.current === 'home') {
+                      pendingBackfillTimer = setTimeout(() => {
+                        if (cancelled || currentViewRef.current !== 'home') return;
+                        import('./services/paymentHubService')
+                          .then((mod) => {
+                            if (cancelled || currentViewRef.current !== 'home') return;
+                            loadedPaymentHubRef.current = mod;
+                            const pending = merged.filter((s) => pendingVaultIds.has(s.id));
+                            pending.forEach((sess, idx) => {
+                              mod.PaymentHubService.scheduleOwnerReceiptsSync(sess, 600 + idx * 500);
+                            });
+                          })
+                          .catch(() => {});
+                      }, 3500);
+                    }
+                  }
                 },
                 fbUser.uid,
                 (errMsg) => {
                   if (cancelled) return;
-                  // Keep existing local & in-memory Bill state intact when listener fails
+                  if (syncSafetyTimer) {
+                    clearTimeout(syncSafetyTimer);
+                    syncSafetyTimer = undefined;
+                  }
                   setCloudSyncStatus('offline');
                   setCloudSyncError(errMsg || 'Koneksi ke Firestore terganggu. Data Bill tersimpan aman secara lokal.');
                 }
               );
             } else {
-              // CRITICAL FIX: Never call onUserLogout() / wipe sessions when a cached Google profile
-              // still exists (e.g., OAuth token expired after ~30-60 min, transient network loss, or
-              // temporary anonymous state reset). Only explicit Sign Out switches back to guest namespace.
               const existingProfile = StorageService.getUserProfile();
               if (existingProfile) {
-                setCurrentUser(existingProfile);
-                setSessions(StorageService.getSessions());
+                setCurrentUser((prev: any) =>
+                  prev?.uid === existingProfile.uid ? prev : existingProfile
+                );
                 setCloudSyncStatus('offline');
                 setAuthNeedsRelogin(true);
                 setCloudSyncError(
@@ -345,7 +396,8 @@ function OwnerSplitBillApp({
                 setCurrentUser(null);
                 setAuthNeedsRelogin(false);
                 StorageService.onUserLogout();
-                setSessions(StorageService.getSessions());
+                const guestSessions = StorageService.getSessions();
+                setSessions((prev) => (prev.length === 0 && guestSessions.length === 0 ? prev : guestSessions));
               }
             }
           });
@@ -353,11 +405,30 @@ function OwnerSplitBillApp({
         .catch(() => {});
     };
 
-    const bgTimer = setTimeout(startBackgroundSync, 150);
+    let bgIdleId: number | undefined;
+    let bgTimer: ReturnType<typeof setTimeout> | undefined;
+    const winAny = typeof window !== 'undefined' ? (window as any) : null;
+    // Signed-in users sync after idle settle; pure guest mode waits longer so initial Start New stays free of Firebase chunk work
+    const initialDelayMs = cachedProfile ? 800 : 3200;
+    if (winAny && typeof winAny.requestIdleCallback === 'function') {
+      bgIdleId = winAny.requestIdleCallback(
+        () => {
+          bgTimer = setTimeout(startBackgroundSync, initialDelayMs);
+        },
+        { timeout: initialDelayMs + 1000 }
+      );
+    } else {
+      bgTimer = setTimeout(startBackgroundSync, initialDelayMs);
+    }
 
     return () => {
       cancelled = true;
-      clearTimeout(bgTimer);
+      if (bgIdleId !== undefined && winAny && typeof winAny.cancelIdleCallback === 'function') {
+        winAny.cancelIdleCallback(bgIdleId);
+      }
+      if (bgTimer) clearTimeout(bgTimer);
+      if (pendingBackfillTimer) clearTimeout(pendingBackfillTimer);
+      if (syncSafetyTimer) clearTimeout(syncSafetyTimer);
       if (unsubscribeSessions) unsubscribeSessions();
       if (unsubscribeAuth) unsubscribeAuth();
     };
@@ -368,6 +439,10 @@ function OwnerSplitBillApp({
     updatedSession: BillSession,
     options?: { allowReceiptRemoval?: boolean }
   ) => {
+    const prevReceiptSig = getReceiptImagesSig(activeSessionRef.current);
+    const nextReceiptSig = getReceiptImagesSig(updatedSession);
+    const receiptsChanged = prevReceiptSig !== nextReceiptSig;
+
     const justSynced = Boolean(
       updatedSession.syncState === 'synced' &&
         updatedSession.paymentHub?.lastSyncedAt &&
@@ -387,18 +462,51 @@ function OwnerSplitBillApp({
     setSessions(StorageService.getSessions());
     if (!justSynced && updatedSession.paymentHub?.shareToken) {
       import('./services/paymentHubService')
-        .then(({ PaymentHubService }) => PaymentHubService.scheduleBackgroundSyncIfActive(updatedSession))
+        .then((mod) => {
+          loadedPaymentHubRef.current = mod;
+          return mod.PaymentHubService.scheduleBackgroundSyncIfActive(updatedSession);
+        })
         .catch(() => {});
     }
-    if ((updatedSession.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))) {
+    if (
+      receiptsChanged &&
+      (updatedSession.receipts || []).some((r) => Boolean(r.hasReceiptImage || r.imageUrl))
+    ) {
+      StorageService.markSessionVaultSyncPending(updatedSession.id);
       import('./services/paymentHubService')
-        .then(({ PaymentHubService }) => PaymentHubService.scheduleOwnerReceiptsSync(updatedSession))
+        .then((mod) => {
+          loadedPaymentHubRef.current = mod;
+          mod.PaymentHubService.scheduleOwnerReceiptsSync(updatedSession, 1200);
+        })
         .catch(() => {});
     }
   };
 
   // Navigation handlers
-  const handleStartNewSplit = () => {
+  const handleStartNewSplit = useCallback(() => {
+    const startTs = PerfProfiler.markStartNewTap();
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const existingActive = activeSessionRef.current;
+
+    // Prevent rapid double-taps on mobile Safari from re-initializing fresh sessions repeatedly
+    if (
+      currentViewRef.current === 'setup' &&
+      existingActive &&
+      existingActive.members.length === 0 &&
+      existingActive.receipts.length === 0 &&
+      !existingActive.name &&
+      nowPerf - lastStartNewAtRef.current < 1500
+    ) {
+      PerfProfiler.markStartNewDuplicateBlocked();
+      return;
+    }
+    lastStartNewAtRef.current = nowPerf;
+
+    // Cancel any already-loaded background receipt vault timers so Start New gets 100% CPU priority
+    if (loadedPaymentHubRef.current) {
+      loadedPaymentHubRef.current.PaymentHubService.cancelPendingOwnerReceiptSyncs();
+    }
+
     const defQris = StorageService.getDefaultQrisAccount();
     const freshSession: BillSession = {
       id: `sess_${Date.now()}`,
@@ -407,7 +515,7 @@ function OwnerSplitBillApp({
       currency: 'IDR',
       members: [],
       receipts: [],
-      merchantQrisPayload: defQris?.payload || hostQrisPayload || StorageService.getDefaultQris(),
+      merchantQrisPayload: defQris?.payload || hostQrisPayloadRef.current || StorageService.getDefaultQris(),
       merchantQrisName: defQris?.name || 'QRIS Utama',
       selectedQrisId: defQris?.id,
       bankPaymentInfo: StorageService.getBankPaymentInfo(),
@@ -415,10 +523,13 @@ function OwnerSplitBillApp({
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    currentViewRef.current = 'setup';
+    activeSessionRef.current = freshSession;
     setActiveSession(freshSession);
     setActiveReceiptId(null);
     setCurrentView('setup');
-  };
+    PerfProfiler.markStartNewHandlerDone(startTs);
+  }, []);
 
   const handleResumeSession = (session: BillSession) => {
     setActiveSession(session);
@@ -680,6 +791,18 @@ function OwnerSplitBillApp({
     activeSession?.receipts.find((r) => r.id === activeReceiptId) ||
     activeSession?.receipts[activeSession.receipts.length - 1];
 
+  const handleOpenGoogleAuth = useCallback(() => setShowGoogleAuth(true), []);
+  const handleOpenQrisSettings = useCallback(() => setShowQrisSettings(true), []);
+  const handleHomeResumeSession = useCallback((session: BillSession) => {
+    setActiveSession(session);
+    setCurrentView('consolidated_billing');
+  }, []);
+  const handleDeleteSessionStable = useCallback(
+    (sessionId: string) => handleDeleteSession(sessionId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, activeSession]
+  );
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col font-sans selection:bg-indigo-600 selection:text-white">
       {/* Top Navigation */}
@@ -688,7 +811,7 @@ function OwnerSplitBillApp({
         currentView={currentView}
         cloudSyncStatus={cloudSyncStatus}
         currentUser={currentUser}
-        onLoginGoogle={() => setShowGoogleAuth(true)}
+        onLoginGoogle={handleOpenGoogleAuth}
         onLogout={() => {
           StorageService.onUserLogout();
           setCurrentUser(null);
@@ -701,7 +824,7 @@ function OwnerSplitBillApp({
         }}
         onNavigateHome={() => setCurrentView('home')}
         onOpenHistory={() => setShowHistory(true)}
-        onOpenQrisSettings={() => setShowQrisSettings(true)}
+        onOpenQrisSettings={handleOpenQrisSettings}
         onNewSplit={handleStartNewSplit}
       />
 
@@ -716,26 +839,24 @@ function OwnerSplitBillApp({
             cloudSyncError={cloudSyncError}
             authNeedsRelogin={authNeedsRelogin}
             onRetryCloudSync={handleRetryCloudSync}
-            onLoginGoogle={() => setShowGoogleAuth(true)}
+            onLoginGoogle={handleOpenGoogleAuth}
             onNewSplit={handleStartNewSplit}
-            onResumeSession={(session) => {
-              setActiveSession(session);
-              setCurrentView('consolidated_billing');
-            }}
-            onDeleteSession={handleDeleteSession}
-            onOpenQrisSettings={() => setShowQrisSettings(true)}
+            onResumeSession={handleHomeResumeSession}
+            onDeleteSession={handleDeleteSessionStable}
+            onOpenQrisSettings={handleOpenQrisSettings}
+          />
+        )}
+
+        {currentView === 'setup' && activeSession && (
+          <SessionSetupStep
+            initialSession={activeSession}
+            onSave={handleSaveSetup}
+            onCancel={() => setCurrentView('home')}
+            onOpenPaymentSettings={handleOpenQrisSettings}
           />
         )}
 
         <Suspense fallback={<StepLoadingFallback />}>
-          {currentView === 'setup' && activeSession && (
-            <SessionSetupStep
-              initialSession={activeSession}
-              onSave={handleSaveSetup}
-              onCancel={() => setCurrentView('home')}
-              onOpenPaymentSettings={() => setShowQrisSettings(true)}
-            />
-          )}
 
           {currentView === 'members' && activeSession && (
             <MembersStep

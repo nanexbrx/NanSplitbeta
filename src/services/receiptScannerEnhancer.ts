@@ -5,10 +5,10 @@ import {
 } from './receiptImageStore';
 import type { ReceiptScanMode } from '../types';
 
-// Precomputed 0.5-luma-step bilateral weight LUT (sigma=18) for zero Math.exp calls inside pixel loops
+// Precomputed 0.5-luma-step bilateral weight LUT (sigma=9.5) preserves 1px thin thermal digits while smoothing sensor noise
 const BILATERAL_EXP_LUT = (() => {
   const lut = new Float32Array(512);
-  const inv2SigmaSq = 1 / (2 * 18 * 18);
+  const inv2SigmaSq = 1 / (2 * 9.5 * 9.5);
   for (let i = 0; i < 512; i++) {
     const d = i * 0.5;
     lut[i] = Math.exp(-d * d * inv2SigmaSq);
@@ -196,6 +196,20 @@ export function orderQuadCorners(pts: Point2D[]): ReceiptQuad {
     br: sorted[(tlIdx + 2) % 4],
     bl: sorted[(tlIdx + 3) % 4],
   };
+}
+
+/**
+ * Preserves the user's explicit Kiri Atas (tl) corner anchor from manual corner editing
+ * while ensuring valid clockwise [tl -> tr -> br -> bl] winding so tilted receipts never flip 90°.
+ */
+export function preserveAnchorOrderQuad(quad: ReceiptQuad): ReceiptQuad {
+  const areaSigned =
+    crossProduct(quad.tl, quad.tr, quad.br) + crossProduct(quad.tl, quad.br, quad.bl);
+  // In screen coords (x right, y down), crossProduct > 0 means clockwise (tl -> tr -> br)
+  if (areaSigned < 0) {
+    return { tl: quad.tl, tr: quad.bl, br: quad.br, bl: quad.tr };
+  }
+  return { tl: quad.tl, tr: quad.tr, br: quad.br, bl: quad.bl };
 }
 
 export function expandQuadWithSafetyMargin(
@@ -390,6 +404,62 @@ function intersectLines(
 }
 
 /**
+ * Deterministic RANSAC + inlier-only TLS line fitter:
+ * Ignores finger notches, curled wave bulges, and corner clutter when fitting straight receipt borders.
+ */
+function fitLineRobustRansacTLS(
+  pts: Point2D[],
+  inlierTol: number
+): { a: number; b: number; c: number } | null {
+  if (pts.length < 3) return null;
+  if (pts.length < 7) return fitLineTLS(pts);
+
+  const n = pts.length;
+  const maxSamples = Math.min(28, n);
+  const step = Math.max(1, Math.floor(n / maxSamples));
+
+  let bestScore = -1;
+  let bestLine: { a: number; b: number; c: number } | null = null;
+
+  for (let i = 0; i < n; i += step) {
+    const p1 = pts[i];
+    for (let j = i + Math.max(2, Math.floor(n / 6)); j < n; j += step) {
+      const p2 = pts[j];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 6) continue;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const c = -(nx * p1.x + ny * p1.y);
+
+      let score = 0;
+      for (let k = 0; k < n; k++) {
+        const d = Math.abs(nx * pts[k].x + ny * pts[k].y + c);
+        if (d <= inlierTol) {
+          score += 1 - (d / inlierTol) * 0.45;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestLine = { a: nx, b: ny, c };
+      }
+    }
+  }
+
+  if (!bestLine) return fitLineTLS(pts);
+
+  const inliers: Point2D[] = [];
+  for (const p of pts) {
+    const d = Math.abs(bestLine.a * p.x + bestLine.b * p.y + bestLine.c);
+    if (d <= inlierTol * 1.15) {
+      inliers.push(p);
+    }
+  }
+  return inliers.length >= 4 ? fitLineTLS(inliers) || bestLine : fitLineTLS(pts);
+}
+
+/**
  * Extracts the best 4-corner quadrilateral from a convex hull + boundary points
  * via alternating area maximization followed by Total Least Squares edge-line intersection.
  */
@@ -495,9 +565,10 @@ function fitQuadFromBoundaryPoints(
 
   const maxAreaCorners = idxs.map((i) => hull[i]);
 
-  // 3. Edge-line TLS fit on boundary points close to each of the 4 sides for sub-pixel accuracy
+  // 3. Outlier-resistant RANSAC + TLS fit along each of the 4 sides for sub-pixel accuracy
   const fittedLines: Array<{ a: number; b: number; c: number }> = [];
-  const edgeTol = Math.max(3.5, Math.min(w, h) * 0.022);
+  const edgeTol = Math.max(3.5, Math.min(w, h) * 0.024);
+  const inlierTol = Math.max(1.8, Math.min(w, h) * 0.011);
   let tlsOk = true;
 
   for (let s = 0; s < 4; s++) {
@@ -514,13 +585,13 @@ function fitQuadFromBoundaryPoints(
     const sidePts: Point2D[] = [];
     for (const p of boundaryPts) {
       const proj = (p.x - pA.x) * vx + (p.y - pA.y) * vy;
-      if (proj >= sideLen * 0.12 && proj <= sideLen * 0.88) {
+      if (proj >= sideLen * 0.1 && proj <= sideLen * 0.9) {
         if (pointToSegmentDist(p, pA, pB) <= edgeTol) {
           sidePts.push(p);
         }
       }
     }
-    const line = fitLineTLS(sidePts);
+    const line = fitLineRobustRansacTLS(sidePts, inlierTol);
     if (!line) {
       tlsOk = false;
       break;
@@ -559,6 +630,131 @@ function fitQuadFromBoundaryPoints(
 
   const fallback = orderQuadCorners(maxAreaCorners);
   return validateReceiptQuad(fallback, w, h).valid ? fallback : null;
+}
+
+/**
+ * Snaps each of the 4 quad borders perpendicularly onto the peak paper-vs-background gradient
+ * transition so wavy curls and light borders lock sharply onto the true paper edge.
+ */
+function refineQuadEdgesWithGradient(
+  quad: ReceiptQuad,
+  w: number,
+  h: number,
+  gradMag: Float32Array,
+  whiteness: Float32Array,
+  skinPenalty: Uint8Array
+): ReceiptQuad {
+  const ordered = orderQuadCorners([quad.tl, quad.tr, quad.br, quad.bl]);
+  const corners = [ordered.tl, ordered.tr, ordered.br, ordered.bl];
+  const cx = (ordered.tl.x + ordered.tr.x + ordered.br.x + ordered.bl.x) * 0.25;
+  const cy = (ordered.tl.y + ordered.tr.y + ordered.br.y + ordered.bl.y) * 0.25;
+  const searchRadius = clamp(Math.round(Math.min(w, h) * 0.042), 5, 14);
+  const inlierTol = Math.max(1.6, Math.min(w, h) * 0.01);
+
+  const refinedLines: Array<{ a: number; b: number; c: number }> = [];
+
+  for (let s = 0; s < 4; s++) {
+    const a = corners[s];
+    const b = corners[(s + 1) % 4];
+    const edgeLen = dist(a, b);
+    if (edgeLen < 16) return ordered;
+
+    const tx = (b.x - a.x) / edgeLen;
+    const ty = (b.y - a.y) / edgeLen;
+    // Compute inward unit normal (pointing toward quad centroid)
+    let nx = -ty;
+    let ny = tx;
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+    if (nx * (cx - midX) + ny * (cy - midY) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const snappedPts: Point2D[] = [];
+    const stations = 21;
+    for (let st = 0; st < stations; st++) {
+      const frac = 0.14 + (0.72 * st) / (stations - 1);
+      const bx = a.x + (b.x - a.x) * frac;
+      const by = a.y + (b.y - a.y) * frac;
+
+      let bestOffset = 0;
+      let bestEdgeScore = -Infinity;
+      for (let off = -searchRadius; off <= searchRadius; off++) {
+        const px = Math.round(bx + nx * off);
+        const py = Math.round(by + ny * off);
+        if (px < 1 || px >= w - 1 || py < 1 || py >= h - 1) continue;
+        const pIdx = py * w + px;
+        if (skinPenalty[pIdx]) continue;
+
+        // Sample [2..5]px inward max whiteness (resistant to printed borders near edges) vs outward min whiteness
+        let inMaxW = 0;
+        let outMinW = 255;
+        let outSkinHit = false;
+        for (let k = 2; k <= 5; k++) {
+          const inX = clamp(Math.round(px + nx * k), 0, w - 1);
+          const inY = clamp(Math.round(py + ny * k), 0, h - 1);
+          const iw = whiteness[inY * w + inX];
+          if (iw > inMaxW) inMaxW = iw;
+
+          const outX = clamp(Math.round(px - nx * k), 0, w - 1);
+          const outY = clamp(Math.round(py - ny * k), 0, h - 1);
+          const outIdx = outY * w + outX;
+          if (skinPenalty[outIdx]) outSkinHit = true;
+          const ow = whiteness[outIdx];
+          if (ow < outMinW) outMinW = ow;
+        }
+        if (outSkinHit) continue;
+
+        const step = inMaxW - outMinW;
+        if (step <= 8) continue;
+
+        // Strong gradient + clean dark-to-bright paper step + gentle prior near initial contour
+        const score = gradMag[pIdx] * 0.85 + step * 0.52 - Math.abs(off) * 1.15;
+        if (score > bestEdgeScore) {
+          bestEdgeScore = score;
+          bestOffset = off;
+        }
+      }
+      if (bestEdgeScore > 14) {
+        snappedPts.push({
+          x: clamp(bx + nx * bestOffset, 0, w - 1),
+          y: clamp(by + ny * bestOffset, 0, h - 1),
+        });
+      }
+    }
+
+    const line = fitLineRobustRansacTLS(snappedPts, inlierTol);
+    if (!line) return ordered;
+    refinedLines.push(line);
+  }
+
+  const pts: Point2D[] = [];
+  const padBound = Math.max(w, h) * 0.04;
+  for (let i = 0; i < 4; i++) {
+    const inter = intersectLines(refinedLines[(i + 3) % 4], refinedLines[i]);
+    if (
+      !inter ||
+      inter.x < -padBound ||
+      inter.x > w - 1 + padBound ||
+      inter.y < -padBound ||
+      inter.y > h - 1 + padBound
+    ) {
+      return ordered;
+    }
+    pts.push({
+      x: clamp(inter.x, 0, w - 1),
+      y: clamp(inter.y, 0, h - 1),
+    });
+  }
+  const candidate = orderQuadCorners(pts);
+  const val = validateReceiptQuad(candidate, w, h);
+  if (!val.valid) return ordered;
+  // Ensure refined area did not collapse relative to initial quad
+  const oldArea = polygonArea([ordered.tl, ordered.tr, ordered.br, ordered.bl]);
+  const newArea = polygonArea([candidate.tl, candidate.tr, candidate.br, candidate.bl]);
+  if (newArea < oldArea * 0.72 || newArea > oldArea * 1.25) return ordered;
+  return candidate;
 }
 
 function otsuThreshold(hist: Uint32Array, total: number): number {
@@ -615,6 +811,40 @@ function fastSeparableDilation(src: Float32Array, w: number, h: number, radius: 
   }
   for (let x = 0; x < w; x++) {
     separableMax1D(tmp, out, h, w, x, radius);
+  }
+  return out;
+}
+
+function separableMin1D(src: Float32Array, dst: Float32Array, len: number, stride: number, offset: number, radius: number) {
+  const dequeIdx = new Int32Array(len);
+  let head = 0;
+  let tail = 0;
+  for (let i = 0; i < len + radius; i++) {
+    if (i < len) {
+      const val = src[offset + i * stride];
+      while (tail > head && src[offset + dequeIdx[tail - 1] * stride] >= val) {
+        tail--;
+      }
+      dequeIdx[tail++] = i;
+    }
+    const outPos = i - radius;
+    if (outPos >= 0) {
+      while (head < tail && dequeIdx[head] < outPos - radius) {
+        head++;
+      }
+      dst[offset + outPos * stride] = src[offset + dequeIdx[head] * stride];
+    }
+  }
+}
+
+function fastSeparableErosion(src: Float32Array, w: number, h: number, radius: number): Float32Array {
+  const tmp = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    separableMin1D(src, tmp, w, 1, y * w, radius);
+  }
+  for (let x = 0; x < w; x++) {
+    separableMin1D(tmp, out, h, w, x, radius);
   }
   return out;
 }
@@ -709,17 +939,16 @@ function erodeBinary(src: Uint8Array, w: number, h: number, radius: number): Uin
   return out;
 }
 
-function extractLargestComponentBoundary(
+function extractTopComponentsBoundary(
   mask: Uint8Array,
   w: number,
-  h: number
-): { boundaryPts: Point2D[]; area: number; solidity: number } | null {
+  h: number,
+  maxComponents = 2
+): Array<{ boundaryPts: Point2D[]; area: number; solidity: number }> {
   const total = w * h;
   const labels = new Int32Array(total);
   const queue = new Int32Array(total);
-  let bestLabel = 0;
-  let bestScore = -1;
-  let bestArea = 0;
+  const ranked: Array<{ label: number; score: number; area: number }> = [];
   let currentLabel = 0;
 
   for (let i = 0; i < total; i++) {
@@ -762,56 +991,60 @@ function extractLargestComponentBoundary(
       }
     }
 
-    if (tail < total * 0.10) continue;
-    // Slight preference for centered components over edge noise
+    if (tail < total * 0.08) continue;
     const cx = (minX + maxX) * 0.5 / w;
     const cy = (minY + maxY) * 0.5 / h;
-    const centerBonus = 1 - 0.35 * Math.hypot(cx - 0.5, cy - 0.5);
-    const score = tail * centerBonus;
-    if (score > bestScore) {
-      bestScore = score;
-      bestLabel = currentLabel;
-      bestArea = tail;
-    }
+    const centerBonus = 1 - 0.42 * Math.hypot(cx - 0.5, cy - 0.5);
+    ranked.push({ label: currentLabel, score: tail * centerBonus, area: tail });
   }
 
-  if (bestLabel === 0) return null;
+  if (ranked.length === 0) return [];
+  ranked.sort((a, b) => b.score - a.score);
+  const topRanked = ranked.slice(0, maxComponents);
+  const wantedLabels = new Set(topRanked.map((c) => c.label));
+  const boundaryMap = new Map<number, Point2D[]>();
+  for (const c of topRanked) boundaryMap.set(c.label, []);
 
-  const boundaryPts: Point2D[] = [];
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
       const idx = row + x;
-      if (labels[idx] !== bestLabel) continue;
+      const lbl = labels[idx];
+      if (!wantedLabels.has(lbl)) continue;
       if (
         x === 0 ||
         x === w - 1 ||
         y === 0 ||
         y === h - 1 ||
-        labels[idx - 1] !== bestLabel ||
-        labels[idx + 1] !== bestLabel ||
-        labels[idx - w] !== bestLabel ||
-        labels[idx + w] !== bestLabel
+        labels[idx - 1] !== lbl ||
+        labels[idx + 1] !== lbl ||
+        labels[idx - w] !== lbl ||
+        labels[idx + w] !== lbl
       ) {
-        boundaryPts.push({ x, y });
+        boundaryMap.get(lbl)!.push({ x, y });
       }
     }
   }
 
-  const hull = convexHull(boundaryPts);
-  const hullArea = Math.max(1, polygonArea(hull));
-  return {
-    boundaryPts,
-    area: bestArea,
-    solidity: clamp(bestArea / hullArea, 0, 1),
-  };
+  const results: Array<{ boundaryPts: Point2D[]; area: number; solidity: number }> = [];
+  for (const c of topRanked) {
+    const boundaryPts = boundaryMap.get(c.label)!;
+    if (boundaryPts.length < 16) continue;
+    const hull = convexHull(boundaryPts);
+    const hullArea = Math.max(1, polygonArea(hull));
+    results.push({
+      boundaryPts,
+      area: c.area,
+      solidity: clamp(c.area / hullArea, 0, 1),
+    });
+  }
+  return results;
 }
 
 /**
  * Multi-cue document boundary & 4-corner detector:
  * Handles tilted, perspective-trapezoid, shadowed, wrinkled, faint thermal,
- * and dark/patterned backgrounds via smoothed color-distance + local illumination +
- * convex-hull TLS line intersection.
+ * screenshot letterbox/UI bars, fingers gripping edges, and wood/beige tables.
  */
 export function detectReceiptBoundaryFromRgba(
   rgba: Uint8ClampedArray,
@@ -846,6 +1079,53 @@ export function detectReceiptBoundaryFromRgba(
     rawLuma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
+  // Detect uniform screenshot top/bottom letterbox or status/toolbar bars (pure black/white/solid flat strips)
+  const classifyUniformUiRow = (y: number): 'dark' | 'white' | 'none' => {
+    const row = y * w;
+    let sumY = 0;
+    let sumC = 0;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      sumY += rawLuma[i];
+      sumC += Math.max(rChan[i], gChan[i], bChan[i]) - Math.min(rChan[i], gChan[i], bChan[i]);
+    }
+    const meanY = sumY / w;
+    const meanC = sumC / w;
+    if (meanC > 16) return 'none';
+    let varY = 0;
+    for (let x = 0; x < w; x++) {
+      const d = rawLuma[row + x] - meanY;
+      varY += d * d;
+    }
+    const rowStd = Math.sqrt(varY / w);
+    if (meanY < 28 && rowStd < 7) return 'dark';
+    if (meanY > 246 && rowStd < 7) return 'white';
+    return 'none';
+  };
+
+  let activeYStart = 0;
+  let hasDarkBars = false;
+  const maxTopBar = Math.floor(h * 0.24);
+  while (activeYStart < maxTopBar) {
+    const kind = classifyUniformUiRow(activeYStart);
+    if (kind === 'none') break;
+    if (kind === 'dark') hasDarkBars = true;
+    activeYStart++;
+  }
+  let activeYEnd = h - 1;
+  const minBotBar = Math.ceil(h * 0.76);
+  while (activeYEnd > minBotBar) {
+    const kind = classifyUniformUiRow(activeYEnd);
+    if (kind === 'none') break;
+    if (kind === 'dark') hasDarkBars = true;
+    activeYEnd--;
+  }
+  if (activeYEnd - activeYStart < h * 0.45) {
+    activeYStart = 0;
+    activeYEnd = h - 1;
+    hasDarkBars = false;
+  }
+
   // Blur with radius 2 to eliminate wood grain / fabric / halftone micro-patterns before segmentation
   const sR = fastSeparableBoxBlur(rChan, w, h, 2);
   const sG = fastSeparableBoxBlur(gChan, w, h, 2);
@@ -853,19 +1133,27 @@ export function detectReceiptBoundaryFromRgba(
   const luma = new Float32Array(total);
   const chroma = new Float32Array(total);
   const whiteness = new Float32Array(total);
-  const whitenessHist = new Uint32Array(256);
+  const activeWhitenessHist = new Uint32Array(256);
+  let activePixelCount = 0;
 
-  for (let i = 0; i < total; i++) {
-    const r = sR[i];
-    const g = sG[i];
-    const b = sB[i];
-    const y = 0.299 * r + 0.587 * g + 0.114 * b;
-    const c = Math.max(r, g, b) - Math.min(r, g, b);
-    const whiteScore = clamp(y - 0.55 * c, 0, 255);
-    luma[i] = y;
-    chroma[i] = c;
-    whiteness[i] = whiteScore;
-    whitenessHist[clamp(Math.round(whiteScore), 0, 255)]++;
+  for (let y = 0; y < h; y++) {
+    const inActiveY = y >= activeYStart && y <= activeYEnd;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const r = sR[i];
+      const g = sG[i];
+      const b = sB[i];
+      const py = 0.299 * r + 0.587 * g + 0.114 * b;
+      const c = Math.max(r, g, b) - Math.min(r, g, b);
+      const whiteScore = clamp(py - 0.55 * c, 0, 255);
+      luma[i] = py;
+      chroma[i] = c;
+      whiteness[i] = whiteScore;
+      if (inActiveY) {
+        activeWhitenessHist[clamp(Math.round(whiteScore), 0, 255)]++;
+        activePixelCount++;
+      }
+    }
   }
 
   // Color Sobel edge magnitude
@@ -882,30 +1170,34 @@ export function detectReceiptBoundaryFromRgba(
       const gyb = sB[i + w] - sB[i - w];
       gradMag[i] = Math.max(
         Math.hypot(gxr, gyr),
-        Math.hypot(gxg, gyb === 0 ? gyg : gyg),
+        Math.hypot(gxg, gyg),
         Math.hypot(gxb, gyb)
       );
     }
   }
 
-  // 2. Estimate border background model (outer 4% frame)
+  // 2. Estimate border background model inside [activeYStart..activeYEnd] (ignoring screenshot bars)
+  const activeH = activeYEnd - activeYStart + 1;
   const marginX = Math.max(2, Math.floor(w * 0.04));
-  const marginY = Math.max(2, Math.floor(h * 0.04));
+  const marginY = Math.max(2, Math.floor(activeH * 0.04));
+  const fullMarginY = Math.max(2, Math.floor(h * 0.04));
   let bgSumR = 0;
   let bgSumG = 0;
   let bgSumB = 0;
   let bgSumW = 0;
-  let bgBrightCount = 0;
+  let strictWhiteBorderCount = 0;
+  let borderGradSum = 0;
   let bgTotal = 0;
-  for (let y = 0; y < h; y++) {
+  for (let y = activeYStart; y <= activeYEnd; y++) {
     for (let x = 0; x < w; x++) {
-      if (x < marginX || x >= w - marginX || y < marginY || y >= h - marginY) {
+      if (x < marginX || x >= w - marginX || y < activeYStart + marginY || y > activeYEnd - marginY) {
         const i = y * w + x;
         bgSumR += sR[i];
         bgSumG += sG[i];
         bgSumB += sB[i];
         bgSumW += whiteness[i];
-        if (whiteness[i] >= 165 && chroma[i] <= 48) bgBrightCount++;
+        borderGradSum += gradMag[i];
+        if (whiteness[i] >= 198 && chroma[i] <= 26) strictWhiteBorderCount++;
         bgTotal++;
       }
     }
@@ -914,95 +1206,284 @@ export function detectReceiptBoundaryFromRgba(
   const bgG = bgSumG / Math.max(1, bgTotal);
   const bgB = bgSumB / Math.max(1, bgTotal);
   const bgMeanWhite = bgSumW / Math.max(1, bgTotal);
-  const borderBrightRatio = bgBrightCount / Math.max(1, bgTotal);
+  const strictWhiteBorderRatio = strictWhiteBorderCount / Math.max(1, bgTotal);
+  const borderMeanGrad = borderGradSum / Math.max(1, bgTotal);
 
-  if (borderBrightRatio > 0.72) {
+  let fullWhiteRatio = strictWhiteBorderRatio;
+  let fullBorderGrad = borderMeanGrad;
+  if (!hasDarkBars && (activeYStart > 0 || activeYEnd < h - 1)) {
+    let fWhite = 0;
+    let fGrad = 0;
+    let fTotal = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x < marginX || x >= w - marginX || y < fullMarginY || y >= h - fullMarginY) {
+          const i = y * w + x;
+          if (whiteness[i] >= 198 && chroma[i] <= 26) fWhite++;
+          fGrad += gradMag[i];
+          fTotal++;
+        }
+      }
+    }
+    fullWhiteRatio = fWhite / Math.max(1, fTotal);
+    fullBorderGrad = fGrad / Math.max(1, fTotal);
+  }
+
+  if (!hasDarkBars && fullWhiteRatio > 0.86 && fullBorderGrad < 18) {
     return {
       quad: null,
       rawQuad: null,
       isAlreadyTightFrame: true,
-      paperCoverageRatio: borderBrightRatio,
+      paperCoverageRatio: fullWhiteRatio,
       confidence: 0,
       method: 'tight_frame',
     };
   }
+  const hasScreenshotBars = hasDarkBars || activeYStart > 4 || activeYEnd < h - 5;
 
-  // 3. Generate multi-cue candidate paper masks:
-  // Mask A: Whiteness Otsu + chroma cap (great for dark/warm/patterned tables)
-  const wThresh = clamp(otsuThreshold(whitenessHist, total) - 8, 82, 195);
+  // Sample neutral-bright interior core (top 14% avoids table bleed even for narrow thermal strips)
+  const cx0 = Math.floor(w * 0.24);
+  const cx1 = Math.ceil(w * 0.76);
+  const cy0 = Math.floor(activeYStart + activeH * 0.16);
+  const cy1 = Math.ceil(activeYStart + activeH * 0.84);
+  const coreWhiteHist = new Uint32Array(256);
+  let coreTotal = 0;
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
+      const i = y * w + x;
+      if (chroma[i] <= 55) {
+        coreWhiteHist[clamp(Math.round(whiteness[i]), 0, 255)]++;
+        coreTotal++;
+      }
+    }
+  }
+  let paperThresholdW = 140;
+  if (coreTotal > 30) {
+    let acc = 0;
+    for (let b = 255; b >= 0; b--) {
+      acc += coreWhiteHist[b];
+      if (acc >= coreTotal * 0.14) {
+        paperThresholdW = Math.max(85, b - 10);
+        break;
+      }
+    }
+  }
+  let pRSum = 0;
+  let pGSum = 0;
+  let pBSum = 0;
+  let pYSum = 0;
+  let pCSum = 0;
+  let pWSum = 0;
+  let pCount = 0;
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
+      const i = y * w + x;
+      if (chroma[i] <= 55 && whiteness[i] >= paperThresholdW) {
+        pRSum += sR[i];
+        pGSum += sG[i];
+        pBSum += sB[i];
+        pYSum += luma[i];
+        pCSum += chroma[i];
+        pWSum += whiteness[i];
+        pCount++;
+      }
+    }
+  }
+  const paperR = pCount > 15 ? pRSum / pCount : 225;
+  const paperG = pCount > 15 ? pGSum / pCount : 222;
+  const paperB = pCount > 15 ? pBSum / pCount : 216;
+  const paperY = pCount > 15 ? pYSum / pCount : 222;
+  const paperC = pCount > 15 ? pCSum / pCount : 14;
+  const paperW = pCount > 15 ? pWSum / pCount : 214;
+  const paperNormSum = Math.max(30, paperR + paperG + paperB);
+  const pCr = paperR / paperNormSum;
+  const pCg = paperG / paperNormSum;
+  const pCb = paperB / paperNormSum;
+
+  // Skin / finger / warm wooden / UI bar exclusion mask
+  const skinOrColoredBg = new Uint8Array(total);
+  const paperWarmBias = paperR - paperB;
+  const maxPaperChroma = clamp(Math.max(48, paperC + 30), 44, 68);
+  for (let y = 0; y < h; y++) {
+    const outOfActiveY = y < activeYStart || y > activeYEnd;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (outOfActiveY) {
+        skinOrColoredBg[i] = 1;
+        continue;
+      }
+      const r = sR[i];
+      const g = sG[i];
+      const b = sB[i];
+      const isWarmSkin =
+        r > b + 16 &&
+        r - g > 6 &&
+        r - b - paperWarmBias > 20 &&
+        chroma[i] > Math.max(24, paperC + 10);
+      const isStrongColor = chroma[i] > maxPaperChroma;
+      if (isWarmSkin || isStrongColor) {
+        skinOrColoredBg[i] = 1;
+      }
+    }
+  }
+
+  // 3. Generate 4 complementary candidate paper masks:
+  // Mask A: Whiteness Otsu inside active photo frame + skin/color exclusion
+  const wThresh = clamp(otsuThreshold(activeWhitenessHist, Math.max(1, activePixelCount)) - 8, 82, 195);
   const maskA = new Uint8Array(total);
   let maskACount = 0;
   for (let i = 0; i < total; i++) {
-    if (whiteness[i] >= wThresh && chroma[i] <= 66) {
+    if (!skinOrColoredBg[i] && whiteness[i] >= wThresh) {
       maskA[i] = 1;
       maskACount++;
     }
   }
 
   // Mask B: Shadow-resilient local + background-separation paper mask
-  // Helps when half the receipt is in a dark shadow (luma drops from 230 to 105)
-  const localMaxBg = fastSeparableBoxBlur(luma, w, h, Math.max(10, Math.round(Math.min(w, h) * 0.08)));
+  const localMaxBg = fastSeparableBoxBlur(luma, w, h, Math.max(10, Math.round(Math.min(w, h) * 0.10)));
   const maskB = new Uint8Array(total);
   let maskBCount = 0;
   for (let i = 0; i < total; i++) {
+    if (skinOrColoredBg[i]) continue;
     const colorDistFromBg = Math.hypot(sR[i] - bgR, sG[i] - bgG, sB[i] - bgB);
-    const brighterThanBorder = whiteness[i] > bgMeanWhite + 24;
-    const locallyBright = luma[i] >= localMaxBg[i] * 0.82 && luma[i] >= 80;
-    const isNeutral = chroma[i] <= 56;
+    const brighterThanBorder = whiteness[i] > bgMeanWhite + 18;
+    const locallyBright = luma[i] >= localMaxBg[i] * 0.80 && luma[i] >= 72;
     if (
-      isNeutral &&
-      ((whiteness[i] >= wThresh * 0.84 && brighterThanBorder) ||
-        (colorDistFromBg > 34 && locallyBright && brighterThanBorder))
+      (whiteness[i] >= wThresh * 0.82 && brighterThanBorder) ||
+      (colorDistFromBg > 28 && locallyBright && brighterThanBorder)
     ) {
       maskB[i] = 1;
       maskBCount++;
     }
   }
 
-  // Evaluate both masks (closing to bridge printed lines/logos)
+  // Mask C: Interior paper chromaticity-affinity mask (separates white/warm paper from beige/wood tables)
+  const maskC = new Uint8Array(total);
+  let maskCCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (skinOrColoredBg[i]) continue;
+    const sum = sR[i] + sG[i] + sB[i];
+    if (sum < 180) continue;
+    const cr = sR[i] / sum;
+    const cg = sG[i] / sum;
+    const cb = sB[i] / sum;
+    const chromDist = Math.hypot(cr - pCr, cg - pCg, cb - pCb);
+    const bgChromSum = Math.max(30, bgR + bgG + bgB);
+    const distFromBorderRgb = Math.hypot(sR[i] - bgR, sG[i] - bgG, sB[i] - bgB);
+    const distFromBorderChrom = Math.hypot(
+      cr - bgR / bgChromSum,
+      cg - bgG / bgChromSum,
+      cb - bgB / bgChromSum
+    );
+    if (
+      chromDist < 0.052 &&
+      luma[i] >= Math.max(68, paperY * 0.44) &&
+      (distFromBorderRgb > 20 || distFromBorderChrom > 0.026)
+    ) {
+      maskC[i] = 1;
+      maskCCount++;
+    }
+  }
+
+  // Mask D: Paper-Core Tone + Local Whiteness Mask (immune to dark/white screenshot UI bars)
+  const maskD = new Uint8Array(total);
+  let maskDCount = 0;
+  const minCoreWhite = clamp(paperW * 0.62, 82, 178);
+  for (let i = 0; i < total; i++) {
+    if (skinOrColoredBg[i]) continue;
+    const sum = sR[i] + sG[i] + sB[i];
+    if (sum < 165) continue;
+    const cr = sR[i] / sum;
+    const cg = sG[i] / sum;
+    const cb = sB[i] / sum;
+    const chromDist = Math.hypot(cr - pCr, cg - pCg, cb - pCb);
+    const nearPaperLuma = luma[i] >= paperY * 0.50;
+    const locallyClean = luma[i] >= localMaxBg[i] * 0.78 || whiteness[i] >= minCoreWhite;
+    if (chromDist < 0.048 && nearPaperLuma && locallyClean && whiteness[i] >= minCoreWhite) {
+      maskD[i] = 1;
+      maskDCount++;
+    }
+  }
+
+  // Evaluate candidate masks: open lightly to sever touching finger tips, then close to bridge printed lines/logos
   const closeRadius = clamp(Math.round(Math.min(w, h) * 0.016), 2, 5);
   const candidates: Array<{ quad: ReceiptQuad; score: number; coverage: number }> = [];
 
   for (const [rawMask, rawCount] of [
     [maskA, maskACount],
     [maskB, maskBCount],
+    [maskC, maskCCount],
+    [maskD, maskDCount],
   ] as const) {
-    if (rawCount < total * 0.08 || rawCount > total * 0.92) continue;
-    const closed = erodeBinary(dilateBinary(rawMask, w, h, closeRadius), w, h, closeRadius);
-    const comp = extractLargestComponentBoundary(closed, w, h);
-    if (!comp) continue;
+    if (rawCount < total * 0.07 || rawCount > total * 0.92) continue;
+    const opened = dilateBinary(erodeBinary(rawMask, w, h, 1), w, h, 1);
+    const closed = erodeBinary(dilateBinary(opened, w, h, closeRadius), w, h, closeRadius);
+    const comps = extractTopComponentsBoundary(closed, w, h, 2);
 
-    const quad = fitQuadFromBoundaryPoints(comp.boundaryPts, w, h);
-    if (!quad) continue;
+    for (const comp of comps) {
+      const initialQuad = fitQuadFromBoundaryPoints(comp.boundaryPts, w, h);
+      if (!initialQuad) continue;
 
-    // Score quad by edge gradient support along the 4 edges + solidity + contrast inside vs outside
-    const pts = [quad.tl, quad.tr, quad.br, quad.bl];
-    let edgeGradSum = 0;
-    let edgeSamples = 0;
-    for (let s = 0; s < 4; s++) {
-      const a = pts[s];
-      const b = pts[(s + 1) % 4];
-      const steps = Math.max(12, Math.round(dist(a, b) / 2));
-      for (let t = 0; t <= steps; t++) {
-        const px = Math.round(a.x + ((b.x - a.x) * t) / steps);
-        const py = Math.round(a.y + ((b.y - a.y) * t) / steps);
-        let maxLocalG = 0;
-        for (let dy = -2; dy <= 2; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
-            const nx = clamp(px + dx, 0, w - 1);
-            const ny = clamp(py + dy, 0, h - 1);
-            const g = gradMag[ny * w + nx];
-            if (g > maxLocalG) maxLocalG = g;
-          }
+      const refinedQuad = refineQuadEdgesWithGradient(
+        initialQuad,
+        w,
+        h,
+        gradMag,
+        whiteness,
+        skinOrColoredBg
+      );
+
+      // Score quad by edge gradient support + inside-vs-outside separation + solidity
+      const pts = [refinedQuad.tl, refinedQuad.tr, refinedQuad.br, refinedQuad.bl];
+      const qcx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25;
+      const qcy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25;
+      let edgeGradSum = 0;
+      let separationSum = 0;
+      let edgeSamples = 0;
+      for (let s = 0; s < 4; s++) {
+        const a = pts[s];
+        const b = pts[(s + 1) % 4];
+        const eLen = Math.max(1, dist(a, b));
+        let nx = -(b.y - a.y) / eLen;
+        let ny = (b.x - a.x) / eLen;
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+        if (nx * (qcx - mx) + ny * (qcy - my) < 0) {
+          nx = -nx;
+          ny = -ny;
         }
-        edgeGradSum += maxLocalG;
-        edgeSamples++;
+        const steps = Math.max(12, Math.round(eLen / 2));
+        for (let t = 0; t <= steps; t++) {
+          const px = Math.round(a.x + ((b.x - a.x) * t) / steps);
+          const py = Math.round(a.y + ((b.y - a.y) * t) / steps);
+          let maxLocalG = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const g = gradMag[clamp(py + dy, 0, h - 1) * w + clamp(px + dx, 0, w - 1)];
+              if (g > maxLocalG) maxLocalG = g;
+            }
+          }
+          const inIdx = clamp(Math.round(py + ny * 3), 0, h - 1) * w + clamp(Math.round(px + nx * 3), 0, w - 1);
+          const outIdx = clamp(Math.round(py - ny * 3), 0, h - 1) * w + clamp(Math.round(px - nx * 3), 0, w - 1);
+          separationSum += clamp(whiteness[inIdx] - whiteness[outIdx], -30, 80);
+          edgeGradSum += maxLocalG;
+          edgeSamples++;
+        }
       }
+      const avgEdgeGrad = edgeGradSum / Math.max(1, edgeSamples);
+      const avgSeparation = separationSum / Math.max(1, edgeSamples);
+      const areaRatio = polygonArea(pts) / total;
+      // Penalize full-frame screenshot rectangles that swallow both receipt and desk
+      const nearActiveBoxPenalty =
+        hasScreenshotBars && areaRatio > (activeH / h) * 0.88 ? -26 : 0;
+      const score =
+        avgEdgeGrad * 1.35 +
+        avgSeparation * 0.68 +
+        comp.solidity * 45 +
+        (areaRatio > 0.14 && areaRatio < 0.87 ? 15 : 0) +
+        nearActiveBoxPenalty;
+      candidates.push({ quad: refinedQuad, score, coverage: areaRatio });
     }
-    const avgEdgeGrad = edgeGradSum / Math.max(1, edgeSamples);
-    const areaRatio = polygonArea(pts) / total;
-    const score = avgEdgeGrad * 1.4 + comp.solidity * 45 + (areaRatio > 0.2 && areaRatio < 0.88 ? 15 : 0);
-    candidates.push({ quad, score, coverage: areaRatio });
   }
 
   if (candidates.length === 0) {
@@ -1018,8 +1499,37 @@ export function detectReceiptBoundaryFromRgba(
 
   candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0];
-  const confidence = clamp(best.score / 95, 0.25, 0.99);
-  const padded = expandQuadWithSafetyMargin(best.quad, w, h, 0.025);
+  const confidence = clamp(best.score / 110, 0.25, 0.99);
+
+  // Smart finger-safe margin: expand slightly (~0.6%) unless adjacent outside pixels are skin/fingers
+  const qCenter = {
+    x: (best.quad.tl.x + best.quad.tr.x + best.quad.br.x + best.quad.bl.x) * 0.25,
+    y: (best.quad.tl.y + best.quad.tr.y + best.quad.br.y + best.quad.bl.y) * 0.25,
+  };
+  const safeExpandCorner = (pt: Point2D): Point2D => {
+    const dx = pt.x - qCenter.x;
+    const dy = pt.y - qCenter.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    // Check 4px outside corner for fingers/skin
+    const probeX = clamp(Math.round(pt.x + ux * 4), 0, w - 1);
+    const probeY = clamp(Math.round(pt.y + uy * 4), 0, h - 1);
+    if (skinOrColoredBg[probeY * w + probeX]) {
+      return { x: pt.x, y: pt.y };
+    }
+    const padPx = Math.max(1.5, Math.min(w, h) * 0.006);
+    return {
+      x: clamp(pt.x + dx * 0.005 + ux * padPx * 0.5, 0, w - 1),
+      y: clamp(pt.y + dy * 0.005 + uy * padPx * 0.5, 0, h - 1),
+    };
+  };
+  const padded: ReceiptQuad = {
+    tl: safeExpandCorner(best.quad.tl),
+    tr: safeExpandCorner(best.quad.tr),
+    br: safeExpandCorner(best.quad.br),
+    bl: safeExpandCorner(best.quad.bl),
+  };
 
   return {
     quad: padded,
@@ -1202,7 +1712,7 @@ export function enhanceReceiptRgba(
     luma[i] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
   }
 
-  // 1. Edge-preserving 3x3 selective denoise on luminance using LUT (zero Math.exp calls)
+  // 1. Edge-preserving 3x3 selective bilateral denoise on luminance using LUT (zero Math.exp calls)
   const denoisedY = new Float32Array(luma);
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
@@ -1227,20 +1737,61 @@ export function enhanceReceiptRgba(
     }
   }
 
-  // 2. Dense smooth illumination surface estimation via separable grayscale dilation + box smoothing
-  // Dilation radius ~3.5% of shorter edge bridges across all text strokes, barcodes & logos,
-  // tracking cast shadows & paper wrinkles cleanly without blocking artifacts.
-  const dilateR = clamp(Math.round(Math.min(w, h) * 0.036), 8, 32);
-  const dilated = fastSeparableDilation(denoisedY, w, h, dilateR);
-  const smoothR = Math.max(4, Math.round(dilateR * 0.55));
-  const bgSurface = fastSeparableBoxBlur(dilated, w, h, smoothR);
+  // 2. Multi-scale (2x downsampled) morphological closing + upsample for illumination surface:
+  // Faster (~2.5x) and bridges wide bold restaurant logos / QR codes cleanly while tracking shadow edges.
+  const bw = Math.max(32, Math.ceil(w / 2));
+  const bh = Math.max(32, Math.ceil(h / 2));
+  const halfY = new Float32Array(bw * bh);
+  for (let by = 0; by < bh; by++) {
+    const sy0 = Math.min(h - 1, by * 2);
+    const sy1 = Math.min(h - 1, sy0 + 1);
+    for (let bx = 0; bx < bw; bx++) {
+      const sx0 = Math.min(w - 1, bx * 2);
+      const sx1 = Math.min(w - 1, sx0 + 1);
+      halfY[by * bw + bx] =
+        (denoisedY[sy0 * w + sx0] +
+          denoisedY[sy0 * w + sx1] +
+          denoisedY[sy1 * w + sx0] +
+          denoisedY[sy1 * w + sx1]) *
+        0.25;
+    }
+  }
+  const minHalfDim = Math.min(bw, bh);
+  const rInkHalf = clamp(Math.round(minHalfDim * 0.040), 6, 22);
+  const dilatedHalf = fastSeparableDilation(halfY, bw, bh, rInkHalf);
+  const rCloseHalf = Math.max(4, Math.round(rInkHalf * 0.85));
+  const closedHalf = fastSeparableErosion(dilatedHalf, bw, bh, rCloseHalf);
+  const bgHalf = fastSeparableBoxBlur(closedHalf, bw, bh, clamp(Math.round(rInkHalf * 0.34), 2, 6));
 
-  // 3. Measure reflectance ratio distribution to adapt smoothly to faint thermal vs bold receipts
+  const bgSurface = new Float32Array(total);
+  for (let y = 0; y < h; y++) {
+    const fy = y * 0.5;
+    const y0 = Math.min(bh - 1, fy | 0);
+    const y1 = Math.min(bh - 1, y0 + 1);
+    const wy = fy - y0;
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const fx = x * 0.5;
+      const x0 = Math.min(bw - 1, fx | 0);
+      const x1 = Math.min(bw - 1, x0 + 1);
+      const wx = fx - x0;
+      const v00 = bgHalf[y0 * bw + x0];
+      const v10 = bgHalf[y0 * bw + x1];
+      const v01 = bgHalf[y1 * bw + x0];
+      const v11 = bgHalf[y1 * bw + x1];
+      bgSurface[row + x] =
+        (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy;
+    }
+  }
+
+  // 3. Measure reflectance ratio distribution (blending fine raw luma so 1px faint digits stay sharp)
+  const minDim = Math.min(w, h);
   const ratios = new Float32Array(total);
   const ratioHist = new Uint32Array(256);
   for (let i = 0; i < total; i++) {
-    const bg = bgSurface[i] > 42 ? bgSurface[i] : 42;
-    let r = (denoisedY[i] + 10) / (bg + 10);
+    const bg = bgSurface[i] > 36 ? bgSurface[i] : 36;
+    const fineY = luma[i] * 0.65 + denoisedY[i] * 0.35;
+    let r = (fineY + 8) / (bg + 8);
     if (r < 0) r = 0;
     else if (r > 1.15) r = 1.15;
     ratios[i] = r;
@@ -1248,11 +1799,15 @@ export function enhanceReceiptRgba(
     ratioHist[bin > 255 ? 255 : bin]++;
   }
 
-  // Find low-quantile ink peak (p03) & paper floor (p60) so faint thermal text automatically gains crisp contrast
+  const localMeanR = fastSeparableBoxBlur(ratios, w, h, clamp(Math.round(minDim * 0.015), 4, 14));
+
+  // Find low-quantile ink peak (p03 & p14) and paper floor (p60) so bold logos + faint thermal prices both pop!
   let cum = 0;
   let p03Ratio = 0.55;
+  let p14Ratio = 0.72;
   let p60Ratio = 0.94;
   let gotP03 = false;
+  let gotP14 = false;
   for (let b = 0; b < 256; b++) {
     cum += ratioHist[b];
     const rVal = (b / 255) * 1.15;
@@ -1260,31 +1815,42 @@ export function enhanceReceiptRgba(
       p03Ratio = rVal;
       gotP03 = true;
     }
+    if (!gotP14 && cum >= total * 0.14) {
+      p14Ratio = rVal;
+      gotP14 = true;
+    }
     if (cum >= total * 0.60) {
       p60Ratio = rVal;
       break;
     }
   }
 
-  // Adaptive paper cutoff: slightly below median paper reflectance so wrinkles/shadows vanish cleanly
-  const paperCutoff = clamp(Math.min(0.92, p60Ratio * 0.955), 0.82, 0.925);
-  // Faint thermal boost: if darkest 3% ink is faint (e.g. ratio ~0.72), raise gamma exponent so it becomes crisp dark ink!
-  const inkDepth = clamp(paperCutoff - p03Ratio, 0.08, 0.72);
+  // Adaptive paper cutoff + dual-quantile faint-thermal boost
+  const paperCutoff = clamp(Math.min(0.935, p60Ratio * 0.962), 0.83, 0.935);
+  const inkRefRatio = p03Ratio * 0.38 + p14Ratio * 0.62;
+  const inkDepth = clamp(paperCutoff - inkRefRatio, 0.06, 0.68);
+  const isFaintThermal = inkDepth < 0.27;
+  const strokeNoiseFloor = isFaintThermal ? 0.052 : 0.068;
   const adaptiveGamma =
     mode === 'document'
-      ? clamp(1.75 + (0.42 - inkDepth) * 2.2, 1.65, 3.0)
-      : clamp(1.55 + (0.42 - inkDepth) * 1.9, 1.45, 2.75);
+      ? clamp(2.0 + (0.45 - inkDepth) * 2.6, 1.88, 3.45)
+      : clamp(1.72 + (0.45 - inkDepth) * 2.25, 1.62, 3.05);
 
   // Precompute 1025-entry gamma curve LUT so inner loop executes zero Math.pow() calls
   const gammaLut = new Float32Array(1025);
   for (let k = 0; k <= 1024; k++) {
     gammaLut[k] = Math.pow(k / 1024, adaptiveGamma);
   }
-  const blackFloor = clamp(p03Ratio * 0.55, 0.05, paperCutoff * 0.45);
-  const invInkRange = 1 / Math.max(0.05, paperCutoff - blackFloor);
-  const invTopRange = 1 / Math.max(0.05, 1.04 - paperCutoff);
-  const targetMax = mode === 'document' ? 228 : 234;
-  const targetMin = mode === 'document' ? 8 : 14;
+  const maxInkStrength = clamp(
+    (paperCutoff - inkRefRatio * 0.62) / Math.max(0.20, paperCutoff),
+    0.24,
+    0.72
+  );
+  const invInkRange = 1 / Math.max(0.14, maxInkStrength - strokeNoiseFloor);
+  const paperFloorRef = paperCutoff - 0.03;
+  const invTopRange = 1 / Math.max(0.08, 1.05 - paperFloorRef);
+  const targetMax = mode === 'document' ? 230 : 236;
+  const targetMin = mode === 'document' ? 6 : 12;
   const targetSpan = targetMax - targetMin;
 
   const normLuma = new Float32Array(total);
@@ -1298,31 +1864,46 @@ export function enhanceReceiptRgba(
     const b = data[idx + 2];
     const yOrig = luma[i] > 1 ? luma[i] : 1;
     const ratio = ratios[i];
+    const localR = localMeanR[i];
+
+    // Combine global reflectance deficit with high-frequency local stroke dip:
+    // Smooth wavy paper curls track localMeanR closely -> inkStrength stays below floor -> pure clean paper.
+    // Thin thermal strokes & bold logos stand out sharply via either local dip or deep global ink deficit.
+    const globalDeficit = ratio < paperCutoff ? (paperCutoff - ratio) / Math.max(0.20, paperCutoff) : 0;
+    const localDip = ratio < localR ? (localR - ratio) / Math.max(0.20, localR) : 0;
+    const inkStrength = Math.max(globalDeficit * 0.94, localDip * 1.54 + globalDeficit * 0.36);
 
     let enhancedY: number;
-    if (ratio >= paperCutoff) {
-      let tPaper = (ratio - paperCutoff) * invTopRange;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    const isPaperPixel = inkStrength <= strokeNoiseFloor;
+    if (isPaperPixel) {
+      let tPaper = (ratio - paperFloorRef) * invTopRange;
       if (tPaper < 0) tPaper = 0;
       else if (tPaper > 1) tPaper = 1;
       if (mode === 'document') {
-        enhancedY = clamp(244 + tPaper * 11, 242, 255);
+        enhancedY = clamp(250 + tPaper * 5, 249, 255);
       } else {
-        enhancedY = clamp(238 + tPaper * 17, 236, 255);
+        enhancedY = clamp(244 + tPaper * 10, 243, 254);
       }
       paperPixels++;
     } else {
-      // Map ink ratio [blackFloor .. paperCutoff] smoothly to [8 .. 232] via precomputed gamma LUT
-      let tInk = (ratio - blackFloor) * invInkRange;
-      if (tInk < 0) tInk = 0;
-      else if (tInk > 1) tInk = 1;
+      // Normalize ink strength [strokeNoiseFloor .. maxInkStrength] -> [1 -> 0] (0 = darkest ink)
+      let tDark = (inkStrength - strokeNoiseFloor) * invInkRange;
+      if (tDark < 0) tDark = 0;
+      else if (tDark > 1) tDark = 1;
+      const tInk = 1 - tDark;
       const gVal = gammaLut[(tInk * 1024 + 0.5) | 0];
       enhancedY = clamp(targetMin + gVal * targetSpan, targetMin, targetMax);
-      if (enhancedY < 180) inkPixels++;
+      // In Enhanced Color, preserve luminance floor on saturated logos/stamps so brand hues stay vivid
+      if (mode === 'enhanced_color' && chroma >= 26) {
+        const colorFloor = clamp(24 + chroma * 0.62, 26, 128);
+        if (enhancedY < colorFloor) enhancedY = colorFloor;
+      }
+      if (enhancedY < 188) inkPixels++;
     }
 
     normLuma[i] = enhancedY;
 
-    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
     const scale = enhancedY / yOrig;
     const sr = r * scale;
     const sg = g * scale;
@@ -1330,16 +1911,16 @@ export function enhanceReceiptRgba(
 
     let keepColorFactor: number;
     if (mode === 'document') {
-      // Document mode: mostly clean neutral white + dark ink, preserving only vivid stamps/logos softly
-      keepColorFactor = ratio < paperCutoff && chroma > 42 ? 0.35 : 0.04;
+      // Document mode: crisp neutral white paper + dark ink, keeping only saturated stamps subtly
+      keepColorFactor = !isPaperPixel && chroma > 46 ? 0.26 : 0.02;
     } else {
-      // Enhanced Color (Default): remove yellow/shadow paper cast on bright paper while keeping logo/brand/stamp colors vivid
-      if (ratio >= paperCutoff && chroma < 34) {
-        keepColorFactor = 0.14;
-      } else if (chroma >= 26) {
-        keepColorFactor = clamp(0.45 + (chroma - 26) / 65, 0.45, 0.94);
+      // Enhanced Color: strip warm/shadow cast on blank paper while keeping colored logos/stamps vivid
+      if (isPaperPixel && chroma < 38) {
+        keepColorFactor = 0.08;
+      } else if (chroma >= 24) {
+        keepColorFactor = clamp(0.55 + (chroma - 24) / 52, 0.55, 0.96);
       } else {
-        keepColorFactor = 0.25;
+        keepColorFactor = 0.18;
       }
     }
 
@@ -1353,25 +1934,25 @@ export function enhanceReceiptRgba(
     return false;
   }
 
-  // 4. Halo-free mild unsharp mask on enhanced output
+  // 4. Halo-free mild 3x3 Gaussian unsharp mask on enhanced output
   const copy = new Uint8ClampedArray(data);
-  const strength = mode === 'document' ? 0.42 : 0.35;
+  const strength = mode === 'document' ? 0.50 : 0.42;
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
     for (let x = 1; x < w - 1; x++) {
       const i = row + x;
-      const blur =
+      const gBlur =
         (normLuma[i - w - 1] +
-          normLuma[i - w] +
+          normLuma[i - w] * 2 +
           normLuma[i - w + 1] +
-          normLuma[i - 1] +
-          normLuma[i] +
-          normLuma[i + 1] +
+          normLuma[i - 1] * 2 +
+          normLuma[i] * 4 +
+          normLuma[i + 1] * 2 +
           normLuma[i + w - 1] +
-          normLuma[i + w] +
+          normLuma[i + w] * 2 +
           normLuma[i + w + 1]) /
-        9;
-      const delta = clamp((normLuma[i] - blur) * strength, -34, 34);
+        16;
+      const delta = clamp((normLuma[i] - gBlur) * strength, -34, 34);
       const idx = i * 4;
       data[idx] = clamp(Math.round(copy[idx] + delta), 0, 255);
       data[idx + 1] = clamp(Math.round(copy[idx + 1] + delta), 0, 255);
@@ -1473,6 +2054,84 @@ async function compressCanvasToJpegLimit(
   throw new Error('Ukuran hasil scan melebihi batas 200 KB.');
 }
 
+function estimateRectifiedDimensions(
+  quad: ReceiptQuad,
+  srcW: number,
+  srcH: number,
+  maxLongEdge = 1600,
+  maxTotalPixels = 1_650_000
+): { outW: number; outH: number } {
+  const topW = dist(quad.tl, quad.tr);
+  const botW = dist(quad.bl, quad.br);
+  const leftH = dist(quad.tl, quad.bl);
+  const rightH = dist(quad.tr, quad.br);
+
+  const midLeft = { x: (quad.tl.x + quad.bl.x) * 0.5, y: (quad.tl.y + quad.bl.y) * 0.5 };
+  const midRight = { x: (quad.tr.x + quad.br.x) * 0.5, y: (quad.tr.y + quad.br.y) * 0.5 };
+  const midTop = { x: (quad.tl.x + quad.tr.x) * 0.5, y: (quad.tl.y + quad.tr.y) * 0.5 };
+  const midBot = { x: (quad.bl.x + quad.br.x) * 0.5, y: (quad.bl.y + quad.br.y) * 0.5 };
+
+  const orthoW = Math.max((topW + botW) * 0.5, dist(midLeft, midRight));
+  const orthoH = Math.max((leftH + rightH) * 0.5, dist(midTop, midBot));
+  const orthoAspect = Math.max(0.16, orthoW / Math.max(1, orthoH));
+
+  // Projective aspect recovery (Zhang/Whitehead planar rectangle estimator) when perspective taper is clear
+  let aspect = orthoAspect;
+  const cx = srcW * 0.5;
+  const cy = srcH * 0.5;
+  const toH = (p: Point2D): [number, number, number] => [p.x - cx, p.y - cy, 1];
+  const cross3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const dot3 = (a: [number, number, number], b: [number, number, number]) =>
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+  const m1 = toH(quad.tl);
+  const m2 = toH(quad.tr);
+  const m3 = toH(quad.br);
+  const m4 = toH(quad.bl);
+  const k2 = dot3(cross3(m1, m4), m3) / (dot3(cross3(m2, m4), m3) || 1e-9);
+  const k3 = dot3(cross3(m1, m4), m2) / (dot3(cross3(m3, m4), m2) || 1e-9);
+
+  if (Number.isFinite(k2) && Number.isFinite(k3) && Math.abs(k2 - 1) > 0.04 && Math.abs(k3 - 1) > 0.04) {
+    const n2: [number, number, number] = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 - 1];
+    const n3: [number, number, number] = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 - 1];
+    const fSq = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2] || 1e-9);
+    const maxSrcDim = Math.max(srcW, srcH);
+    if (fSq > (maxSrcDim * 0.45) ** 2 && fSq < (maxSrcDim * 3.5) ** 2) {
+      const estAspectSq =
+        (n2[0] * n2[0] + n2[1] * n2[1] + fSq * n2[2] * n2[2]) /
+        Math.max(1e-6, n3[0] * n3[0] + n3[1] * n3[1] + fSq * n3[2] * n3[2]);
+      if (Number.isFinite(estAspectSq) && estAspectSq > 0) {
+        const estAspect = Math.sqrt(estAspectSq);
+        aspect = clamp(estAspect, orthoAspect * 0.6, orthoAspect * 1.65);
+      }
+    }
+  }
+
+  const baseLong = Math.max(orthoW, orthoH);
+  const desiredLong = clamp(Math.round(baseLong * 1.12), 280, maxLongEdge);
+  let outW: number;
+  let outH: number;
+  if (aspect >= 1) {
+    outW = desiredLong;
+    outH = Math.max(200, Math.round(desiredLong / aspect));
+  } else {
+    outH = desiredLong;
+    outW = Math.max(200, Math.round(desiredLong * aspect));
+  }
+
+  const px = outW * outH;
+  if (px > maxTotalPixels) {
+    const s = Math.sqrt(maxTotalPixels / px);
+    outW = Math.max(200, Math.round(outW * s));
+    outH = Math.max(200, Math.round(outH * s));
+  }
+  return { outW, outH };
+}
+
 /**
  * Pure pixel-level receipt crop + enhancement (used directly or inside imageProcessor.worker.ts).
  */
@@ -1491,7 +2150,6 @@ export function processReceiptScanPixels(
   wasDeskewed: boolean;
   usedQuad: ReceiptQuad | null;
 } {
-  const maxDim = 1280;
   let outW = workW;
   let outH = workH;
   let workPixels: Uint8ClampedArray;
@@ -1503,15 +2161,9 @@ export function processReceiptScanPixels(
     requestedQuad &&
     validateReceiptQuad(requestedQuad, workW, workH, { allowFullFrame: true }).valid
   ) {
-    const topW = dist(requestedQuad.tl, requestedQuad.tr);
-    const botW = dist(requestedQuad.bl, requestedQuad.br);
-    const leftH = dist(requestedQuad.tl, requestedQuad.bl);
-    const rightH = dist(requestedQuad.tr, requestedQuad.br);
-    const rawW = Math.max(topW, botW);
-    const rawH = Math.max(leftH, rightH);
-    const outScale = Math.min(1.2, maxDim / Math.max(rawW, rawH, 1));
-    outW = clamp(Math.round(rawW * outScale), 240, maxDim);
-    outH = clamp(Math.round(rawH * outScale), 240, maxDim);
+    const rectDims = estimateRectifiedDimensions(requestedQuad, workW, workH, 1600, 1_650_000);
+    outW = rectDims.outW;
+    outH = rectDims.outH;
 
     workPixels = warpPerspectiveRgba(
       srcRgba,
@@ -1719,10 +2371,15 @@ export async function prepareReceiptScanDraft(
   try {
     const natW = decoded.width;
     const natH = decoded.height;
-    const maxDim = 1280;
-    const scaleFactor = natW > maxDim || natH > maxDim ? Math.min(maxDim / natW, maxDim / natH) : 1;
-    const workW = Math.max(160, Math.round(natW * scaleFactor));
-    const workH = Math.max(160, Math.round(natH * scaleFactor));
+    const maxDim = 1600;
+    let scaleFactor = natW > maxDim || natH > maxDim ? Math.min(maxDim / natW, maxDim / natH) : 1;
+    let workW = Math.max(160, Math.round(natW * scaleFactor));
+    let workH = Math.max(160, Math.round(natH * scaleFactor));
+    if (workW * workH > 1_650_000) {
+      const pxScale = Math.sqrt(1_650_000 / (workW * workH));
+      workW = Math.max(160, Math.round(workW * pxScale));
+      workH = Math.max(160, Math.round(workH * pxScale));
+    }
 
     const srcCanvas = document.createElement('canvas');
     srcCanvas.width = workW;
@@ -1769,6 +2426,8 @@ export async function prepareReceiptScanDraft(
         ? scaleQuad(boundary.rawQuad, invX, invY, workW, workH)
         : null;
 
+    const sourcePreviewDataUrl = srcCanvas.toDataURL('image/jpeg', 0.88);
+
     return {
       workW,
       workH,
@@ -1781,7 +2440,7 @@ export async function prepareReceiptScanDraft(
       editableDefaultQuad: detectedQuad || makeDefaultInsetQuad(workW, workH, 0.04),
       isAlreadyTightFrame: boundary.isAlreadyTightFrame,
       detectionConfidence: boundary.confidence,
-      sourcePreviewDataUrl: original.dataUrl,
+      sourcePreviewDataUrl,
     };
   } finally {
     decoded.cleanup();
@@ -1802,6 +2461,27 @@ export async function renderReceiptScanDraft(
 ): Promise<ReceiptScanProcessResult> {
   const mode: ReceiptScanMode = options?.mode ?? 'enhanced_color';
   const requestedQuad = options && 'quad' in options ? options.quad : draft.detectedQuad;
+
+  // Original mode without crop/warp returns the exact unmodified original buffer without re-encoding
+  if (mode === 'original_color' && !requestedQuad) {
+    return {
+      status: 'unprocessed',
+      scanMode: 'original_color',
+      primaryBlob: draft.originalBlob,
+      primaryDataUrl: draft.originalDataUrl,
+      primarySizeBytes: draft.originalSizeBytes,
+      originalBlob: draft.originalBlob,
+      originalDataUrl: draft.originalDataUrl,
+      originalSizeBytes: draft.originalSizeBytes,
+      wasCropped: false,
+      wasDeskewed: false,
+      usedQuad: null,
+      detectedQuad: draft.detectedQuad,
+      detectionConfidence: draft.detectionConfidence,
+      width: draft.workW,
+      height: draft.workH,
+    };
+  }
 
   try {
     // Copy draft buffer before transferring so draft.srcRgba stays intact across mode/corner edits

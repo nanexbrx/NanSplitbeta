@@ -23,7 +23,6 @@ import {
 } from 'firebase/database';
 import {
   db,
-  rtdb,
   firebaseApp,
   getVisitorFirebaseApp,
   getPublicHubFirestore,
@@ -39,6 +38,7 @@ import {
   sanitizeForFirestore,
 } from './firebase';
 import { StorageService } from './storage';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 import {
   ReceiptImageStore,
   blobToDataUrl,
@@ -121,6 +121,42 @@ const parsedVerificationReportCache = new Map<string, { sig: string; report: Pro
 const inFlightOwnerReceiptSyncs = new Map<string, Promise<OwnerReceiptsSyncResult>>();
 const inFlightHubReceiptRepairs = new Map<string, Promise<HubReceiptsRepairResult>>();
 const scheduledOwnerReceiptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const VAULT_SYNCED_SIGS_LS_KEY = 'nansplit_vault_synced_sigs_v1';
+
+function buildSessionReceiptVaultSignature(session: BillSession, ownerUid: string): string {
+  const recSig = (session.receipts || [])
+    .slice(0, 15)
+    .map((r) => `${r.id}:${r.hasReceiptImage ? 1 : 0}:${r.imageUrl ? 1 : 0}`)
+    .join(',');
+  return `${ownerUid}|${session.id}|${recSig}`;
+}
+
+function isSessionVaultSyncCached(session: BillSession, ownerUid: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem(VAULT_SYNCED_SIGS_LS_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return map?.[session.id] === buildSessionReceiptVaultSignature(session, ownerUid);
+  } catch {
+    return false;
+  }
+}
+
+function saveSessionVaultSyncCached(session: BillSession, ownerUid: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(VAULT_SYNCED_SIGS_LS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const entries = Object.entries(parsed && typeof parsed === 'object' ? parsed : {}).filter(
+      ([k]) => k !== session.id
+    );
+    entries.push([session.id, buildSessionReceiptVaultSignature(session, ownerUid)]);
+    const bounded = entries.slice(-60);
+    localStorage.setItem(VAULT_SYNCED_SIGS_LS_KEY, JSON.stringify(Object.fromEntries(bounded)));
+  } catch {}
+}
 
 export type OwnerReceiptCloudStatus =
   | 'synced_cloud'
@@ -748,6 +784,16 @@ async function probeRtdbEndpoint(
   }
 }
 
+let primaryRtdbInstance: Database | null = null;
+
+function getPrimaryRtdb(): Database {
+  if (primaryRtdbInstance) return primaryRtdbInstance;
+  primaryRtdbInstance = rtdbDatabaseUrl
+    ? getDatabase(firebaseApp, rtdbDatabaseUrl)
+    : getDatabase(firebaseApp);
+  return primaryRtdbInstance;
+}
+
 export async function resolveActiveRtdb(): Promise<Database> {
   if (
     cachedActiveRtdb &&
@@ -755,23 +801,25 @@ export async function resolveActiveRtdb(): Promise<Database> {
   ) {
     return cachedActiveRtdb;
   }
+
   if (inFlightRtdbProbe) {
     return inFlightRtdbProbe;
   }
 
   inFlightRtdbProbe = (async (): Promise<Database> => {
+    const primaryRtdb = getPrimaryRtdb();
     // 1. Probe configured RTDB URL first
     const primaryStatus = await probeRtdbEndpoint(rtdbDatabaseUrl, 3500);
     if (primaryStatus === 'ok') {
-      cachedActiveRtdb = rtdb;
+      cachedActiveRtdb = primaryRtdb;
       cachedActiveRtdbUrl = rtdbDatabaseUrl;
       cachedActiveRtdbAt = Date.now();
-      return rtdb;
+      return primaryRtdb;
     }
     if (primaryStatus === 'network-error') {
       // Fall back to default SDK instance when offline/fetch blocked rather than falsely claiming 404
       cachedActiveRtdbUrl = rtdbDatabaseUrl;
-      return rtdb;
+      return primaryRtdb;
     }
 
     // 2. Primary returned HTTP 404 — auto-discover standard Spark regions in case RTDB was created elsewhere
@@ -2239,7 +2287,7 @@ async function writeRtdbJsonFast(params: {
         stageLabel: params.stageLabel,
       });
       if (!cachedActiveRtdb) {
-        cachedActiveRtdb = rtdb;
+        cachedActiveRtdb = getPrimaryRtdb();
       }
       cachedActiveRtdbUrl = restBase;
       cachedActiveRtdbAt = Date.now();
@@ -5686,9 +5734,24 @@ export const PaymentHubService = {
       return existingInFlight;
     }
 
+    if (!options?.force && isSessionVaultSyncCached(session, user.uid)) {
+      StorageService.clearSessionVaultSyncPending(session.id);
+      return {
+        syncedReceiptIds: receipts.filter((r) => Boolean(r.hasReceiptImage || r.imageUrl)).map((r) => r.id),
+        missingReceiptIds: [],
+        warnings: [],
+        hasPermissionDenied: false,
+      };
+    }
+
     const runPromise = (async (): Promise<OwnerReceiptsSyncResult> => {
+      const syncStart = performance.now();
+      PerfProfiler.incrementCounter('owner_vault_sync_runs');
       const idToken = await FirebaseService.getIdToken().catch(() => null);
-      if (!idToken) return emptyRes;
+      if (!idToken) {
+        PerfProfiler.recordTiming('owner_vault_sync_run', performance.now() - syncStart);
+        return emptyRes;
+      }
 
       const sessionKey = getOwnerReceiptSessionKey(session.id);
       const vaultState = await readOwnerVaultSessionMap({
@@ -5887,6 +5950,11 @@ export const PaymentHubService = {
         }
       });
 
+      if (!hasPermissionDenied && missingReceiptIds.length === 0) {
+        saveSessionVaultSyncCached(session, user.uid);
+        StorageService.clearSessionVaultSyncPending(session.id);
+      }
+      PerfProfiler.recordTiming('owner_vault_sync_run', performance.now() - syncStart);
       return { syncedReceiptIds, missingReceiptIds, warnings, hasPermissionDenied };
     })();
 
@@ -5900,6 +5968,14 @@ export const PaymentHubService = {
     }
   },
 
+  cancelPendingOwnerReceiptSyncs(): void {
+    for (const timer of scheduledOwnerReceiptTimers.values()) {
+      clearTimeout(timer);
+    }
+    scheduledOwnerReceiptTimers.clear();
+    PerfProfiler.setListenerCount('scheduledReceiptTimers', 0);
+  },
+
   scheduleOwnerReceiptsSync(session: BillSession, delayMs = 450): void {
     const user = FirebaseService.getCurrentUser();
     if (!user || user.isAnonymous || !session?.id) return;
@@ -5910,11 +5986,14 @@ export const PaymentHubService = {
     if (prevTimer) {
       clearTimeout(prevTimer);
     }
+    PerfProfiler.incrementCounter('owner_vault_sync_scheduled');
     const timer = setTimeout(() => {
       scheduledOwnerReceiptTimers.delete(session.id);
+      PerfProfiler.setListenerCount('scheduledReceiptTimers', scheduledOwnerReceiptTimers.size);
       this.syncSessionReceiptsToOwnerVault(session).catch(() => {});
     }, delayMs);
     scheduledOwnerReceiptTimers.set(session.id, timer);
+    PerfProfiler.setListenerCount('scheduledReceiptTimers', scheduledOwnerReceiptTimers.size);
   },
 
   async inspectSessionReceiptsCloudStatus(

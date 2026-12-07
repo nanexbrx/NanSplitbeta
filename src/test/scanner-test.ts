@@ -6,6 +6,8 @@ import {
   computeReceiptQualityMetrics,
   detectReceiptBoundaryFromRgba,
   enhanceReceiptRgba,
+  preserveAnchorOrderQuad,
+  processReceiptScanPixels,
   validateReceiptQuad,
   warpPerspectiveRgba,
 } from '../services/receiptScannerEnhancer';
@@ -14,11 +16,13 @@ interface SyntheticSceneOptions {
   w: number;
   h: number;
   trueQuad: ReceiptQuad;
-  bgMode: 'dark_solid' | 'patterned_wood' | 'white_full_bleed';
+  bgMode: 'dark_solid' | 'patterned_wood' | 'warm_beige_table' | 'white_full_bleed';
   wrinkled?: boolean;
   castShadow?: boolean;
   faintThermal?: boolean;
   withColorLogo?: boolean;
+  withFingers?: boolean;
+  screenshotBars?: boolean;
 }
 
 function pointInConvexQuad(px: number, py: number, q: ReceiptQuad): boolean {
@@ -66,12 +70,21 @@ function inverseBilinear(px: number, py: number, q: ReceiptQuad): { u: number; v
 }
 
 function buildSyntheticReceiptScene(opts: SyntheticSceneOptions): Uint8ClampedArray {
-  const { w, h, trueQuad, bgMode, wrinkled, castShadow, faintThermal, withColorLogo } = opts;
+  const { w, h, trueQuad, bgMode, wrinkled, castShadow, faintThermal, withColorLogo, withFingers, screenshotBars } = opts;
   const rgba = new Uint8ClampedArray(w * h * 4);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = (y * w + x) * 4;
+
+      if (screenshotBars && (y < Math.floor(h * 0.10) || y >= Math.ceil(h * 0.90))) {
+        // Dark gallery / phone screenshot top & bottom UI bars
+        rgba[idx] = 12;
+        rgba[idx + 1] = 14;
+        rgba[idx + 2] = 18;
+        rgba[idx + 3] = 255;
+        continue;
+      }
 
       if (bgMode === 'white_full_bleed') {
         let r = 248;
@@ -95,6 +108,24 @@ function buildSyntheticReceiptScene(opts: SyntheticSceneOptions): Uint8ClampedAr
         continue;
       }
 
+      // Optional protruding fingers pinching the left & bottom-right receipt edges (Oharang-like hand grip)
+      if (withFingers) {
+        const leftThumbDx = (x - 42) / 28;
+        const leftThumbDy = (y - 165) / 14;
+        const rightFingerDx = (x - 196) / 26;
+        const rightFingerDy = (y - 236) / 13;
+        const inLeftFinger = leftThumbDx * leftThumbDx + leftThumbDy * leftThumbDy <= 1 && x <= 60;
+        const inRightFinger = rightFingerDx * rightFingerDx + rightFingerDy * rightFingerDy <= 1 && x >= 178;
+        if (inLeftFinger || inRightFinger) {
+          const shade = inLeftFinger ? 1 - Math.max(0, leftThumbDy) * 0.14 : 1 - Math.max(0, rightFingerDy) * 0.14;
+          rgba[idx] = Math.round(212 * shade);
+          rgba[idx + 1] = Math.round(154 * shade);
+          rgba[idx + 2] = Math.round(120 * shade);
+          rgba[idx + 3] = 255;
+          continue;
+        }
+      }
+
       const inPaper = pointInConvexQuad(x, y, trueQuad);
       if (!inPaper) {
         if (bgMode === 'patterned_wood') {
@@ -104,6 +135,12 @@ function buildSyntheticReceiptScene(opts: SyntheticSceneOptions): Uint8ClampedAr
           rgba[idx] = Math.max(0, Math.min(255, Math.round(78 + grain + checker)));
           rgba[idx + 1] = Math.max(0, Math.min(255, Math.round(52 + grain * 0.7 + checker)));
           rgba[idx + 2] = Math.max(0, Math.min(255, Math.round(38 + grain * 0.5 + checker)));
+        } else if (bgMode === 'warm_beige_table') {
+          // Light warm restaurant laminate/oak table (challenges bright background & tight-frame checks)
+          const woodGrain = Math.sin(y * 0.28 + Math.sin(x * 0.05) * 2.5) * 9;
+          rgba[idx] = Math.max(0, Math.min(255, Math.round(186 + woodGrain)));
+          rgba[idx + 1] = Math.max(0, Math.min(255, Math.round(156 + woodGrain * 0.85)));
+          rgba[idx + 2] = Math.max(0, Math.min(255, Math.round(122 + woodGrain * 0.7)));
         } else {
           // Dark slate desk
           rgba[idx] = 36;
@@ -321,9 +358,40 @@ function runScannerQualitySuite() {
       },
       maxAllowedRawErrPx: 20,
     },
+    {
+      name: '9. Oharang-style (beige table + fingers + shadow + waves + faint ink)',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 58, y: 34 }, tr: { x: 184, y: 42 }, br: { x: 196, y: 282 }, bl: { x: 44, y: 276 } },
+        bgMode: 'warm_beige_table',
+        wrinkled: true,
+        castShadow: true,
+        faintThermal: true,
+        withColorLogo: true,
+        withFingers: true,
+      },
+      maxAllowedRawErrPx: 20,
+    },
+    {
+      name: '10. Cold N Brew-style screenshot (UI bars + beige table + fingers + logo + faint ink + shadow)',
+      opts: {
+        w,
+        h,
+        trueQuad: { tl: { x: 64, y: 48 }, tr: { x: 182, y: 54 }, br: { x: 190, y: 266 }, bl: { x: 52, y: 260 } },
+        bgMode: 'warm_beige_table',
+        wrinkled: true,
+        castShadow: true,
+        faintThermal: true,
+        withColorLogo: true,
+        withFingers: true,
+        screenshotBars: true,
+      },
+      maxAllowedRawErrPx: 20,
+    },
   ];
 
-  console.log('=== RECEIPT SCANNER SYNTHETIC BENCHMARK (7 CONDITIONS + 3 MODES) ===');
+  console.log('=== RECEIPT SCANNER SYNTHETIC BENCHMARK (11 CONDITIONS + 3 MODES) ===');
 
   for (const sc of scenarios) {
     const rgba = buildSyntheticReceiptScene(sc.opts);
@@ -418,6 +486,51 @@ function runScannerQualitySuite() {
     assert.equal(mAfter.inkPaperContrast > 150, true);
     console.log(
       `PASS 8. Tight full-bleed digital e-receipt (no overcrop) | enhanced contrast=${mAfter.inkPaperContrast.toFixed(1)}`
+    );
+  }
+
+  // Condition 11: Manual Atur 4 Sudut preserves user corner anchor + runs real homography transform + Original unchanged
+  {
+    const manualTrueQuad: ReceiptQuad = {
+      tl: { x: 66, y: 48 },
+      tr: { x: 184, y: 56 },
+      br: { x: 192, y: 266 },
+      bl: { x: 52, y: 258 },
+    };
+    const scene = buildSyntheticReceiptScene({
+      w,
+      h,
+      trueQuad: manualTrueQuad,
+      bgMode: 'warm_beige_table',
+      wrinkled: true,
+      castShadow: true,
+      faintThermal: true,
+      withColorLogo: true,
+      withFingers: true,
+      screenshotBars: true,
+    });
+    const anchored = preserveAnchorOrderQuad(manualTrueQuad);
+    assert.deepEqual(anchored.tl, manualTrueQuad.tl, 'preserveAnchorOrderQuad must preserve Kiri Atas anchor');
+
+    const warpedDoc = processReceiptScanPixels(scene, w, h, 'document', anchored);
+    assert.equal(warpedDoc.ok, true);
+    assert.equal(warpedDoc.wasCropped, true);
+    assert.equal(warpedDoc.wasDeskewed, true);
+    assert.equal(warpedDoc.outH > warpedDoc.outW, true, 'Rectified portrait receipt keeps portrait proportions');
+    assert.ok(warpedDoc.workPixels && warpedDoc.workPixels.length === warpedDoc.outW * warpedDoc.outH * 4);
+
+    // Ensure fingers & dark UI bars outside manualTrueQuad are completely eliminated from corner pixels
+    const tlChroma =
+      Math.max(warpedDoc.workPixels![0], warpedDoc.workPixels![1], warpedDoc.workPixels![2]) -
+      Math.min(warpedDoc.workPixels![0], warpedDoc.workPixels![1], warpedDoc.workPixels![2]);
+    assert.equal(tlChroma < 20, true, 'Corner background/bars outside 4 corners must be cropped out');
+
+    const origPass = processReceiptScanPixels(scene, w, h, 'original_color', null);
+    assert.equal(origPass.ok, true);
+    assert.equal(origPass.wasCropped, false);
+    assert.deepEqual(origPass.workPixels, scene, 'Original mode without quad must preserve original pixels byte-for-byte');
+    console.log(
+      `PASS 11. Manual Atur 4 Sudut homography (${warpedDoc.outW}x${warpedDoc.outH}) + Original untouched verified`
     );
   }
 

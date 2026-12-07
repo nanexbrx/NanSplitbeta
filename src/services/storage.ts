@@ -8,6 +8,7 @@ import {
   PaymentStatus,
 } from '../types';
 import { ReceiptImageStore } from './receiptImageStore';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 
 let firebaseModulePromise: Promise<typeof import('./firebase')> | null = null;
 function getFirebaseService() {
@@ -427,41 +428,85 @@ function readSessionBackupsForIdentity(googleUid: string | null): Record<string,
   }
 }
 
+const lastBackupSignatureByIdentity = new Map<string, string>();
+
+function computeBackupSignature(sessions: BillSession[], deletedSessionIds?: Set<string>): string {
+  const delSig = deletedSessionIds && deletedSessionIds.size > 0
+    ? Array.from(deletedSessionIds).sort().join(',')
+    : '';
+  let sig = delSig;
+  for (const s of sessions) {
+    if (!s || !s.id || !isSessionMeaningfullyPopulated(s)) continue;
+    sig += `|${s.id}:${s.updatedAt || 0}:${s.receipts?.length || 0}:${s.members?.length || 0}:${s.paymentHub?.shareToken || ''}:${s.paymentHub?.isClosed ? 1 : 0}`;
+  }
+  return sig;
+}
+
 function updateSessionBackupsForIdentity(
   sessions: BillSession[],
   googleUid: string | null,
   deletedSessionIds?: Set<string>
 ): void {
+  const sigKey = googleUid || '__guest__';
+  const nextSig = computeBackupSignature(sessions, deletedSessionIds);
+  if (lastBackupSignatureByIdentity.get(sigKey) === nextSig) {
+    return;
+  }
+  const t0 = performance.now();
   try {
     const fullKey = nsKey(BASE_KEYS.SESSION_BACKUPS, googleUid);
     const existing = { ...readSessionBackupsForIdentity(googleUid) };
+    let changed = false;
     if (deletedSessionIds) {
       for (const id of deletedSessionIds) {
-        delete existing[id];
+        if (id in existing) {
+          delete existing[id];
+          changed = true;
+        }
       }
     }
     for (const sess of sessions) {
       if (!sess || !sess.id) continue;
       if (isSessionMeaningfullyPopulated(sess)) {
         const prev = existing[sess.id];
-        existing[sess.id] = prev ? guardSessionAntiRegression(sess, prev) : sess;
+        if (!prev) {
+          existing[sess.id] = sess;
+          changed = true;
+        } else if (
+          prev !== sess &&
+          ((sess.updatedAt || 0) !== (prev.updatedAt || 0) ||
+            (sess.receipts?.length || 0) !== (prev.receipts?.length || 0) ||
+            (sess.members?.length || 0) !== (prev.members?.length || 0) ||
+            sess.paymentHub?.shareToken !== prev.paymentHub?.shareToken)
+        ) {
+          existing[sess.id] = guardSessionAntiRegression(sess, prev);
+          changed = true;
+        }
       }
+    }
+    lastBackupSignatureByIdentity.set(sigKey, nextSig);
+    if (!changed) {
+      return;
     }
     // Bound backup map size to 40 most recently updated sessions to respect localStorage quota
     const entries = Object.entries(existing)
       .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
       .slice(0, 40);
     writeCachedJson(fullKey, Object.fromEntries(entries));
+    PerfProfiler.incrementCounter('ls_backup_writes');
   } catch {
     // Best-effort backup snapshot
+  } finally {
+    PerfProfiler.recordTiming('ls_update_backups', performance.now() - t0);
   }
 }
 
 function readSessionsForIdentity(googleUid: string | null): BillSession[] {
+  const t0 = performance.now();
+  PerfProfiler.incrementCounter('ls_read_sessions');
   try {
     const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
     const data = localStorage.getItem(fullKey);
-    const backups = readSessionBackupsForIdentity(googleUid);
     if (!data) {
       jsonParseCache.delete(fullKey);
       cleanSessionsCheckedRaw.delete(fullKey);
@@ -471,6 +516,7 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
     if (cached && cached.raw === data && cleanSessionsCheckedRaw.get(fullKey) === data) {
       return cached.parsed as BillSession[];
     }
+    const backups = readSessionBackupsForIdentity(googleUid);
     const parsed = JSON.parse(data);
     if (!Array.isArray(parsed)) return [];
     const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed)).map((s) =>
@@ -488,6 +534,8 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
     return cleaned;
   } catch {
     return [];
+  } finally {
+    PerfProfiler.recordTiming('ls_read_sessions', performance.now() - t0);
   }
 }
 
@@ -496,6 +544,8 @@ function writeSessionsForIdentity(
   googleUid: string | null,
   options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
 ): void {
+  const t0 = performance.now();
+  PerfProfiler.incrementCounter('ls_write_sessions');
   try {
     const fullKey = nsKey(BASE_KEYS.SESSIONS, googleUid);
     const prevList = readSessionsForIdentity(googleUid);
@@ -523,6 +573,8 @@ function writeSessionsForIdentity(
     );
   } catch (e) {
     console.error('Failed to persist sessions locally:', e);
+  } finally {
+    PerfProfiler.recordTiming('ls_write_sessions', performance.now() - t0);
   }
 }
 
@@ -669,8 +721,74 @@ export const StorageService = {
     const cleanedCloud = filterOutDemos(cloudSessions);
     const localSessions = this.getSessions();
     const merged = mergeCloudAndLocalSessions(localSessions, cleanedCloud);
-    this.saveSessions(merged);
+    const isUnchanged =
+      merged.length === localSessions.length &&
+      merged.every((m, idx) => {
+        const l = localSessions[idx];
+        return (
+          l &&
+          l.id === m.id &&
+          (l.updatedAt || 0) === (m.updatedAt || 0) &&
+          l.syncState === m.syncState &&
+          (l.receipts?.length || 0) === (m.receipts?.length || 0) &&
+          (l.members?.length || 0) === (m.members?.length || 0) &&
+          l.paymentHub?.shareToken === m.paymentHub?.shareToken &&
+          Boolean(l.paymentHub?.isClosed) === Boolean(m.paymentHub?.isClosed) &&
+          JSON.stringify(l.paymentStatuses || {}) === JSON.stringify(m.paymentStatuses || {})
+        );
+      });
+    if (!isUnchanged) {
+      this.saveSessions(merged);
+    }
     return merged;
+  },
+
+  async pushPendingSessionsToCloud(): Promise<void> {
+    if (!activeGoogleUid) return;
+    const localSessions = this.getSessions();
+    const pendingLocal = localSessions.filter(
+      (s) => s.syncState === 'pending_sync' && (!s.userId || s.userId === activeGoogleUid)
+    );
+    if (pendingLocal.length === 0) return;
+    try {
+      const fb = await getFirebaseService();
+      await fb.saveSessionsBatch(pendingLocal);
+    } catch (err) {
+      console.warn('Background pending session push notice:', err);
+    }
+  },
+
+  getPendingVaultSyncSessionIds(): string[] {
+    try {
+      const raw = localStorage.getItem('nansplit_pending_receipt_syncs_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  },
+
+  markSessionVaultSyncPending(sessionId: string): void {
+    if (!sessionId) return;
+    try {
+      const current = new Set(this.getPendingVaultSyncSessionIds());
+      current.add(sessionId);
+      const bounded = Array.from(current).slice(-20);
+      localStorage.setItem('nansplit_pending_receipt_syncs_v1', JSON.stringify(bounded));
+    } catch {}
+  },
+
+  clearSessionVaultSyncPending(sessionId: string): void {
+    if (!sessionId) return;
+    try {
+      const current = this.getPendingVaultSyncSessionIds().filter((id) => id !== sessionId);
+      if (current.length === 0) {
+        localStorage.removeItem('nansplit_pending_receipt_syncs_v1');
+      } else {
+        localStorage.setItem('nansplit_pending_receipt_syncs_v1', JSON.stringify(current));
+      }
+    } catch {}
   },
 
   // Save or update a single session (local + Firebase Cloud Firestore if authenticated)

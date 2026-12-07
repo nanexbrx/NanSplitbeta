@@ -1516,174 +1516,240 @@ CRITICAL CHARGE DETECTION & CLASSIFICATION RULES:
       }
     };
 
-    const modelsToTry: Array<{ name: string; timeoutMs: number; thinkingLevel?: ThinkingLevelType }> = [
-      { name: 'gemini-4-hydrogen', timeoutMs: 25000, thinkingLevel: ThinkingLevel.LOW },
-      { name: 'gemini-3.1-flash-lite', timeoutMs: 20000, thinkingLevel: ThinkingLevel.MINIMAL },
+    const modelsToTry: Array<{
+      name: string;
+      timeoutMs: number;
+      thinkingLevel?: ThinkingLevelType;
+      useSchema: boolean;
+      maxAttempts: number;
+    }> = [
+      { name: 'gemini-4-hydrogen', timeoutMs: 22000, thinkingLevel: ThinkingLevel.LOW, useSchema: true, maxAttempts: 2 },
+      { name: 'gemini-3.1-flash-lite', timeoutMs: 18000, thinkingLevel: ThinkingLevel.MINIMAL, useSchema: true, maxAttempts: 2 },
     ];
 
+    const classifyReceiptError = (err: any) => {
+      const msg = String(err?.message || '');
+      const lower = msg.toLowerCase();
+      const status = Number(err?.status || err?.statusCode || 0);
+      const retryAfterMs = extractRetryAfterMs(err);
+
+      // If Gemini explicitly gives a short retry-in-Xs window without daily/zero limit, treat as transient rate limit
+      const isHardQuotaExhaustion =
+        lower.includes('limit: 0') ||
+        lower.includes('perday') ||
+        lower.includes('per_day') ||
+        lower.includes('daily quota') ||
+        lower.includes('insufficient quota') ||
+        (lower.includes('billing') && !retryAfterMs) ||
+        (lower.includes('quota exceeded for metric') && !retryAfterMs);
+
+      if ((status === 429 || lower.includes('resource_exhausted')) && !isHardQuotaExhaustion) {
+        return {
+          code: 'rate_limited' as ProofAiErrorCode,
+          retryable: true,
+          retryAfterMs: retryAfterMs ?? 2500,
+          userMessage:
+            'Batas permintaan AI Gemini sementara tercapai. Silakan coba lagi sebentar atau gunakan Input Manual / Tempel Teks.',
+        };
+      }
+
+      const base = classifyProofAiError(err);
+      if (base.code === 'auth') {
+        return {
+          ...base,
+          userMessage:
+            'Kunci API Gemini tidak valid atau tidak memiliki izin. Silakan periksa pengaturan GEMINI_API_KEY di Settings > Secrets.',
+        };
+      }
+      if (base.code === 'quota_exhausted') {
+        return {
+          ...base,
+          userMessage:
+            'Kuota API Gemini untuk kunci API saat ini telah habis. Anda dapat menggunakan Input Manual / Tempel Teks atau memilih kunci API berbayar di Settings > Secrets.',
+        };
+      }
+      if (base.code === 'overloaded' || base.code === 'rate_limited') {
+        return {
+          ...base,
+          userMessage:
+            'Layanan AI Gemini sedang mengalami beban tinggi atau batas kuota sementara. Silakan coba lagi sebentar atau gunakan Input Manual / Tempel Teks.',
+        };
+      }
+      if (base.code === 'timeout') {
+        return {
+          ...base,
+          userMessage:
+            'Pemrosesan AI struk melebihi batas waktu tunggu. Silakan coba scan ulang atau gunakan opsi Input Manual / Tempel Teks.',
+        };
+      }
+      return base;
+    };
+
+    const deadlineAt = Date.now() + 48000;
     let parsedData: any = null;
     let lastError: any = null;
-    let isFatalAuthError = false;
+    let stopAllRetries = false;
+    let sawSchemaOrParseFailure = false;
+    const diagnostics: Array<{ model: string; status?: number; code: string }> = [];
 
-    const callWithTimeout = async (promise: Promise<any>, timeoutMs: number = 25000) => {
+    const executeReceiptModelCall = async (target: {
+      name: string;
+      timeoutMs: number;
+      thinkingLevel?: ThinkingLevelType;
+      useSchema: boolean;
+    }) => {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs < 4000) {
+        throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+      }
+      const effectiveTimeoutMs = Math.min(target.timeoutMs, remainingMs);
+      const controller = new AbortController();
+      let timedOut = false;
       let timer: any;
-      const timeoutPromise = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('AI request timed out')), timeoutMs);
-      });
+
       try {
-        const res = await Promise.race([promise, timeoutPromise]);
-        return res;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            const tErr = new Error('AI request timed out');
+            controller.abort(tErr);
+            reject(tErr);
+          }, effectiveTimeoutMs);
+        });
+
+        const baseConfig: any = target.useSchema
+          ? { ...schemaConfig }
+          : { responseMimeType: 'application/json' };
+        if (target.thinkingLevel) {
+          baseConfig.thinkingConfig = { thinkingLevel: target.thinkingLevel };
+        }
+        baseConfig.abortSignal = controller.signal;
+
+        const targetPrompt = target.useSchema
+          ? prompt
+          : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "totalPrice": 0}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0}. Do not include markdown explanation outside the JSON.`;
+
+        const response: any = await Promise.race([
+          ai.models.generateContent({
+            model: target.name,
+            contents: {
+              parts: [
+                { inlineData: { mimeType, data: cleanBase64 } },
+                { text: targetPrompt },
+              ],
+            },
+            config: baseConfig,
+          }),
+          timeoutPromise,
+        ]);
+
+        const raw = response?.text?.trim();
+        if (!raw) {
+          throw new Error('Could not parse valid JSON from empty AI response');
+        }
+        const extracted = extractJson(raw);
+        if (
+          extracted &&
+          (Array.isArray(extracted.items) ||
+            typeof extracted.grandTotal === 'number' ||
+            typeof extracted.subtotal === 'number')
+        ) {
+          return extracted;
+        }
+        throw new Error('Could not parse valid JSON receipt structure from AI response');
+      } catch (err: any) {
+        if (timedOut) {
+          throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+        }
+        throw err;
       } finally {
         clearTimeout(timer);
       }
     };
 
-    const isTransientError = (err: any) => {
-      const msg = String(err?.message || '').toLowerCase();
-      return (
-        err?.status === 503 ||
-        err?.status === 429 ||
-        msg.includes('503') ||
-        msg.includes('429') ||
-        msg.includes('unavailable') ||
-        msg.includes('high demand') ||
-        msg.includes('timed out')
-      );
-    };
-
-    const isAuthOrKeyError = (err: any) => {
-      const msg = String(err?.message || '').toUpperCase();
-      return (
-        err?.status === 401 ||
-        err?.status === 403 ||
-        msg.includes('API_KEY_INVALID') ||
-        msg.includes('PERMISSION_DENIED')
-      );
-    };
-
     for (const target of modelsToTry) {
-      if (isFatalAuthError) break;
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      if (stopAllRetries || parsedData) break;
+      for (let attempt = 1; attempt <= target.maxAttempts; attempt++) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 4000) {
+          stopAllRetries = true;
+          break;
+        }
         try {
-          const config: any = { ...schemaConfig };
-          if (target.thinkingLevel) {
-            config.thinkingConfig = { thinkingLevel: target.thinkingLevel };
-          }
-
-          const response: any = await callWithTimeout(
-            ai.models.generateContent({
-              model: target.name,
-              contents: {
-                parts: [
-                  { inlineData: { mimeType, data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-              config,
-            }),
-            target.timeoutMs
-          );
-
-          const raw = response?.text?.trim();
-          if (raw) {
-            const extracted = extractJson(raw);
-            if (extracted && (Array.isArray(extracted.items) || typeof extracted.grandTotal === 'number' || typeof extracted.subtotal === 'number')) {
-              parsedData = extracted;
-              break;
-            }
-          }
+          parsedData = await executeReceiptModelCall(target);
+          break;
         } catch (err: any) {
           lastError = err;
-          if (isAuthOrKeyError(err)) {
-            isFatalAuthError = true;
-            console.error(`[AI OCR] Auth/Key error on ${target.name}:`, err?.message || err?.status);
+          const classified = classifyReceiptError(err);
+          const status = Number(err?.status || err?.statusCode || 0) || undefined;
+          diagnostics.push({ model: target.name, status, code: classified.code });
+          console.warn(
+            `[AI OCR] ${target.name} attempt ${attempt} (code=${classified.code}) failed: ${status || ''} ${String(err?.message || 'unknown').slice(0, 180)}`
+          );
+
+          if (classified.code === 'invalid_json' || status === 400) {
+            sawSchemaOrParseFailure = true;
+          }
+
+          if (classified.code === 'auth' || classified.code === 'quota_exhausted') {
+            stopAllRetries = true;
             break;
           }
-          if (isTransientError(err) && attempt === 1) {
-            await new Promise((r) => setTimeout(r, 800 * attempt));
-            continue;
+          if (classified.code === 'model_unavailable' || status === 400) {
+            // Skip retrying the same model/config; move directly to next fallback model
+            break;
           }
-          console.warn(`[AI OCR] ${target.name} attempt ${attempt} failed: ${err?.status || ''} ${err?.message || 'unknown error'}`);
+          if (attempt < target.maxAttempts && classified.retryable) {
+            const remAfter = deadlineAt - Date.now();
+            if (remAfter > 5500) {
+              const waitMs = computeAiBackoffMs(attempt, classified.retryAfterMs, remAfter);
+              await new Promise((r) => setTimeout(r, waitMs));
+              continue;
+            }
+          }
+          // Pause briefly before trying backup model on transient overload/rate limit
+          if (classified.code === 'rate_limited' || classified.code === 'overloaded') {
+            const remAfter = deadlineAt - Date.now();
+            if (remAfter > 6000) {
+              const waitMs = Math.min(2000, computeAiBackoffMs(1, classified.retryAfterMs, remAfter));
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
+          }
           break;
         }
       }
-      if (parsedData) break;
     }
 
-    if (!parsedData && !isFatalAuthError) {
-      const flexiblePrompt = `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "totalPrice": 0}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0}. Do not include markdown explanation outside the JSON.`;
-
-      const fallbackModels: Array<{ name: string; timeoutMs: number; thinkingLevel?: ThinkingLevelType }> = [
-        { name: 'gemini-4-hydrogen', timeoutMs: 20000, thinkingLevel: ThinkingLevel.LOW },
-        { name: 'gemini-3.1-flash-lite', timeoutMs: 20000, thinkingLevel: ThinkingLevel.MINIMAL },
-      ];
-
-      for (const target of fallbackModels) {
+    // Only attempt schema-less fallback when schema/JSON formatting failed (never amplify 429/503 overload)
+    if (!parsedData && !stopAllRetries && sawSchemaOrParseFailure) {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs >= 5000) {
         try {
-          const config: any = { responseMimeType: 'application/json' };
-          if (target.thinkingLevel) {
-            config.thinkingConfig = { thinkingLevel: target.thinkingLevel };
-          }
-
-          const response: any = await callWithTimeout(
-            ai.models.generateContent({
-              model: target.name,
-              contents: {
-                parts: [
-                  { inlineData: { mimeType, data: cleanBase64 } },
-                  { text: flexiblePrompt },
-                ],
-              },
-              config,
-            }),
-            target.timeoutMs
-          );
-
-          const raw = response?.text?.trim();
-          if (raw) {
-            const data = extractJson(raw);
-            if (data && (Array.isArray(data.items) || typeof data.grandTotal === 'number' || typeof data.subtotal === 'number')) {
-              parsedData = data;
-              break;
-            }
-          }
+          parsedData = await executeReceiptModelCall({
+            name: 'gemini-3.1-flash-lite',
+            timeoutMs: 16000,
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            useSchema: false,
+          });
         } catch (err: any) {
           lastError = err;
-          if (isAuthOrKeyError(err)) {
-            isFatalAuthError = true;
-            break;
-          }
+          const classified = classifyReceiptError(err);
+          const status = Number(err?.status || err?.statusCode || 0) || undefined;
+          diagnostics.push({ model: 'gemini-3.1-flash-lite(no-schema)', status, code: classified.code });
         }
       }
     }
 
     if (!parsedData) {
-      const errMsg = String(lastError?.message || lastError?.status || 'Gemini model unavailable');
-      const isTimeout = errMsg.toLowerCase().includes('timed out') || errMsg.toLowerCase().includes('timeout');
-      const isQuotaOrDemand =
-        errMsg.includes('429') ||
-        errMsg.includes('quota') ||
-        errMsg.includes('RESOURCE_EXHAUSTED') ||
-        errMsg.includes('503') ||
-        errMsg.includes('high demand') ||
-        errMsg.includes('UNAVAILABLE') ||
-        lastError?.status === 503 ||
-        lastError?.status === 429;
-
-      let userError = 'Gagal mengekstrak struk belanja. Silakan coba scan ulang atau gunakan input manual.';
-      if (isFatalAuthError) {
-        userError = 'Kunci API Gemini tidak valid atau tidak memiliki izin. Silakan periksa pengaturan GEMINI_API_KEY di Settings > Secrets.';
-      } else if (isQuotaOrDemand) {
-        userError = 'Layanan AI Gemini sedang mengalami beban tinggi atau batas kuota sementara. Silakan coba lagi sebentar atau gunakan Input Manual / Tempel Teks.';
-      } else if (isTimeout) {
-        userError = 'Pemrosesan AI struk melebihi batas waktu tunggu. Silakan coba scan ulang atau gunakan opsi Input Manual / Tempel Teks.';
-      } else if (lastError?.message) {
-        userError = `Gagal memproses struk (${lastError.message}). Silakan coba scan ulang.`;
-      }
-
-      return res.status(isFatalAuthError ? 500 : 200).json({
+      const classified = classifyReceiptError(lastError);
+      const isAuthFailure = classified.code === 'auth';
+      return res.status(isAuthFailure ? 500 : 200).json({
         success: false,
-        error: userError,
+        error: classified.userMessage,
+        errorCode: classified.code,
+        retryable: classified.retryable,
+        retryAfterMs: classified.retryAfterMs,
+        diagnostics,
       });
     }
 

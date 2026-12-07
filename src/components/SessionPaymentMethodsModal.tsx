@@ -47,8 +47,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   const [includeQris, setIncludeQris] = useState<boolean>(true);
   const [copiedText, setCopiedText] = useState(false);
 
-  const qrisAccounts = StorageService.getQrisAccounts();
-  const hasQris = qrisAccounts.length > 0 || Boolean(session?.merchantQrisPayload) || Boolean(StorageService.getDefaultQris());
+  const hasQris = allQrisAccounts.length > 0 || Boolean(session?.merchantQrisPayload) || Boolean(StorageService.getDefaultQris());
 
   // Load all available saved payment methods whenever modal opens
   useEffect(() => {
@@ -60,6 +59,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
     setAllBanks(banks);
     setAllWallets(wallets);
     setAllQrisAccounts(qrisList);
+    const hasAvailableQris = qrisList.length > 0 || Boolean(session?.merchantQrisPayload) || Boolean(StorageService.getDefaultQris());
 
     const defaultAcc = StorageService.getDefaultQrisAccount();
     const initialQrisId = session?.selectedQrisId || defaultAcc?.id || qrisList[0]?.id || '';
@@ -97,9 +97,9 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
     if (session?.includeQris !== undefined) {
       setIncludeQris(session.includeQris);
     } else {
-      setIncludeQris(hasQris);
+      setIncludeQris(hasAvailableQris);
     }
-  }, [isOpen, session, hasQris]);
+  }, [isOpen, session]);
 
   if (!isOpen) return null;
 
@@ -212,7 +212,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0">
