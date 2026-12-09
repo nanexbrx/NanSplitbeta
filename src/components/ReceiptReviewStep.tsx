@@ -92,6 +92,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
   const [merchantName, setMerchantName] = useState(defaultMerchant);
   const [receiptName, setReceiptName] = useState(defaultLabel);
   const [receiptDate, setReceiptDate] = useState(initialReceipt.date || '');
+  const [paymentMethod, setPaymentMethod] = useState(initialReceipt.paymentMethod || '');
   const [isAutoSyncLabel, setIsAutoSyncLabel] = useState(isGenericInitialLabel || initialName === initialMerchant);
 
   const handleMerchantChange = (val: string) => {
@@ -345,6 +346,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
       merchantName: finalMerchant,
       name: finalReceiptName,
       date: receiptDate.trim() || initialReceipt.date,
+      ...(paymentMethod.trim() ? { paymentMethod: paymentMethod.trim() } : {}),
       items: cleanedItems,
       subtotal: computedSubtotal,
       charges: cleanedCharges,
@@ -363,11 +365,18 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
     onSaveReceipt(updatedReceipt);
   };
 
+  const mergedVerifyNotes = Array.from(
+    new Set([
+      ...(initialReceipt.aiInterpretations?.validationWarnings || []),
+      ...(initialReceipt.aiInterpretations?.fieldsToVerify || []),
+      ...(initialReceipt.aiInterpretations?.unresolvedAmbiguities || []),
+    ])
+  ).filter(Boolean);
+
   const hasAiContext =
     initialReceipt.userContext ||
     (initialReceipt.aiInterpretations?.appliedInterpretations && initialReceipt.aiInterpretations.appliedInterpretations.length > 0) ||
-    (initialReceipt.aiInterpretations?.validationWarnings && initialReceipt.aiInterpretations.validationWarnings.length > 0) ||
-    (initialReceipt.aiInterpretations?.unresolvedAmbiguities && initialReceipt.aiInterpretations.unresolvedAmbiguities.length > 0);
+    mergedVerifyNotes.length > 0;
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
@@ -432,20 +441,16 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               </div>
             )}
 
-          {/* Validation Warnings or Ambiguities */}
-          {((initialReceipt.aiInterpretations?.validationWarnings && initialReceipt.aiInterpretations.validationWarnings.length > 0) ||
-            (initialReceipt.aiInterpretations?.unresolvedAmbiguities && initialReceipt.aiInterpretations.unresolvedAmbiguities.length > 0)) && (
+          {/* Validation Warnings, Uncertain Fields, or Ambiguities */}
+          {mergedVerifyNotes.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
                 <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 <span>Peringatan / Catatan Verifikasi AI:</span>
               </div>
               <ul className="text-xs text-amber-800 space-y-1 list-disc pl-5">
-                {(initialReceipt.aiInterpretations?.validationWarnings || []).map((w, idx) => (
-                  <li key={`warn_${idx}`}>{w}</li>
-                ))}
-                {(initialReceipt.aiInterpretations?.unresolvedAmbiguities || []).map((u, idx) => (
-                  <li key={`amb_${idx}`}>{u}</li>
+                {mergedVerifyNotes.map((note, idx) => (
+                  <li key={`verify_note_${idx}`}>{note}</li>
                 ))}
               </ul>
             </div>
@@ -513,21 +518,40 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <label
-              htmlFor="receipt-review-date-input"
-              className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5"
-            >
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span>Tanggal Transaksi Struk</span>
-            </label>
-            <input
-              id="receipt-review-date-input"
-              type="date"
-              value={receiptDate}
-              onChange={(e) => setReceiptDate(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
-            />
+          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="receipt-review-date-input"
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5 shrink-0"
+              >
+                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <span>Tanggal Struk</span>
+              </label>
+              <input
+                id="receipt-review-date-input"
+                type="date"
+                value={receiptDate}
+                onChange={(e) => setReceiptDate(e.target.value)}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="receipt-review-payment-method-input"
+                className="text-xs font-bold uppercase tracking-wider text-slate-600 shrink-0"
+              >
+                Metode Bayar
+              </label>
+              <input
+                id="receipt-review-payment-method-input"
+                type="text"
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value)}
+                placeholder="QRIS / Tunai / Debit"
+                className="w-40 sm:w-44 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+              />
+            </div>
           </div>
         </div>
 
@@ -549,10 +573,15 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           <div className="space-y-2">
             {items.map((item, index) => {
+              const needsReview = item.confidence === 'low' || Number(item.totalPrice) <= 0;
               return (
                 <div
                   key={item.id}
-                  className="bg-white border border-slate-200 rounded-lg p-3 shadow-xs space-y-2 hover:border-slate-300 transition-colors"
+                  className={`bg-white border rounded-lg p-3 shadow-xs space-y-2 transition-colors ${
+                    needsReview
+                      ? 'border-amber-300 bg-amber-50/30 hover:border-amber-400'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
@@ -565,6 +594,11 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           placeholder="Nama Item (contoh: Nasi Goreng Spesial)"
                           className="font-semibold text-slate-900 text-sm w-full bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-indigo-500 rounded px-1 py-0.5"
                         />
+                        {needsReview && (
+                          <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            Perlu Verifikasi
+                          </span>
+                        )}
                       </div>
                     </div>
 

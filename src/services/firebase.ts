@@ -307,6 +307,7 @@ const pendingSessionUpdates = new Map<string, BillSession>();
 
 let settingsWriteTimer: ReturnType<typeof setTimeout> | null = null;
 let inFlightSettingsWrite = false;
+let inFlightSettingsWritePromise: Promise<void> | null = null;
 let pendingSettingsData: any = null;
 
 const inFlightSessionWritePromises = new Map<string, Promise<void>>();
@@ -357,40 +358,57 @@ async function executeSessionWrite(sessionId: string, throwOnError = false): Pro
   await writeTask;
 }
 
-async function executeSettingsWrite(): Promise<void> {
+async function executeSettingsWrite(throwOnError = false): Promise<void> {
   if (!pendingSettingsData) return;
   const data = pendingSettingsData;
   pendingSettingsData = null;
 
   const authUser = auth.currentUser;
   if (!isGoogleOwnerUser(authUser)) {
+    if (throwOnError) {
+      throw new Error('Akun Google belum login untuk menyimpan pengaturan ke cloud.');
+    }
     return;
   }
 
   inFlightSettingsWrite = true;
-  try {
-    const settingsRef = doc(db, SETTINGS_COLLECTION, authUser.uid);
-    await setDoc(
-      settingsRef,
-      sanitizeForFirestore({
-        userId: authUser.uid,
-        userEmail: authUser.email || undefined,
-        userDisplayName: authUser.displayName || undefined,
-        ...data,
-        updatedAt: Date.now(),
-      }),
-      { merge: true }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${SETTINGS_COLLECTION}/${authUser.uid}`);
-  } finally {
-    inFlightSettingsWrite = false;
-    if (pendingSettingsData) {
-      setTimeout(() => {
-        executeSettingsWrite();
-      }, 400);
+  const writeTask = (async () => {
+    try {
+      const settingsRef = doc(db, SETTINGS_COLLECTION, authUser.uid);
+      await withTimeout(
+        setDoc(
+          settingsRef,
+          sanitizeForFirestore({
+            userId: authUser.uid,
+            userEmail: authUser.email || undefined,
+            userDisplayName: authUser.displayName || undefined,
+            ...data,
+            updatedAt: data?.updatedAt || Date.now(),
+          }),
+          { merge: true }
+        ),
+        12000,
+        'simpan pengaturan pembayaran & QRIS'
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${SETTINGS_COLLECTION}/${authUser.uid}`);
+      if (throwOnError) {
+        throw error;
+      }
+    } finally {
+      inFlightSettingsWrite = false;
+      if (inFlightSettingsWritePromise === writeTask) {
+        inFlightSettingsWritePromise = null;
+      }
+      if (pendingSettingsData) {
+        setTimeout(() => {
+          executeSettingsWrite();
+        }, 350);
+      }
     }
-  }
+  })();
+  inFlightSettingsWritePromise = writeTask;
+  await writeTask;
 }
 
 export const FirebaseService = {
@@ -704,12 +722,12 @@ export const FirebaseService = {
     }
   },
 
-  // Save host settings to Firestore (debounced)
+  // Save host settings to Firestore (debounced or immediate with error propagation)
   async saveUserSettings(
     data: {
-      defaultQrisPayload?: string;
-      defaultQrisMerchantName?: string;
-      defaultQrisId?: string;
+      defaultQrisPayload?: string | null;
+      defaultQrisMerchantName?: string | null;
+      defaultQrisId?: string | null;
       qrisAccounts?: any[];
       bankAccounts?: BankAccount[];
       eWallets?: EWalletAccount[];
@@ -717,10 +735,17 @@ export const FirebaseService = {
       recentMembers?: string[];
       savedPersons?: any[];
       savedCircles?: any[];
+      updatedAt?: number;
     },
-    immediate = false
+    immediate = false,
+    options?: { throwOnError?: boolean }
   ): Promise<void> {
-    if (!isGoogleOwnerUser(auth.currentUser)) return;
+    if (!isGoogleOwnerUser(auth.currentUser)) {
+      if (options?.throwOnError) {
+        throw new Error('Akun Google belum login untuk sinkronisasi cloud.');
+      }
+      return;
+    }
     pendingSettingsData = { ...(pendingSettingsData || {}), ...data };
 
     if (settingsWriteTimer) {
@@ -728,8 +753,13 @@ export const FirebaseService = {
       settingsWriteTimer = null;
     }
 
-    if (immediate && !inFlightSettingsWrite) {
-      await executeSettingsWrite();
+    if (immediate) {
+      if (inFlightSettingsWritePromise) {
+        await inFlightSettingsWritePromise.catch(() => {});
+      }
+      if (pendingSettingsData) {
+        await executeSettingsWrite(Boolean(options?.throwOnError));
+      }
       return;
     }
 
@@ -738,20 +768,59 @@ export const FirebaseService = {
       if (!inFlightSettingsWrite) {
         executeSettingsWrite();
       }
-    }, 600);
+    }, 500);
   },
 
-  // Load user settings from Firestore
+  // Real-time listener for owner's settings/{uid} (QRIS catalog, bank, e-wallets, circles)
+  subscribeUserSettings(
+    userId: string,
+    callback: (settings: any | null, metadata?: { fromCache: boolean; hasPendingWrites: boolean }) => void,
+    onError?: (errorMessage: string) => void
+  ): () => void {
+    if (!userId || !isGoogleOwnerUser(auth.currentUser) || auth.currentUser.uid !== userId) {
+      return () => {};
+    }
+    try {
+      const settingsRef = doc(db, SETTINGS_COLLECTION, userId);
+      PerfProfiler.adjustListener('firestoreSnapshots', 1);
+      const unsub = onSnapshot(
+        settingsRef,
+        (snapshot) => {
+          PerfProfiler.incrementCounter('firestore_snapshot_events');
+          callback(snapshot.exists() ? snapshot.data() : null, {
+            fromCache: snapshot.metadata?.fromCache ?? false,
+            hasPendingWrites: snapshot.metadata?.hasPendingWrites ?? false,
+          });
+        },
+        (err) => {
+          const info = handleFirestoreError(err, OperationType.GET, `${SETTINGS_COLLECTION}/${userId}`);
+          onError?.(info.error);
+        }
+      );
+      return () => {
+        PerfProfiler.adjustListener('firestoreSnapshots', -1);
+        unsub();
+      };
+    } catch (err) {
+      const info = handleFirestoreError(err, OperationType.GET, `${SETTINGS_COLLECTION}/${userId}`);
+      onError?.(info.error);
+      return () => {};
+    }
+  },
+
+  // Load user settings from Firestore (fresh server-preferred read with cache fallback)
   async getUserSettings(targetUserId?: string): Promise<any | null> {
     const userId = targetUserId || (isGoogleOwnerUser(auth.currentUser) ? auth.currentUser.uid : undefined);
     if (!userId) return null;
     try {
       const settingsRef = doc(db, SETTINGS_COLLECTION, userId);
-      const snapshot = await getDoc(settingsRef);
-      if (snapshot.exists()) {
-        return snapshot.data();
+      try {
+        const serverSnap = await withTimeout(getDocFromServer(settingsRef), 6500, 'sinkron pengaturan dari server');
+        return serverSnap.exists() ? serverSnap.data() : null;
+      } catch {
+        const snapshot = await withTimeout(getDoc(settingsRef), 8000, 'muat pengaturan cloud');
+        return snapshot.exists() ? snapshot.data() : null;
       }
-      return null;
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, `${SETTINGS_COLLECTION}/${userId}`);
       return null;

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Maximize2, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
 import type { ReceiptQuad, Point2D } from '../services/receiptScannerEnhancer';
 import { validateReceiptQuad } from '../services/receiptScannerEnhancer';
@@ -40,6 +40,11 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
   const [quad, setQuad] = useState<ReceiptQuad>(initialQuad);
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    setQuad(initialQuad);
+    setDraggingCorner(null);
+  }, [initialQuad]);
 
   const validation = validateReceiptQuad(quad, imgW, imgH, { allowFullFrame: true });
   const hitRadius = Math.max(22, Math.round(Math.min(imgW, imgH) * 0.065));

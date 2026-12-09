@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   Upload,
@@ -14,7 +14,7 @@ import {
   Loader2,
   Image as ImageIcon,
 } from 'lucide-react';
-import { BillSession, Receipt, ReceiptItem, ReceiptScanMode } from '../types';
+import { BillSession, Receipt, ReceiptCharge, ReceiptItem, ReceiptScanMode } from '../types';
 import { ReceiptImageStore } from '../services/receiptImageStore';
 import {
   prepareReceiptScanDraft,
@@ -26,6 +26,12 @@ import {
 } from '../services/receiptScannerEnhancer';
 import { parseIndonesianDateTime } from '../../server/paymentHubHelpers';
 import { ReceiptCornerEditor } from './ReceiptCornerEditor';
+import {
+  computeFastContentHash,
+  PersistedReceiptOcrJob,
+  ReceiptOcrJobStatus,
+  ReceiptOcrJobStore,
+} from '../services/receiptOcrJobStore';
 
 const SCAN_MODE_OPTIONS: Array<{
   id: ReceiptScanMode;
@@ -77,6 +83,12 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   const [previewMode, setPreviewMode] = useState<'enhanced' | 'compare' | 'original'>('enhanced');
   const [compressionMetrics, setCompressionMetrics] = useState<{ originalKB: number; compressedKB: number } | null>(null);
 
+  const [ocrJobStatus, setOcrJobStatus] = useState<ReceiptOcrJobStatus | null>(null);
+  const [ocrStatusBadge, setOcrStatusBadge] = useState<string | null>(null);
+  const [scanErrorCode, setScanErrorCode] = useState<string | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState<number>(0);
+  const [cooldownSecondsLeft, setCooldownSecondsLeft] = useState<number>(0);
+
   // Pre-scan stage state (Fitur 2: Natural Language Contextual Receipt Processing)
   const [isPreScanStage, setIsPreScanStage] = useState(false);
   const [userInstructions, setUserInstructions] = useState('');
@@ -88,6 +100,99 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const prepareAbortRef = useRef<AbortController | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const inFlightScanPromiseRef = useRef<Promise<void> | null>(null);
+  const draftReceiptIdRef = useRef<string>(`rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const isMountedRef = useRef<boolean>(true);
+  const isUnloadingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    isUnloadingRef.current = false;
+    const handleUnload = () => {
+      isUnloadingRef.current = true;
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
+    const preloadTimer = window.setTimeout(() => {
+      import('./ReceiptReviewStep').catch(() => {});
+    }, 350);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
+      window.clearTimeout(preloadTimer);
+      isMountedRef.current = false;
+      prepareAbortRef.current?.abort();
+      scanAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Cooldown countdown ticker (for 429 / daily quota cooldown feedback)
+  useEffect(() => {
+    if (!cooldownUntil || cooldownUntil <= Date.now()) {
+      setCooldownSecondsLeft(0);
+      return;
+    }
+    const updateTick = () => {
+      const rem = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setCooldownSecondsLeft(rem);
+    };
+    updateTick();
+    const id = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldownUntil]);
+
+  // Recover persisted OCR job & photo after page reload / navigation back
+  useEffect(() => {
+    const recovered = ReceiptOcrJobStore.recoverAfterReload(session.id, receiptNumber);
+    if (!recovered) return;
+
+    let cancelled = false;
+    draftReceiptIdRef.current = recovered.draftReceiptId || draftReceiptIdRef.current;
+    setOcrJobStatus(recovered.status);
+    setScanErrorCode(recovered.errorCode || null);
+    if (recovered.errorMessage) setScanError(recovered.errorMessage);
+    if (recovered.cooldownUntil && recovered.cooldownUntil > Date.now()) {
+      setCooldownUntil(recovered.cooldownUntil);
+    }
+
+    if (recovered.draftReceiptId) {
+      Promise.all([
+        ReceiptImageStore.getReceiptImageDataUrl(recovered.draftReceiptId).catch(() => null),
+        ReceiptImageStore.getOriginalReceiptImageDataUrl(recovered.draftReceiptId).catch(() => null),
+      ]).then(([savedPrimary, savedOriginal]) => {
+        if (cancelled || !isMountedRef.current) return;
+        const primaryUrl = savedPrimary || savedOriginal;
+        if (primaryUrl) {
+          setPreviewImage(primaryUrl);
+          setIsPreScanStage(true);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, receiptNumber]);
+
+  const persistDraftPhotoLocally = async (
+    targetReceiptId: string,
+    result: ReceiptScanProcessResult | null,
+    fallbackUrl: string | null
+  ) => {
+    try {
+      if (result) {
+        await ReceiptImageStore.saveOriginalReceiptImage(targetReceiptId, result.originalBlob).catch(() => {});
+        await ReceiptImageStore.saveReceiptImage(targetReceiptId, result.primaryBlob).catch(() => {});
+      } else if (fallbackUrl) {
+        await ReceiptImageStore.saveOriginalReceiptImage(targetReceiptId, fallbackUrl).catch(() => {});
+        await ReceiptImageStore.saveReceiptImage(targetReceiptId, fallbackUrl).catch(() => {});
+      }
+    } catch {
+      // Ignore IndexedDB transient failures
+    }
+  };
 
   const rerenderFromDraft = async (
     draft: ReceiptScanDraft,
@@ -108,20 +213,39 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         originalKB: originalKB ?? prev?.originalKB ?? Math.max(1, Math.round(draft.originalSizeBytes / 1024)),
         compressedKB: Math.max(1, Math.round(result.primarySizeBytes / 1024)),
       }));
+      // Save photo eagerly so it survives reload or Gemini errors
+      void persistDraftPhotoLocally(draftReceiptIdRef.current, result, result.primaryDataUrl);
       return result;
     } finally {
       setIsRenderingPreview(false);
     }
   };
 
-  // Called when user selects or captures a photo: prepares interactive draft + default Enhanced Color preview
+  // Called when user selects or captures a photo: prepares interactive draft locally (0 Gemini quota consumed)
   const handleSelectImage = async (file: File) => {
+    prepareAbortRef.current?.abort();
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    prepareAbortRef.current = controller;
+
+    const freshReceiptId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    draftReceiptIdRef.current = freshReceiptId;
+    setScanError(null);
+    setScanErrorCode(null);
+    setOcrJobStatus(null);
+    setOcrStatusBadge(null);
+
     try {
-      setScanError(null);
       setIsPreparingScan(true);
       setIsEditingCorners(false);
       const originalKB = Math.max(1, Math.round(file.size / 1024));
-      const draft = await prepareReceiptScanDraft(file);
+      // Local Web Worker contour detection consumes 0 Gemini API quota, reserving quota 100% for OCR
+      const draft = await prepareReceiptScanDraft(file, {
+        signal: controller.signal,
+        enableAiDetection: false,
+      });
+      if (controller.signal.aborted) return;
+
       const defaultMode: ReceiptScanMode = 'enhanced_color';
       const defaultQuad = draft.detectedQuad;
       setScanDraft(draft);
@@ -129,11 +253,16 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       setActiveQuad(defaultQuad);
       setHasCustomQuad(false);
       await rerenderFromDraft(draft, defaultMode, defaultQuad, originalKB);
-      setIsPreScanStage(true);
+      if (!controller.signal.aborted) {
+        setIsPreScanStage(true);
+      }
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       setScanError(err?.message || 'Gagal memuat gambar struk.');
     } finally {
-      setIsPreparingScan(false);
+      if (prepareAbortRef.current === controller) {
+        setIsPreparingScan(false);
+      }
     }
   };
 
@@ -178,19 +307,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
   const persistReceiptImageIfAvailable = async (targetReceiptId: string): Promise<boolean> => {
     if (!scanProcessResult && !previewImage) return false;
-    if (scanProcessResult) {
-      await ReceiptImageStore.saveOriginalReceiptImage(
-        targetReceiptId,
-        scanProcessResult.originalBlob
-      ).catch(() => {});
-      await ReceiptImageStore.saveReceiptImage(
-        targetReceiptId,
-        scanProcessResult.primaryBlob
-      ).catch(() => {});
-    } else if (previewImage) {
-      await ReceiptImageStore.saveOriginalReceiptImage(targetReceiptId, previewImage).catch(() => {});
-      await ReceiptImageStore.saveReceiptImage(targetReceiptId, previewImage).catch(() => {});
-    }
+    await persistDraftPhotoLocally(targetReceiptId, scanProcessResult, previewImage);
 
     await Promise.race([
       import('../services/paymentHubService')
@@ -210,203 +327,499 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     return true;
   };
 
-  // Triggered when user clicks "Process Receipt" / "Proses Struk dengan AI"
+  const buildAndCompleteReceipt = async (payload: {
+    merchantName?: string;
+    date?: string;
+    currency?: string;
+    paymentMethod?: string;
+    items: ReceiptItem[];
+    charges?: ReceiptCharge[];
+    subtotal?: number;
+    tax?: number;
+    serviceCharge?: number;
+    discount?: number;
+    additionalFees?: number;
+    grandTotal?: number;
+    fieldsToVerify?: string[];
+    appliedInterpretations?: string[];
+    unresolvedAmbiguities?: string[];
+    validationWarnings?: string[];
+  }) => {
+    const detectedMerchant = (payload.merchantName || '').trim();
+    const isGeneric =
+      !detectedMerchant ||
+      detectedMerchant.toLowerCase() === 'resto / merchant' ||
+      detectedMerchant.toLowerCase() === 'merchant' ||
+      detectedMerchant.toLowerCase() === 'resto';
+    const finalMerchantName = isGeneric ? 'Resto / Merchant' : detectedMerchant;
+    const receiptLabel = isGeneric ? `Struk #${receiptNumber}` : detectedMerchant;
+
+    const targetReceiptId = draftReceiptIdRef.current || `rec_${Date.now()}`;
+    await persistReceiptImageIfAvailable(targetReceiptId);
+
+    const parsedReceiptDate =
+      typeof payload.date === 'string' && payload.date.trim()
+        ? parseIndonesianDateTime(payload.date).calendarDateIso || payload.date.trim()
+        : '';
+    const fallbackDate =
+      session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+
+    const subtotal =
+      payload.subtotal ?? payload.items.reduce((acc, itm) => acc + (itm.totalPrice || 0), 0);
+    const tax = payload.tax || 0;
+    const serviceCharge = payload.serviceCharge || 0;
+    const discount = payload.discount || 0;
+    const additionalFees = payload.additionalFees || 0;
+    const grandTotal =
+      payload.grandTotal ?? Math.max(0, subtotal + tax + serviceCharge + additionalFees - discount);
+
+    const hasAiInterpretationData = Boolean(
+      (payload.appliedInterpretations && payload.appliedInterpretations.length > 0) ||
+        (payload.unresolvedAmbiguities && payload.unresolvedAmbiguities.length > 0) ||
+        (payload.validationWarnings && payload.validationWarnings.length > 0) ||
+        (payload.fieldsToVerify && payload.fieldsToVerify.length > 0)
+    );
+
+    const newReceipt: Receipt = {
+      id: targetReceiptId,
+      name: receiptLabel,
+      merchantName: finalMerchantName,
+      date: parsedReceiptDate || fallbackDate,
+      currency: session.currency || 'IDR',
+      ...(payload.paymentMethod ? { paymentMethod: payload.paymentMethod } : {}),
+      hasReceiptImage: Boolean(previewImage || scanProcessResult),
+      scanImageStatus: scanProcessResult?.status || 'original_fallback',
+      scanMode: scanProcessResult?.scanMode || scanMode,
+      items: payload.items,
+      subtotal,
+      tax,
+      serviceCharge,
+      discount,
+      additionalFees,
+      charges: payload.charges || [],
+      userContext: userInstructions.trim() || undefined,
+      ...(hasAiInterpretationData
+        ? {
+            aiInterpretations: {
+              appliedInterpretations: payload.appliedInterpretations,
+              unresolvedAmbiguities: payload.unresolvedAmbiguities,
+              validationWarnings: payload.validationWarnings,
+              fieldsToVerify: payload.fieldsToVerify,
+            },
+          }
+        : {}),
+      grandTotal,
+      feeDistribution: 'proportional',
+      discountDistribution: 'proportional',
+    };
+
+    ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
+    setOcrJobStatus('completed');
+    setIsPreScanStage(false);
+    onReceiptReady(newReceipt);
+  };
+
+  // Triggered when user clicks "Simpan & Proses Struk" or "Coba Lagi"
+  // AI-only single-flight flow: server handles bounded primary backoff+jitter and automatic alternative AI model fallback.
   const handleExecuteScan = async () => {
     if (!previewImage) return;
-
-    try {
-      setIsScanning(true);
-      setScanError(null);
-      setScanStepMessage('Gemini AI sedang membaca menu, mendeteksi semua biaya, dan menerapkan instruksi Anda...');
-
-      const callScanEndpoint = async () => {
-        let response: Response | null = null;
-        let lastFetchErr: any = null;
-
-        // Resilient fetch with automatic single retry for transient socket drops
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 85000);
-
-          try {
-            if (attempt > 1) {
-              setScanStepMessage('Menghubungkan ulang ke server (percobaan 2)...');
-              await new Promise((r) => setTimeout(r, 1200));
-            }
-
-            response = await fetch('/api/scan-receipt', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                imageBase64: previewImage,
-                mimeType: 'image/jpeg',
-                userInstructions: userInstructions.trim() || undefined,
-              }),
-              signal: controller.signal,
-            });
-
-            clearTimeout(timeoutId);
-            if (response) {
-              break;
-            }
-          } catch (fetchErr: any) {
-            clearTimeout(timeoutId);
-            lastFetchErr = fetchErr;
-            if (fetchErr?.name === 'AbortError') {
-              break;
-            }
-            console.warn(`Scan fetch attempt ${attempt} warning:`, fetchErr);
-          }
-        }
-
-        if (!response) {
-          if (lastFetchErr?.name === 'AbortError') {
-            throw new Error('Waktu tunggu pemrosesan struk habis. Silakan klik "Coba Scan Ulang" atau gunakan opsi Tempel Teks / Input Manual.');
-          }
-          throw new Error('Koneksi terputus saat mengunggah struk. Silakan klik "Coba Scan Ulang" di bawah atau gunakan opsi Tempel Teks / Manual.');
-        }
-
-        const responseText = await response.text();
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(responseText);
-        } catch {
-          if (response.status === 413) {
-            throw new Error('Ukuran foto struk terlalu besar. Silakan pilih foto lain atau gunakan Input Teks / Manual.');
-          }
-          if (response.status === 504 || response.status === 502) {
-            throw new Error('Waktu tunggu koneksi server habis saat memproses struk. Silakan coba scan ulang.');
-          }
-          throw new Error('Server mengembalikan respons yang tidak terduga. Silakan coba scan ulang atau gunakan Fallback Input Teks.');
-        }
-        return { response, result: parsed };
-      };
-
-      let { response, result } = await callScanEndpoint();
-
-      // If upstream Gemini returned a transient 503/429/timeout error, perform one cooled-down retry automatically
-      if (
-        (!response.ok || !result?.success) &&
-        result?.retryable === true &&
-        (result?.errorCode === 'overloaded' ||
-          result?.errorCode === 'rate_limited' ||
-          result?.errorCode === 'timeout' ||
-          result?.errorCode === 'network_error')
-      ) {
-        const waitMs = Math.min(5000, Math.max(2500, Number(result?.retryAfterMs) || 3000));
-        const waitSec = Math.max(2, Math.round(waitMs / 1000));
-        setScanStepMessage(
-          `Layanan AI Gemini sedang padat sementara, mencoba ulang otomatis dalam ${waitSec} detik...`
-        );
-        await new Promise((r) => setTimeout(r, waitMs));
-        setScanStepMessage('Mengirim ulang foto struk ke layanan AI Gemini...');
-        ({ response, result } = await callScanEndpoint());
-      }
-
-      if (!response.ok || !result?.success) {
-        throw new Error(result?.error || 'Gagal memproses struk belanja.');
-      }
-
-      setScanStepMessage('Struk terdeteksi! Mengisi nama merchant, rincian biaya, dan pesanan...');
-
-      const data = result.data;
-
-      // Transform extracted items into internal Receipt structure
-      const items: ReceiptItem[] = (data.items || []).map((itm: any, index: number) => ({
-        id: `item_${Date.now()}_${index}`,
-        name: itm.name || `Item #${index + 1}`,
-        quantity: itm.quantity || 1,
-        unitPrice: itm.unitPrice || Math.round((itm.totalPrice || 0) / (itm.quantity || 1)),
-        totalPrice: itm.totalPrice || (itm.quantity || 1) * (itm.unitPrice || 0),
-        allocations: [],
-        confidence: itm.confidence || 'high',
-      }));
-
-      if (items.length === 0) {
-        if ((data.grandTotal && data.grandTotal > 0) || (data.subtotal && data.subtotal > 0)) {
-          const totalVal = data.grandTotal || data.subtotal;
-          items.push({
-            id: `item_${Date.now()}_0`,
-            name: 'Total Belanja Struk',
-            quantity: 1,
-            unitPrice: totalVal,
-            totalPrice: totalVal,
-            allocations: [],
-            confidence: 'medium',
-          });
-        } else {
-          throw new Error(
-            'Teks atau menu pada struk tidak terbaca jelas. Pastikan foto tegak, tidak blur, atau silakan gunakan opsi "Tempel Teks" / "Isi Manual" di bawah.'
-          );
-        }
-      }
-
-      const subtotal =
-        data.subtotal || items.reduce((acc, itm) => acc + itm.totalPrice, 0);
-      const tax = data.tax || 0;
-      const serviceCharge = data.serviceCharge || 0;
-      const discount = data.discount || 0;
-      const additionalFees = data.additionalFees || 0;
-      const grandTotal =
-        data.grandTotal || subtotal + tax + serviceCharge + additionalFees - discount;
-
-      const detectedMerchant = (data.merchantName || '').trim();
-      const isGeneric =
-        !detectedMerchant ||
-        detectedMerchant.toLowerCase() === 'resto / merchant' ||
-        detectedMerchant.toLowerCase() === 'merchant' ||
-        detectedMerchant.toLowerCase() === 'resto';
-      const finalMerchantName = isGeneric ? 'Resto / Merchant' : detectedMerchant;
-      const receiptLabel = isGeneric ? `Struk #${receiptNumber}` : detectedMerchant;
-
-      const newReceiptId = `rec_${Date.now()}`;
-      await persistReceiptImageIfAvailable(newReceiptId);
-
-      const parsedReceiptDate =
-        typeof data.date === 'string' && data.date.trim()
-          ? parseIndonesianDateTime(data.date).calendarDateIso || data.date.trim()
-          : '';
-      const fallbackDate =
-        session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-
-      const newReceipt: Receipt = {
-        id: newReceiptId,
-        name: receiptLabel,
-        merchantName: finalMerchantName,
-        date: parsedReceiptDate || fallbackDate,
-        currency: session.currency || 'IDR',
-        hasReceiptImage: true,
-        scanImageStatus: scanProcessResult?.status || 'original_fallback',
-        scanMode: scanProcessResult?.scanMode || scanMode,
-        items,
-        subtotal,
-        tax,
-        serviceCharge,
-        discount,
-        additionalFees,
-        charges: data.charges || [],
-        userContext: userInstructions.trim() || undefined,
-        aiInterpretations: {
-          appliedInterpretations: data.appliedInterpretations,
-          unresolvedAmbiguities: data.unresolvedAmbiguities,
-          validationWarnings: data.validationWarnings,
-        },
-        grandTotal,
-        feeDistribution: 'proportional',
-        discountDistribution: 'proportional',
-      };
-
-      setIsPreScanStage(false);
-      onReceiptReady(newReceipt);
-    } catch (err: any) {
-      console.warn('Scan notice:', err?.message || err);
-      setScanError(
-        err?.message ||
-          'Struk belum berhasil terbaca secara otomatis. Jangan khawatir! Anda bisa mencoba scan ulang, tempel teks dari chat/e-receipt, atau input menu langsung.'
-      );
-    } finally {
-      setIsScanning(false);
+    if (inFlightScanPromiseRef.current) {
+      return inFlightScanPromiseRef.current;
     }
+
+    const runPromise = (async () => {
+      const controller = new AbortController();
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = controller;
+
+      const targetReceiptId = draftReceiptIdRef.current || `rec_${Date.now()}`;
+      draftReceiptIdRef.current = targetReceiptId;
+      const imageHash = computeFastContentHash(previewImage);
+      const instrTrimmed = userInstructions.trim();
+      const instrHash = computeFastContentHash(instrTrimmed.toLowerCase());
+
+      const saveJobSnapshot = (patch: Partial<PersistedReceiptOcrJob>) => {
+        const current = ReceiptOcrJobStore.getJob(session.id, receiptNumber);
+        const now = Date.now();
+        const nextJob: PersistedReceiptOcrJob = {
+          jobId: current?.jobId || `ocr_${targetReceiptId}`,
+          sessionId: session.id,
+          receiptNumber,
+          draftReceiptId: targetReceiptId,
+          scanMode: scanProcessResult?.scanMode || scanMode,
+          scanImageStatus: scanProcessResult?.status || 'original_fallback',
+          status: 'queued',
+          attempts: current?.attempts ?? 0,
+          createdAt: current?.createdAt ?? now,
+          ...current,
+          ...patch,
+          imageHash,
+          instructionsHash: instrHash,
+          updatedAt: now,
+        };
+        ReceiptOcrJobStore.saveJob(nextJob);
+      };
+
+      const markAiFailure = (params: {
+        error: string;
+        errorCode: string;
+        upstreamStatus?: number | null;
+        retryable?: boolean;
+        isDailyQuotaExhausted?: boolean;
+        cooldownMs?: number;
+        activeModel?: string;
+      }) => {
+        const until =
+          params.cooldownMs && params.cooldownMs > 0 ? Date.now() + params.cooldownMs : undefined;
+        if (until) {
+          setCooldownUntil(until);
+        }
+        setOcrJobStatus('failed');
+        setOcrStatusBadge('Pembacaan AI Terkendala');
+        setScanErrorCode(params.errorCode);
+        setScanError(params.error);
+        saveJobSnapshot({
+          status: 'failed',
+          errorCode: params.errorCode,
+          errorMessage: params.error,
+          retryable: params.retryable ?? true,
+          isDailyQuotaExhausted: params.isDailyQuotaExhausted,
+          upstreamStatus: params.upstreamStatus ?? undefined,
+          cooldownUntil: until,
+          activeModel: params.activeModel,
+        });
+      };
+
+      try {
+        setIsScanning(true);
+        setScanError(null);
+        setScanErrorCode(null);
+        setOcrJobStatus('queued');
+        setOcrStatusBadge('Menyimpan Foto & Antrean AI');
+        setScanStepMessage('Menyimpan foto struk ke perangkat agar aman...');
+
+        // 1. Save photo locally BEFORE calling AI so failures/reloads never lose it
+        await persistDraftPhotoLocally(targetReceiptId, scanProcessResult, previewImage);
+        if (controller.signal.aborted) return;
+
+        // 2. Check idempotent hash cache (0 AI requests when identical receipt + instructions)
+        const cached = ReceiptOcrJobStore.getCachedOcrResult(imageHash, instrTrimmed);
+        if (cached && cached.items && cached.items.length > 0) {
+          setOcrJobStatus('completed');
+          setOcrStatusBadge('Hasil AI Tersimpan');
+          setScanStepMessage('Memuat hasil analisis AI yang sudah tersimpan...');
+          await buildAndCompleteReceipt(cached);
+          return;
+        }
+
+        // 3. Respect active quota/rate-limit cooldown or offline state without losing photo
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (isOffline) {
+          markAiFailure({
+            error:
+              'Koneksi internet perangkat terputus. Sambungkan kembali internet lalu tekan Coba Lagi, atau gunakan Tempel Teks / Isi Manual.',
+            errorCode: 'network_error',
+            retryable: true,
+          });
+          return;
+        }
+        if (cooldownUntil > Date.now()) {
+          const remSec = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
+          markAiFailure({
+            error: `Jeda batas permintaan AI masih aktif (${remSec} detik tersisa). Foto struk tetap aman — silakan tunggu sebentar lalu tekan Coba Lagi.`,
+            errorCode: scanErrorCode || 'rate_limited',
+            retryable: true,
+          });
+          return;
+        }
+
+        // 4. AI-Only Tiered OCR via single server call (Primary backoff+jitter -> Alternative AI models)
+        setOcrJobStatus('analyzing');
+        setOcrStatusBadge('AI OCR • Model Utama');
+        setScanStepMessage('Membaca menu, nominal, pajak, dan rincian struk dengan AI...');
+        saveJobSnapshot({ status: 'analyzing', attempts: 1, activeModel: 'gemini-4-hydrogen' });
+
+        const reqController = new AbortController();
+        const timer = window.setTimeout(
+          () => reqController.abort(new Error('Client OCR timeout')),
+          55000
+        );
+        const onOuter = () => reqController.abort(controller.signal.reason);
+        controller.signal.addEventListener('abort', onOuter, { once: true });
+
+        let result: any;
+        try {
+          const resp = await fetch('/api/scan-receipt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: previewImage,
+              mimeType: 'image/jpeg',
+              userInstructions: instrTrimmed || undefined,
+              streamProgress: true,
+            }),
+            signal: reqController.signal,
+          });
+
+          const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('application/x-ndjson') && resp.body) {
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let finalOutcome: { httpStatus: number; json: any } | null = null;
+
+            const processLine = (line: string) => {
+              const trimmed = line.trim();
+              if (!trimmed) return;
+              let ev: any = null;
+              try {
+                ev = JSON.parse(trimmed);
+              } catch {
+                return;
+              }
+              if (!isMountedRef.current || controller.signal.aborted) return;
+              if (ev.type === 'status') {
+                if (ev.phase === 'alternative_model') {
+                  setOcrJobStatus('switching_model');
+                  setOcrStatusBadge(
+                    ev.model ? `Model AI Alternatif • ${ev.model}` : 'Model AI Alternatif'
+                  );
+                  setScanStepMessage(
+                    'Model utama sedang terkendala. Mengalihkan pembacaan ke model AI alternatif...'
+                  );
+                  saveJobSnapshot({
+                    status: 'switching_model',
+                    activeModel: ev.model,
+                    attempts: Math.max(1, Number(ev.attempt) || 1),
+                  });
+                } else if (ev.phase === 'retrying_primary') {
+                  setOcrJobStatus('retrying');
+                  setOcrStatusBadge(
+                    ev.model ? `Mencoba Ulang • ${ev.model}` : 'Mencoba Ulang Model AI Utama'
+                  );
+                  setScanStepMessage(
+                    'Layanan AI utama sibuk sementara — mencoba ulang otomatis sebelum beralih ke model alternatif...'
+                  );
+                  saveJobSnapshot({
+                    status: 'retrying',
+                    activeModel: ev.model,
+                    attempts: Math.max(2, Number(ev.attempt) || 2),
+                  });
+                } else {
+                  setOcrJobStatus('analyzing');
+                  setOcrStatusBadge(ev.model ? `AI OCR • ${ev.model}` : 'AI OCR');
+                  setScanStepMessage('Membaca menu, nominal, pajak, dan rincian struk dengan AI...');
+                }
+              } else if (ev.type === 'result') {
+                finalOutcome = {
+                  httpStatus: Number(ev.httpStatus) || resp.status,
+                  json: ev.body,
+                };
+              }
+            };
+
+            while (true) {
+              const { value, done } = await reader.read();
+              if (value) {
+                buffer += decoder.decode(value, { stream: !done });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() ?? '';
+                for (const l of lines) {
+                  processLine(l);
+                }
+              }
+              if (done) {
+                if (buffer.trim()) {
+                  processLine(buffer);
+                }
+                break;
+              }
+            }
+
+            if (finalOutcome && finalOutcome.json) {
+              result = {
+                ok:
+                  finalOutcome.httpStatus >= 200 &&
+                  finalOutcome.httpStatus < 300 &&
+                  finalOutcome.json?.success === true,
+                status: finalOutcome.httpStatus,
+                ...finalOutcome.json,
+              };
+            } else {
+              result = {
+                ok: false,
+                status: resp.status || 500,
+                errorCode: 'invalid_json',
+                retryable: true,
+                isDailyQuotaExhausted: false,
+                error:
+                  'Stream pembacaan AI terhenti sebelum hasil selesai. Foto tetap tersimpan — tekan Coba Lagi.',
+              };
+            }
+          } else {
+            const text = await resp.text();
+            let json: any = null;
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+            if (!json) {
+              result = {
+                ok: false,
+                status: resp.status,
+                errorCode:
+                  resp.status === 413
+                    ? 'invalid_request'
+                    : resp.status >= 500
+                      ? 'server_error'
+                      : 'invalid_json',
+                retryable: resp.status >= 500,
+                isDailyQuotaExhausted: false,
+                error:
+                  resp.status === 413
+                    ? 'Ukuran foto struk melebihi batas server.'
+                    : `Server mengembalikan respons tidak valid (HTTP ${resp.status}).`,
+              };
+            } else {
+              result = {
+                ok: resp.ok && json?.success === true,
+                status: resp.status,
+                ...json,
+              };
+            }
+          }
+        } catch (err: any) {
+          if (controller.signal.aborted) throw err;
+          const isTimeout =
+            err?.name === 'AbortError' ||
+            String(err?.message || '').toLowerCase().includes('timeout');
+          result = {
+            ok: false,
+            status: 0,
+            errorCode: isTimeout ? 'timeout' : 'network_error',
+            retryable: true,
+            isDailyQuotaExhausted: false,
+            error: isTimeout
+              ? 'Seluruh percobaan AI melewati batas waktu tunggu (Timeout). Foto tetap tersimpan — tekan Coba Lagi atau gunakan Input Manual.'
+              : 'Koneksi ke server terputus saat memindai struk. Periksa koneksi lalu tekan Coba Lagi.',
+          };
+        } finally {
+          window.clearTimeout(timer);
+          controller.signal.removeEventListener('abort', onOuter);
+        }
+
+        if (controller.signal.aborted || isUnloadingRef.current) return;
+
+        if (result.ok && result.data) {
+          const data = result.data;
+          const items: ReceiptItem[] = (data.items || []).map((itm: any, index: number) => ({
+            id: `item_${Date.now()}_${index}`,
+            name: itm.name || `Item #${index + 1}`,
+            quantity: itm.quantity || 1,
+            unitPrice: itm.unitPrice || Math.round((itm.totalPrice || 0) / (itm.quantity || 1)),
+            totalPrice: itm.totalPrice || (itm.quantity || 1) * (itm.unitPrice || 0),
+            allocations: [],
+            confidence: itm.confidence || 'medium',
+          }));
+
+          if (
+            items.length === 0 &&
+            ((data.grandTotal && data.grandTotal > 0) || (data.subtotal && data.subtotal > 0))
+          ) {
+            const totalVal = data.grandTotal || data.subtotal;
+            items.push({
+              id: `item_${Date.now()}_0`,
+              name: 'Total Belanja Struk',
+              quantity: 1,
+              unitPrice: totalVal,
+              totalPrice: totalVal,
+              allocations: [],
+              confidence: 'low',
+            });
+          }
+
+          if (items.length > 0) {
+            const payloadToCache = {
+              merchantName: data.merchantName,
+              date: data.date,
+              currency: data.currency,
+              paymentMethod: data.paymentMethod,
+              items,
+              charges: data.charges || [],
+              subtotal: data.subtotal,
+              tax: data.tax,
+              serviceCharge: data.serviceCharge,
+              discount: data.discount,
+              additionalFees: data.additionalFees,
+              grandTotal: data.grandTotal,
+              fieldsToVerify: data.fieldsToVerify,
+              appliedInterpretations: data.appliedInterpretations,
+              unresolvedAmbiguities: data.unresolvedAmbiguities,
+              validationWarnings: data.validationWarnings,
+              modelUsed: result.model,
+            };
+            ReceiptOcrJobStore.saveCachedOcrResult(imageHash, instrTrimmed, payloadToCache);
+            setScanStepMessage('Struk berhasil dibaca AI! Menyiapkan form review...');
+            await buildAndCompleteReceipt(payloadToCache);
+            return;
+          }
+
+          markAiFailure({
+            error:
+              'AI tidak menemukan baris menu maupun nominal yang terbaca pada foto struk ini. Pastikan foto jelas lalu tekan Coba Lagi atau gunakan Input Manual / Tempel Teks.',
+            errorCode: 'empty_items',
+            retryable: true,
+            activeModel: result.model,
+          });
+          return;
+        }
+
+        // Compute bounded cooldown when upstream reports quota exhaustion or rate limit
+        let cooldownMs = 0;
+        if (result.isDailyQuotaExhausted || result.errorCode === 'quota_exhausted') {
+          cooldownMs = Math.max(
+            30_000,
+            Math.min(180_000, Number(result.cooldownRemainingMs) || 60_000)
+          );
+        } else if (result.errorCode === 'rate_limited' && result.retryAfterMs) {
+          cooldownMs = Math.min(30_000, Math.max(3000, Number(result.retryAfterMs)));
+        }
+
+        markAiFailure({
+          error:
+            result.error ||
+            'Seluruh model AI belum berhasil membaca struk saat ini. Foto tetap tersimpan — tekan Coba Lagi atau gunakan Input Manual / Tempel Teks.',
+          errorCode: result.errorCode || 'unknown',
+          upstreamStatus: result.upstreamStatus ?? result.status,
+          retryable: result.retryable ?? true,
+          isDailyQuotaExhausted: Boolean(result.isDailyQuotaExhausted),
+          cooldownMs,
+        });
+      } catch (err: any) {
+        if (controller.signal.aborted || isUnloadingRef.current || err?.name === 'AbortError') {
+          return;
+        }
+        markAiFailure({
+          error:
+            err?.message ||
+            'Terjadi kendala saat memindai struk dengan AI. Foto tetap tersimpan — silakan tekan Coba Lagi.',
+          errorCode: 'unknown',
+          retryable: true,
+        });
+      } finally {
+        if (isMountedRef.current) {
+          setIsScanning(false);
+        }
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null;
+        }
+        inFlightScanPromiseRef.current = null;
+      }
+    })();
+
+    inFlightScanPromiseRef.current = runPromise;
+    return runPromise;
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -496,7 +909,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     const fallbackDate =
       session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 
-    const newReceiptId = `rec_${Date.now()}`;
+    const newReceiptId = draftReceiptIdRef.current || `rec_${Date.now()}`;
     const hasAttachedImage = await persistReceiptImageIfAvailable(newReceiptId);
 
     const newReceipt: Receipt = {
@@ -523,6 +936,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       discountDistribution: 'proportional',
     };
 
+    ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
     setShowPasteModal(false);
     setIsPreScanStage(false);
     onReceiptReady(newReceipt);
@@ -533,7 +947,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     const defaultLabel = `Struk #${receiptNumber}`;
     const fallbackDate =
       session.date?.trim() || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-    const newReceiptId = `rec_${Date.now()}`;
+    const newReceiptId = draftReceiptIdRef.current || `rec_${Date.now()}`;
     const hasAttachedImage = await persistReceiptImageIfAvailable(newReceiptId);
 
     const emptyReceipt: Receipt = {
@@ -569,6 +983,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       discountDistribution: 'proportional',
     };
 
+    ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
     setIsPreScanStage(false);
     onReceiptReady(emptyReceipt);
   };
@@ -626,12 +1041,24 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto border border-indigo-500/30">
             <Sparkles className="w-7 h-7 animate-spin" />
           </div>
-          <div>
-            <h3 className="text-lg font-bold">Memindai Struk dengan Gemini AI</h3>
+          <div className="space-y-1.5">
+            {ocrStatusBadge && (
+              <span
+                data-ocr-status={ocrJobStatus || 'analyzing'}
+                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-200 border border-indigo-400/30"
+              >
+                {ocrStatusBadge}
+              </span>
+            )}
+            <h3 className="text-lg font-bold">
+              {ocrJobStatus === 'switching_model'
+                ? 'Mencoba model AI alternatif'
+                : 'Membaca struk dengan AI'}
+            </h3>
             <p className="text-xs text-slate-300 mt-1">{scanStepMessage}</p>
             {compressionMetrics && (
               <div className="inline-flex items-center gap-1.5 mt-3 px-2.5 py-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full text-[11px] font-medium">
-                <span>⚡ Auto-compressed: {compressionMetrics.originalKB} KB → {compressionMetrics.compressedKB} KB</span>
+                <span>Foto Struk Tersimpan Aman: {compressionMetrics.compressedKB} KB</span>
               </div>
             )}
           </div>
@@ -641,39 +1068,55 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
         </div>
       ) : null}
 
-      {/* Error state card with MULTIPLE fallbacks */}
+      {/* Error state card with accurate diagnosis & retry/manual actions */}
       {scanError && !isScanning && (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-4 shadow-xs">
+        <div
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-4 shadow-xs"
+          data-ocr-status={ocrJobStatus || 'failed'}
+          data-ocr-error-code={scanErrorCode || 'unknown'}
+        >
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
               <AlertCircle className="w-5 h-5" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-sm font-bold text-rose-900">Pembacaan Struk Terkendala</h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-rose-900">Pembacaan Struk Terkendala</h3>
+                {previewImage && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                    Foto Struk Tetap Tersimpan
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-rose-700 leading-relaxed">{scanError}</p>
             </div>
           </div>
 
           <div className="bg-white/80 rounded-xl p-3 border border-rose-200 space-y-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-              Pilihan Solusi Cepat (Fallback):
+              Pilihan Solusi Cepat (Foto Tetap Tersimpan):
             </div>
             <div className="flex flex-wrap gap-2">
               {previewImage && (
                 <button
                   type="button"
-                  onClick={handleExecuteScan}
-                  className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                  disabled={cooldownSecondsLeft > 0 || isScanning}
+                  onClick={() => handleExecuteScan()}
+                  className="px-3 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>1. Coba Scan Ulang</span>
+                  <span>
+                    {cooldownSecondsLeft > 0
+                      ? `Coba Lagi (${cooldownSecondsLeft}s)`
+                      : '1. Coba Lagi'}
+                  </span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => setShowPasteModal(true)}
-                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Clipboard className="w-3.5 h-3.5" />
                 <span>2. Tempel Teks / Chat WA</span>
@@ -682,7 +1125,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               <button
                 type="button"
                 onClick={handleManualEntry}
-                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>3. Isi Manual</span>
@@ -906,9 +1349,22 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   </div>
                 )}
 
+                {scanDraft?.aiQualityIssues?.hasFingerCoveringText && (
+                  <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>
+                      {scanDraft.aiQualityIssues.occludedTextWarning ||
+                        'Sebagian tulisan struk terlihat tertutup jari/objek. Sistem tidak dapat menebak tulisan yang tertutup; periksa total akhir atau foto ulang bila angka penting terhalang.'}
+                    </span>
+                  </div>
+                )}
+
                 {scanDraft && !scanDraft.detectedQuad && !scanDraft.isAlreadyTightFrame && !hasCustomQuad && (
                   <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                    <span>Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.</span>
+                    <span>
+                      {scanDraft.lowConfidenceWarning ||
+                        'Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.'}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setIsEditingCorners(true)}
@@ -967,6 +1423,9 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             <button
               type="button"
               onClick={() => {
+                prepareAbortRef.current?.abort();
+                scanAbortRef.current?.abort();
+                ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
                 setIsPreScanStage(false);
                 setIsEditingCorners(false);
                 setPreviewImage(null);
@@ -974,6 +1433,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 setScanProcessResult(null);
                 setActiveQuad(null);
                 setHasCustomQuad(false);
+                setScanError(null);
+                setOcrJobStatus(null);
               }}
               className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
@@ -983,8 +1444,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
             <button
               type="button"
-              disabled={isRenderingPreview}
-              onClick={handleExecuteScan}
+              disabled={isRenderingPreview || isScanning}
+              onClick={() => handleExecuteScan()}
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />

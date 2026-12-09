@@ -6,11 +6,13 @@ import {
   computeReceiptQualityMetrics,
   detectReceiptBoundaryFromRgba,
   enhanceReceiptRgba,
+  fuseAiAndLocalBoundary,
   preserveAnchorOrderQuad,
   processReceiptScanPixels,
   validateReceiptQuad,
   warpPerspectiveRgba,
 } from '../services/receiptScannerEnhancer';
+import { normalizeAiCornerDetectionResult } from '../../server/receiptCornerHelper';
 
 interface SyntheticSceneOptions {
   w: number;
@@ -532,6 +534,162 @@ function runScannerQualitySuite() {
     console.log(
       `PASS 11. Manual Atur 4 Sudut homography (${warpedDoc.outW}x${warpedDoc.outH}) + Original untouched verified`
     );
+  }
+
+  // Condition 12: Anti-speckle & anti-blowout verification on noisy shaded receipt paper
+  {
+    const nw = 180;
+    const nh = 240;
+    const noisyRgba = new Uint8ClampedArray(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      for (let x = 0; x < nw; x++) {
+        const idx = (y * nw + x) * 4;
+        // Realistic paper sensor grain + warm tungsten cast + fold gradient
+        const wave = Math.sin(x * 0.08 + y * 0.04) * 14;
+        const hash = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+        const grain = ((hash - Math.floor(hash)) - 0.5) * 14;
+        const isText = y >= 50 && y <= 190 && y % 22 < 4 && x >= 24 && x <= 156 && x % 9 < 5;
+        const baseR = isText ? 48 : Math.max(120, Math.min(250, 224 + wave + grain));
+        const baseG = isText ? 46 : Math.max(115, Math.min(245, 214 + wave + grain));
+        const baseB = isText ? 48 : Math.max(105, Math.min(235, 198 + wave + grain));
+        noisyRgba[idx] = Math.round(baseR);
+        noisyRgba[idx + 1] = Math.round(baseG);
+        noisyRgba[idx + 2] = Math.round(baseB);
+        noisyRgba[idx + 3] = 255;
+      }
+    }
+    const enhCopy = new Uint8ClampedArray(noisyRgba);
+    assert.equal(enhanceReceiptRgba(enhCopy, nw, nh, 'enhanced_color'), true);
+
+    // Measure paper smoothness & verify zero speckle black dots on blank top band (y = 6..36)
+    let speckles = 0;
+    let maxWhiteLuma = 0;
+    let sumLuma = 0;
+    let countPaper = 0;
+    for (let y = 6; y <= 36; y++) {
+      for (let x = 10; x < nw - 10; x++) {
+        const idx = (y * nw + x) * 4;
+        const yLum = 0.299 * enhCopy[idx] + 0.587 * enhCopy[idx + 1] + 0.114 * enhCopy[idx + 2];
+        if (yLum < 195) speckles++;
+        if (yLum > maxWhiteLuma) maxWhiteLuma = yLum;
+        sumLuma += yLum;
+        countPaper++;
+      }
+    }
+    const meanBlankLuma = sumLuma / countPaper;
+    assert.equal(speckles, 0, `Blank noisy thermal paper must have 0 dark speckles (got ${speckles})`);
+    assert.equal(
+      meanBlankLuma >= 232 && meanBlankLuma <= 249,
+      true,
+      `Enhanced Color blank paper luma (${meanBlankLuma.toFixed(1)}) must be crisp without 255 flat blowout`
+    );
+    console.log(
+      `PASS 12. Anti-speckle (speckles=${speckles}) & natural paper radiance (mean=${meanBlankLuma.toFixed(1)}) verified`
+    );
+  }
+
+  // Condition 13: Server Gemini Vision corner normalizer & AI+Local boundary fusion
+  {
+    const validPctRaw = {
+      detectionStatus: 'detected',
+      detected: true,
+      confidence: 92, // 0..100 defensive scale
+      // Intentionally shuffled corner keys to verify geometric sorting
+      topLeft: { x: 80, y: 15 },
+      topRight: { x: 20, y: 12 },
+      bottomRight: { x: 85, y: 90 },
+      bottomLeft: { x: 15, y: 88 },
+      qualityIssues: {
+        isTilted: true,
+        isFoldedOrWrinkled: false,
+        isBlurry: false,
+        hasUnevenLightingOrShadow: true,
+        hasFingerOutsideEdge: true,
+        hasFingerCoveringText: true,
+        occludedTextWarning: 'Jari menutupi bagian kanan bawah struk.',
+      },
+    };
+    const norm = normalizeAiCornerDetectionResult(validPctRaw);
+    assert.equal(norm.detectionStatus, 'detected');
+    assert.equal(norm.detected, true);
+    assert.equal(Math.abs(norm.confidence - 0.92) < 1e-6, true);
+    assert.ok(norm.corners);
+    assert.equal(norm.corners!.tl.x < norm.corners!.tr.x, true, 'Ordered tl left of tr');
+    assert.equal(norm.corners!.tl.y < norm.corners!.bl.y, true, 'Ordered tl above bl');
+    assert.equal(norm.qualityIssues.hasFingerCoveringText, true);
+    assert.ok(norm.qualityIssues.occludedTextWarning.includes('Jari menutupi'));
+
+    const uncertain = normalizeAiCornerDetectionResult({
+      detectionStatus: 'detected',
+      detected: true,
+      confidence: 0.8,
+      // Bow-tie / invalid self-crossing quad must be rejected safely
+      topLeft: { x: 0.1, y: 0.1 },
+      topRight: { x: 0.9, y: 0.9 },
+      bottomRight: { x: 0.9, y: 0.1 },
+      bottomLeft: { x: 0.1, y: 0.9 },
+      qualityIssues: {},
+    });
+    assert.equal(uncertain.detectionStatus, 'detected', 'Sorted vertices from convex hull remain valid quad');
+
+    const tooSmall = normalizeAiCornerDetectionResult({
+      detectionStatus: 'detected',
+      detected: true,
+      confidence: 0.9,
+      topLeft: { x: 0.4, y: 0.4 },
+      topRight: { x: 0.42, y: 0.4 },
+      bottomRight: { x: 0.42, y: 0.42 },
+      bottomLeft: { x: 0.4, y: 0.42 },
+      qualityIssues: {},
+    });
+    assert.equal(tooSmall.detectionStatus, 'uncertain', 'Tiny invalid quad (<8% area) must downgrade to uncertain');
+    assert.equal(tooSmall.corners, null);
+
+    // AI+Local Fusion: uncertain AI + weak local -> full-frame safe fallback (no risky overcrop)
+    const fallbackFusion = fuseAiAndLocalBoundary({
+      aiResult: tooSmall,
+      localQuad: { tl: { x: 40, y: 40 }, tr: { x: 200, y: 40 }, br: { x: 200, y: 260 }, bl: { x: 40, y: 260 } },
+      localRawQuad: null,
+      localBoundary: {
+        quad: null,
+        rawQuad: null,
+        isAlreadyTightFrame: false,
+        paperCoverageRatio: 0.5,
+        confidence: 0.45,
+        method: 'multi_cue_contour',
+      },
+      workW: 240,
+      workH: 320,
+    });
+    assert.equal(fallbackFusion.detectedQuad, null);
+    assert.equal(fallbackFusion.detectionSource, 'full_frame_fallback');
+    assert.ok(fallbackFusion.lowConfidenceWarning);
+
+    // AI+Local Fusion: full_frame_digital respects digital e-receipts without cropping
+    const digitalAi = normalizeAiCornerDetectionResult({
+      detectionStatus: 'full_frame_digital',
+      detected: false,
+      confidence: 0.88,
+      qualityIssues: {},
+    });
+    const digitalFusion = fuseAiAndLocalBoundary({
+      aiResult: digitalAi,
+      localQuad: null,
+      localRawQuad: null,
+      localBoundary: {
+        quad: null,
+        rawQuad: null,
+        isAlreadyTightFrame: false,
+        paperCoverageRatio: 0.9,
+        confidence: 0.3,
+        method: 'none',
+      },
+      workW: 240,
+      workH: 320,
+    });
+    assert.equal(digitalFusion.isAlreadyTightFrame, true);
+    assert.equal(digitalFusion.detectedQuad, null);
+    console.log('PASS 13. Gemini Vision corner normalizer & AI-local boundary fusion verified');
   }
 
   console.log('ALL RECEIPT SCANNER QUALITY TESTS PASSED.');

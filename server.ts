@@ -20,6 +20,19 @@ import {
   type ProofVerificationReport,
   type RawAiProofVerificationInput,
 } from './server/paymentHubHelpers.js';
+import { normalizeAiCornerDetectionResult } from './server/receiptCornerHelper.js';
+import {
+  classifyReceiptOcrError,
+  computeReceiptRetryDelayMs,
+  buildOcrRequestSignature,
+  ReceiptQuotaCoordinator,
+  normalizeScannedReceiptPayload,
+  selectAvailableReceiptAiModels,
+  type ReceiptOcrAttemptDiagnostic,
+  type ReceiptOcrProgressEvent,
+} from './server/receiptOcrHelper.js';
+
+const receiptOcrCoordinator = new ReceiptQuotaCoordinator();
 
 function getProofSigningSecret(): string {
   return (process.env.PROOF_SIGNING_SECRET || process.env.GEMINI_API_KEY || '').trim();
@@ -622,13 +635,22 @@ const isVercelServerless = Boolean(
 
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 1));
 if (!isVercelServerless) {
-  app.use(compression({ threshold: 1024 }));
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.path === '/api/scan-receipt') return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
 }
 
 // Strict body size limit for 200KB proof AI verification (image + extended bill context JSON)
 app.use('/api/payment-hub/analyze-proof-hint', express.json({ limit: '600kb' }));
 app.use('/api/payment-hub/visitor-verify-proof', express.json({ limit: '600kb' }));
 app.use('/api/payment-hub/verify-proof-report', express.json({ limit: '600kb' }));
+app.use('/api/detect-receipt-corners', express.json({ limit: '1.5mb' }));
 
 // Support large image payloads for receipt OCR
 app.use(express.json({ limit: '50mb' }));
@@ -1337,16 +1359,123 @@ app.post('/api/payment-hub/verify-proof-report', requireVerifiedFirebaseUserOrVi
 
 
 // ============================================================================
-// Existing Gemini AI Receipt Scanning Endpoint (Preserved Intact)
+// Non-Secret AI OCR Capability & Model Availability Audit Endpoint
+// ============================================================================
+app.get('/api/scan-receipt/capabilities', async (_req, res) => {
+  const configuredProviders = {
+    gemini: Boolean(process.env.GEMINI_API_KEY),
+    openai: Boolean(process.env.OPENAI_API_KEY),
+    anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
+    groq: Boolean(process.env.GROQ_API_KEY),
+    openrouter: Boolean(process.env.OPENROUTER_API_KEY),
+  };
+
+  let listedGeminiModels: Array<{ id: string; displayName?: string; inputTokenLimit?: number }> = [];
+  let listError: string | null = null;
+
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const { GoogleGenAI } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const pager = await ai.models.list({ config: { pageSize: 100 } });
+      const ids: string[] = [];
+      for await (const m of pager) {
+        const name = String(m.name || '').replace(/^models\//, '');
+        const actions = Array.isArray(m.supportedActions) ? m.supportedActions : [];
+        if (
+          actions.includes('generateContent') &&
+          /gemini/i.test(name) &&
+          !/embedding|tts|transcribe|image|audio|live|robotics|computer-use|aqa/i.test(name)
+        ) {
+          ids.push(name);
+          listedGeminiModels.push({
+            id: name,
+            displayName: m.displayName,
+            inputTokenLimit: m.inputTokenLimit,
+          });
+        }
+      }
+      if (ids.length > 0) {
+        receiptOcrCoordinator.setCachedListedModels(ids);
+      }
+    } catch (err: any) {
+      listError = classifyReceiptOcrError(err).code;
+    }
+  }
+
+  return res.json({
+    success: true,
+    configuredProviders,
+    listedGeminiModels,
+    listError,
+    activeFallbackChain: selectAvailableReceiptAiModels(
+      receiptOcrCoordinator.getCachedListedModels()
+    ).map((m) => ({
+      model: m.name,
+      tier: m.tier,
+      timeoutMs: m.timeoutMs,
+      maxAttempts: m.maxAttempts,
+    })),
+  });
+});
+
+// ============================================================================
+// Gemini AI Receipt Scanning Endpoint — Single-Flight, Tiered AI Fallback
 // ============================================================================
 app.post('/api/scan-receipt', async (req, res) => {
-  try {
-    const { imageBase64, mimeType = 'image/jpeg', userInstructions = '' } = req.body || {};
+  const wantsStream = Boolean(req.body?.streamProgress);
+  const sendNdjsonLine = (obj: unknown) => {
+    if (!wantsStream || res.writableEnded) return;
+    try {
+      res.write(`${JSON.stringify(obj)}\n`);
+    } catch {}
+  };
 
-    if (!imageBase64) {
+  try {
+    const {
+      imageBase64,
+      mimeType = 'image/jpeg',
+      userInstructions = '',
+      bypassCache = false,
+    } = req.body || {};
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({
         success: false,
+        errorCode: 'invalid_request',
+        upstreamStatus: 400,
+        retryable: false,
         error: 'Tidak ada data gambar struk yang diterima oleh server.',
+      });
+    }
+
+    const safeMime =
+      mimeType === 'image/png' || mimeType === 'image/webp' || mimeType === 'image/jpeg'
+        ? mimeType
+        : 'image/jpeg';
+
+    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
+    if (!cleanBase64 || cleanBase64.length < 32) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'invalid_request',
+        upstreamStatus: 400,
+        retryable: false,
+        error: 'Data gambar struk kosong atau tidak valid.',
+      });
+    }
+
+    const imagePayloadKB = Math.max(1, Math.round((cleanBase64.length * 0.75) / 1024));
+    if (cleanBase64.length > 14_000_000) {
+      return res.status(413).json({
+        success: false,
+        errorCode: 'invalid_request',
+        upstreamStatus: 413,
+        retryable: false,
+        error: 'Ukuran foto struk terlalu besar untuk diproses AI.',
       });
     }
 
@@ -1354,28 +1483,102 @@ app.post('/api/scan-receipt', async (req, res) => {
     if (!apiKey) {
       return res.status(500).json({
         success: false,
-        error: 'Gemini API key is not configured in server environment. Please enter receipt manually or configure secrets.',
+        errorCode: 'missing_key',
+        upstreamStatus: 500,
+        retryable: false,
+        error: 'Gemini API key belum dikonfigurasi di server. Periksa Settings > Secrets atau gunakan Input Manual / Tempel Teks.',
       });
     }
 
-    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    const safeInstructions = typeof userInstructions === 'string' ? userInstructions.slice(0, 1200) : '';
+    const signature = buildOcrRequestSignature(cleanBase64, safeInstructions);
 
-    const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+    if (!bypassCache) {
+      const cached = receiptOcrCoordinator.getCachedResult(signature);
+      if (cached) {
+        return res.json({
+          success: true,
+          cached: true,
+          model: cached.model,
+          diagnostics: cached.diagnostics,
+          data: cached.data,
+        });
+      }
+    }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    if (wantsStream) {
+      res.status(200);
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      (res as any).flushHeaders?.();
+      sendNdjsonLine({
+        type: 'status',
+        phase: 'primary',
+        model: 'gemini-4-hydrogen',
+        message: 'Membaca struk dengan AI',
+      });
+    }
 
-    const userInstructionSection = userInstructions && typeof userInstructions === 'string' && userInstructions.trim()
-      ? `
+    const onProgress = (ev: ReceiptOcrProgressEvent) => {
+      sendNdjsonLine({
+        type: 'status',
+        ...ev,
+      });
+    };
+
+    const { promise } = receiptOcrCoordinator.runSingleFlight(
+      signature,
+      async (emitProgress) => {
+        const startedAt = Date.now();
+        const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+
+        // Audit listed Gemini models lazily (10-min cache) so fallback strictly targets real available models
+        let listedSet = receiptOcrCoordinator.getCachedListedModels();
+        if (!listedSet) {
+          try {
+            const listCtrl = new AbortController();
+            const listTimer = setTimeout(() => listCtrl.abort(), 3500);
+            try {
+              const pager = await ai.models.list({ config: { pageSize: 100 } });
+              const ids: string[] = [];
+              for await (const m of pager) {
+                if (listCtrl.signal.aborted) break;
+                const name = String(m.name || '').replace(/^models\//, '');
+                const actions = Array.isArray(m.supportedActions) ? m.supportedActions : [];
+                if (actions.includes('generateContent') && name) {
+                  ids.push(name);
+                }
+              }
+              if (ids.length > 0) {
+                receiptOcrCoordinator.setCachedListedModels(ids);
+                listedSet = receiptOcrCoordinator.getCachedListedModels();
+              }
+            } finally {
+              clearTimeout(listTimer);
+            }
+          } catch {
+            // Fall back to curated non-paid chain if models.list fails
+          }
+        }
+
+        const modelsToTry = selectAvailableReceiptAiModels(listedSet);
+
+        const userInstructionSection =
+          safeInstructions.trim()
+            ? `
 USER CONTEXT & INSTRUCTIONS:
 The user provided the following specific instruction/context before scanning this receipt:
-"""${userInstructions.trim()}"""
+"""${safeInstructions.trim()}"""
 
 HOW TO HANDLE USER INSTRUCTIONS:
 1. Interpret user context carefully regarding items, discounts, taxes, service charges, packaging fees, or corrections.
@@ -1385,535 +1588,693 @@ HOW TO HANDLE USER INSTRUCTIONS:
 5. If user instruction conflicts with clearly printed visual text on the receipt, do not invent false data; apply the most reasonable interpretation and report the conflict in 'validationWarnings'.
 6. Record every user context rule applied in 'appliedInterpretations'.
 `
-      : '';
+            : '';
 
-    const prompt = `You are an expert financial receipt OCR parser for NanSplit.
+        const prompt = `You are an expert financial receipt OCR parser for NanSplit.
 Analyze this receipt image defensively and accurately.
-Extract the merchant name, date, currency, all individual line items (name, quantity, unit price, total price), and ALL fee/charge/discount components.
+Extract the merchant name, date, currency, payment method (if printed), all individual line items (name, quantity, unit price, total price), and ALL fee/charge/discount components.
 ${userInstructionSection}
 
-CRITICAL CHARGE DETECTION & CLASSIFICATION RULES:
-1. Identify EVERY charge component printed on the receipt, not just standard tax and service.
-2. For each charge, preserve the exact printed name and assign the appropriate category:
+STRICT ANTI-FABRICATION & CHARGE RULES:
+1. NEVER invent, guess, or fabricate unreadable item names, numbers, dates, merchant names, payment methods, or totals.
+2. If any field, item name, price, or quantity is blurry, faded, or partially obscured, set item confidence='low', leave unreadable text fields null/empty, and explicitly list what needs verification in 'fieldsToVerify' (in Indonesian).
+3. Identify EVERY charge component printed on the receipt, not just standard tax and service:
    - 'tax': PB1, PPN, Restaurant Tax, VAT, Pajak.
    - 'service_charge': Service Charge, SC, Servis, Layanan.
    - 'discount': Bill discount, promo, voucher, cashback deduction, voucher potongan (type must be 'discount', amount positive).
    - 'additional_fee': Packaging fee, Take Away charge, Delivery fee, Platform fee, Admin fee.
    - 'rounding': Pembulatan, Rounding, +/- adjustment.
    - 'other_charge': Any unfamiliar, ambiguous, or custom surcharge. If uncertain, classify as 'other_charge' with explanatory notes. DO NOT drop or ignore charges.
-3. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
-4. Total price for an item = quantity * unitPrice (unless an item-level discount is already deducted).
-5. Subtotal: Sum of ordered items before tax/service/fees.
-6. Grand Total: Final amount payable.
-7. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).
-8. Set confidence level ('high', 'medium', 'low') and explain any ambiguous charges in 'notes'.`;
+4. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
+5. Total price for an item = quantity * unitPrice (unless an item-level discount is already deducted).
+6. Subtotal: Sum of ordered items before tax/service/fees.
+7. Grand Total: Final amount payable.
+8. Payment Method ('paymentMethod'): Extract if visibly printed (e.g., "QRIS", "BCA Debit", "Cash / Tunai", "GoPay", "Credit Card"), else return null.
+9. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).`;
 
-    const schemaConfig = {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          merchantName: { type: Type.STRING, description: 'Store or restaurant name' },
-          date: {
-            type: Type.STRING,
-            description: 'Printed receipt purchase date normalized to YYYY-MM-DD (convert Indonesian DD/MM/YY or DD/MM/YYYY carefully, e.g. 14/10/26 -> 2026-10-14; null if absent)',
-          },
-          currency: { type: Type.STRING, description: 'Currency code, e.g. IDR, USD' },
-          items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING, description: 'Item name' },
-                quantity: { type: Type.NUMBER, description: 'Quantity purchased' },
-                unitPrice: { type: Type.NUMBER, description: 'Price per unit' },
-                totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
-                confidence: {
-                  type: Type.STRING,
-                  description: 'high, medium, or low based on clarity',
+        const schemaConfig = {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              merchantName: { type: Type.STRING, description: 'Store or restaurant name' },
+              date: {
+                type: Type.STRING,
+                description:
+                  'Printed receipt purchase date normalized to YYYY-MM-DD (null if absent)',
+              },
+              currency: { type: Type.STRING, description: 'Currency code, e.g. IDR, USD' },
+              paymentMethod: {
+                type: Type.STRING,
+                description: 'Payment method if printed on receipt (e.g. QRIS, Tunai, BCA Debit), null if absent',
+              },
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING, description: 'Item name' },
+                    quantity: { type: Type.NUMBER, description: 'Quantity purchased' },
+                    unitPrice: { type: Type.NUMBER, description: 'Price per unit' },
+                    totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
+                    confidence: {
+                      type: Type.STRING,
+                      description: 'high, medium, or low based on clarity',
+                    },
+                  },
+                  required: ['name', 'quantity', 'totalPrice'],
                 },
               },
-              required: ['name', 'quantity', 'totalPrice'],
-            },
-          },
-          charges: {
-            type: Type.ARRAY,
-            description: 'All non-item charges, fees, taxes, and discounts found on receipt or specified by user',
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING, description: 'Exact name as printed on receipt or instructed by user' },
-                category: {
-                  type: Type.STRING,
-                  description: 'tax, service_charge, discount, additional_fee, rounding, or other_charge',
+              charges: {
+                type: Type.ARRAY,
+                description: 'All non-item charges, fees, taxes, and discounts found on receipt or specified by user',
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING, description: 'Exact name as printed on receipt or instructed by user' },
+                    category: {
+                      type: Type.STRING,
+                      description: 'tax, service_charge, discount, additional_fee, rounding, or other_charge',
+                    },
+                    type: {
+                      type: Type.STRING,
+                      description: 'charge (adds to total) or discount (subtracts from total)',
+                    },
+                    amount: { type: Type.NUMBER, description: 'Positive numeric amount' },
+                    confidence: { type: Type.STRING, description: 'high, medium, or low' },
+                    notes: { type: Type.STRING, description: 'Classification rationale or ambiguity description' },
+                    isInclusive: { type: Type.BOOLEAN, description: 'True if charge is already included in item prices' },
+                  },
+                  required: ['name', 'category', 'type', 'amount'],
                 },
-                type: {
-                  type: Type.STRING,
-                  description: 'charge (adds to total) or discount (subtracts from total)',
-                },
-                amount: { type: Type.NUMBER, description: 'Positive numeric amount' },
-                confidence: { type: Type.STRING, description: 'high, medium, or low' },
-                notes: { type: Type.STRING, description: 'Classification rationale or ambiguity description' },
-                isInclusive: { type: Type.BOOLEAN, description: 'True if charge is already included in item prices' },
               },
-              required: ['name', 'category', 'type', 'amount'],
+              subtotal: { type: Type.NUMBER, description: 'Items subtotal before tax and service' },
+              tax: { type: Type.NUMBER, description: 'Tax amount (e.g. PB1 10%)' },
+              serviceCharge: { type: Type.NUMBER, description: 'Service charge amount' },
+              discount: { type: Type.NUMBER, description: 'Total discount amount deducted' },
+              additionalFees: { type: Type.NUMBER, description: 'Rounding or takeaway or other fees' },
+              grandTotal: { type: Type.NUMBER, description: 'Final payable total' },
+              fieldsToVerify: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'List of uncertain/blurry fields that user should verify in review form',
+              },
+              appliedInterpretations: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Interpretations applied from user context or receipt logic',
+              },
+              unresolvedAmbiguities: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Ambiguities or unclear charges that could not be resolved with high certainty',
+              },
+              validationWarnings: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Warnings about discrepancies or conflicts with user instructions',
+              },
             },
+            required: ['items'],
           },
-          subtotal: { type: Type.NUMBER, description: 'Items subtotal before tax and service' },
-          tax: { type: Type.NUMBER, description: 'Tax amount (e.g. PB1 10%)' },
-          serviceCharge: { type: Type.NUMBER, description: 'Service charge amount' },
-          discount: { type: Type.NUMBER, description: 'Total discount amount deducted' },
-          additionalFees: { type: Type.NUMBER, description: 'Rounding or takeaway or other fees' },
-          grandTotal: { type: Type.NUMBER, description: 'Final payable total' },
-          appliedInterpretations: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Interpretations applied from user context or receipt logic',
-          },
-          unresolvedAmbiguities: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Ambiguities or unclear charges that could not be resolved with high certainty',
-          },
-          validationWarnings: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Warnings about discrepancies or conflicts with user instructions',
-          },
-        },
-        required: ['items'],
-      },
-    };
+        };
 
-    const extractJson = (text: string): any => {
-      try {
-        return JSON.parse(text);
-      } catch {
-        const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-        if (match && match[1]) {
+        const extractJson = (text: string): any => {
           try {
-            return JSON.parse(match[1]);
-          } catch {}
-        }
-        const start = text.indexOf('{');
-        const end = text.lastIndexOf('}');
-        if (start !== -1 && end !== -1 && end > start) {
-          try {
-            return JSON.parse(text.substring(start, end + 1));
-          } catch {}
-        }
-        const arrStart = text.indexOf('[');
-        const arrEnd = text.lastIndexOf(']');
-        if (arrStart !== -1 && arrEnd !== -1 && arrEnd > arrStart) {
-          try {
-            const arr = JSON.parse(text.substring(arrStart, arrEnd + 1));
-            if (Array.isArray(arr)) {
-              return { items: arr };
+            return JSON.parse(text);
+          } catch {
+            const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+            if (match && match[1]) {
+              try {
+                return JSON.parse(match[1]);
+              } catch {}
             }
-          } catch {}
+            const start = text.indexOf('{');
+            const end = text.lastIndexOf('}');
+            if (start !== -1 && end !== -1 && end > start) {
+              try {
+                return JSON.parse(text.substring(start, end + 1));
+              } catch {}
+            }
+            const arrStart = text.indexOf('[');
+            const arrEnd = text.lastIndexOf(']');
+            if (arrStart !== -1 && arrEnd !== -1 && arrEnd > arrStart) {
+              try {
+                const arr = JSON.parse(text.substring(arrStart, arrEnd + 1));
+                if (Array.isArray(arr)) {
+                  return { items: arr };
+                }
+              } catch {}
+            }
+            throw new Error('Could not parse valid JSON from AI response');
+          }
+        };
+
+        const deadlineAt = startedAt + 48000;
+        let parsedData: any = null;
+        let usedModel = '';
+        let lastError: any = null;
+        let lastClassified = classifyReceiptOcrError(new Error('AI OCR tidak merespons'));
+        let stopAllRetries = false;
+        let sawSchemaOrParseFailure = false;
+        const diagnostics: ReceiptOcrAttemptDiagnostic[] = [];
+
+        const executeReceiptModelCall = async (target: {
+          name: string;
+          timeoutMs: number;
+          thinkingLevel?: 'LOW' | 'MINIMAL';
+          useSchema: boolean;
+        }) => {
+          const remainingMs = deadlineAt - Date.now();
+          if (remainingMs < 3500) {
+            throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+          }
+          const effectiveTimeoutMs = Math.min(target.timeoutMs, remainingMs);
+          const controller = new AbortController();
+          let timedOut = false;
+          let timer: any;
+
+          try {
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                timedOut = true;
+                const tErr = new Error('AI request timed out');
+                controller.abort(tErr);
+                reject(tErr);
+              }, effectiveTimeoutMs);
+            });
+
+            const baseConfig: any = target.useSchema
+              ? { ...schemaConfig }
+              : { responseMimeType: 'application/json' };
+            if (target.thinkingLevel === 'LOW') {
+              baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            } else if (target.thinkingLevel === 'MINIMAL') {
+              baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+            }
+            baseConfig.abortSignal = controller.signal;
+
+            const targetPrompt = target.useSchema
+              ? prompt
+              : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "paymentMethod": "string or null", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "totalPrice": 0, "confidence": "high|medium|low"}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0, "fieldsToVerify": []}. Do not include markdown explanation outside the JSON.`;
+
+            const response: any = await Promise.race([
+              ai.models.generateContent({
+                model: target.name,
+                contents: {
+                  parts: [
+                    { inlineData: { mimeType: safeMime, data: cleanBase64 } },
+                    { text: targetPrompt },
+                  ],
+                },
+                config: baseConfig,
+              }),
+              timeoutPromise,
+            ]);
+
+            const raw = response?.text?.trim();
+            if (!raw) {
+              throw new Error('Could not parse valid JSON from empty AI response');
+            }
+            const extracted = extractJson(raw);
+            if (
+              extracted &&
+              (Array.isArray(extracted.items) ||
+                typeof extracted.grandTotal === 'number' ||
+                typeof extracted.subtotal === 'number')
+            ) {
+              return extracted;
+            }
+            throw new Error('Could not parse valid JSON receipt structure from AI response');
+          } catch (err: any) {
+            if (timedOut) {
+              throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+            }
+            throw err;
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        let switchedToAlternative = false;
+
+        for (const target of modelsToTry) {
+          if (stopAllRetries || parsedData) break;
+
+          const cooldown = receiptOcrCoordinator.getActiveCooldown(target.name);
+          if (cooldown) {
+            diagnostics.push({
+              model: target.name,
+              upstreamStatus: cooldown.upstreamStatus,
+              code: cooldown.code,
+              elapsedMs: 0,
+              skippedByCooldown: true,
+              quotaMetric: cooldown.quotaMetric,
+              retryAfterMs: Math.max(0, cooldown.until - Date.now()),
+            });
+            lastClassified = classifyReceiptOcrError({
+              status: cooldown.upstreamStatus || 429,
+              message: cooldown.isDaily
+                ? `Quota exceeded for metric: ${cooldown.quotaMetric || 'requests'}, limit: 0`
+                : `Rate limit active, retry in ${Math.max(1, Math.ceil((cooldown.until - Date.now()) / 1000))}s`,
+            });
+            continue;
+          }
+
+          if (target.tier === 'alternative' && !switchedToAlternative) {
+            switchedToAlternative = true;
+            emitProgress({
+              phase: 'alternative_model',
+              model: target.name,
+              attempt: 1,
+              message: 'Mencoba model AI alternatif',
+            });
+          } else if (target.tier === 'alternative') {
+            emitProgress({
+              phase: 'alternative_model',
+              model: target.name,
+              attempt: 1,
+              message: 'Mencoba model AI alternatif',
+            });
+          }
+
+          for (let attempt = 1; attempt <= target.maxAttempts; attempt++) {
+            const remainingMs = deadlineAt - Date.now();
+            if (remainingMs < 3500) {
+              stopAllRetries = true;
+              break;
+            }
+            if (target.tier === 'primary' && attempt > 1) {
+              emitProgress({
+                phase: 'retrying_primary',
+                model: target.name,
+                attempt,
+                message: 'Membaca struk dengan AI',
+              });
+            }
+            const attemptStart = Date.now();
+            try {
+              parsedData = await executeReceiptModelCall(target);
+              usedModel = target.name;
+              receiptOcrCoordinator.clearModelCooldown(target.name);
+              diagnostics.push({
+                model: target.name,
+                upstreamStatus: 200,
+                code: 'unknown',
+                elapsedMs: Date.now() - attemptStart,
+              });
+              break;
+            } catch (err: any) {
+              lastError = err;
+              const classified = classifyReceiptOcrError(err);
+              lastClassified = classified;
+              const elapsedMs = Date.now() - attemptStart;
+              diagnostics.push({
+                model: target.name,
+                upstreamStatus: classified.upstreamStatus,
+                code: classified.code,
+                elapsedMs,
+                quotaMetric: classified.quotaMetric,
+                retryAfterMs: classified.retryAfterMs,
+              });
+              console.warn(
+                `[AI OCR] ${target.name} attempt=${attempt} code=${classified.code} status=${classified.upstreamStatus || '-'} payloadKB=${imagePayloadKB} elapsed=${elapsedMs}ms`
+              );
+
+              receiptOcrCoordinator.recordModelFailure(target.name, classified);
+
+              if (classified.code === 'auth' || classified.code === 'invalid_request') {
+                stopAllRetries = true;
+                break;
+              }
+              if (classified.code === 'quota_exhausted' || classified.code === 'model_unavailable') {
+                // Stop repeating this model immediately; move straight to alternative AI model
+                break;
+              }
+
+              if (classified.code === 'invalid_json') {
+                sawSchemaOrParseFailure = true;
+                break;
+              }
+
+              if (attempt < target.maxAttempts && classified.retryable) {
+                const remAfter = deadlineAt - Date.now();
+                const desiredDelay = computeReceiptRetryDelayMs(attempt, classified.retryAfterMs, remAfter);
+                // Bounded retry inside primary only if retryAfterMs <= 6s so user reaches alternative models fast
+                if (remAfter > 8000 && (!classified.retryAfterMs || classified.retryAfterMs <= 6000)) {
+                  await new Promise((r) => setTimeout(r, desiredDelay));
+                  continue;
+                }
+              }
+              break;
+            }
+          }
         }
-        throw new Error('Could not parse valid JSON from AI response');
-      }
+
+        if (!parsedData && !stopAllRetries && sawSchemaOrParseFailure) {
+          const remainingMs = deadlineAt - Date.now();
+          const altForNoSchema = modelsToTry.find(
+            (m) => m.tier === 'alternative' && !receiptOcrCoordinator.getActiveCooldown(m.name)
+          );
+          if (remainingMs >= 5000 && altForNoSchema) {
+            emitProgress({
+              phase: 'alternative_model',
+              model: altForNoSchema.name,
+              attempt: 1,
+              message: 'Mencoba model AI alternatif',
+            });
+            const attemptStart = Date.now();
+            try {
+              parsedData = await executeReceiptModelCall({
+                name: altForNoSchema.name,
+                timeoutMs: 12000,
+                thinkingLevel: altForNoSchema.thinkingLevel,
+                useSchema: false,
+              });
+              usedModel = altForNoSchema.name;
+              diagnostics.push({
+                model: `${altForNoSchema.name}(no-schema)`,
+                upstreamStatus: 200,
+                code: 'unknown',
+                elapsedMs: Date.now() - attemptStart,
+              });
+            } catch (err: any) {
+              lastError = err;
+              lastClassified = classifyReceiptOcrError(err);
+              diagnostics.push({
+                model: `${altForNoSchema.name}(no-schema)`,
+                upstreamStatus: lastClassified.upstreamStatus,
+                code: lastClassified.code,
+                elapsedMs: Date.now() - attemptStart,
+              });
+            }
+          }
+        }
+
+        if (!parsedData) {
+          const finalClassified = lastError ? classifyReceiptOcrError(lastError) : lastClassified;
+          const maxCooldownRemaining = modelsToTry.reduce((minRem, m) => {
+            const cd = receiptOcrCoordinator.getActiveCooldown(m.name);
+            if (!cd) return 0;
+            const rem = Math.max(0, cd.until - Date.now());
+            return minRem === -1 ? rem : Math.min(minRem, rem);
+          }, -1);
+
+          const httpStatus =
+            finalClassified.code === 'auth'
+              ? 500
+              : finalClassified.code === 'invalid_request'
+                ? 400
+                : finalClassified.code === 'rate_limited' || finalClassified.code === 'quota_exhausted'
+                  ? 429
+                  : 200;
+
+          return {
+            httpStatus,
+            body: {
+              success: false,
+              error: finalClassified.userMessage,
+              errorCode: finalClassified.code,
+              upstreamStatus: finalClassified.upstreamStatus ?? null,
+              retryable: finalClassified.retryable,
+              isDailyQuotaExhausted: finalClassified.isDailyQuotaExhausted,
+              quotaScope: finalClassified.quotaScope,
+              quotaMetric: finalClassified.quotaMetric ?? null,
+              retryAfterMs: finalClassified.retryAfterMs ?? null,
+              cooldownRemainingMs: maxCooldownRemaining > 0 ? maxCooldownRemaining : 0,
+              attemptedModels: modelsToTry.map((m) => m.name),
+              imagePayloadKB,
+              diagnostics,
+            },
+          };
+        }
+
+        const normalized = normalizeScannedReceiptPayload(parsedData, safeInstructions);
+        const successDiagnostics = {
+          model: usedModel || modelsToTry[0]?.name || 'gemini-4-hydrogen',
+          imagePayloadKB,
+          elapsedMs: Date.now() - startedAt,
+          attempts: diagnostics,
+        };
+        receiptOcrCoordinator.setCachedResult(signature, {
+          model: usedModel,
+          diagnostics: successDiagnostics,
+          data: normalized,
+        });
+
+        return {
+          httpStatus: 200,
+          body: {
+            success: true,
+            model: usedModel,
+            diagnostics: successDiagnostics,
+            data: normalized,
+          },
+        };
+      },
+      wantsStream ? onProgress : undefined
+    );
+
+    const outcome = await promise;
+    if (wantsStream) {
+      sendNdjsonLine({
+        type: 'result',
+        httpStatus: outcome.httpStatus,
+        body: outcome.body,
+      });
+      return res.end();
+    }
+    return res.status(outcome.httpStatus).json(outcome.body);
+  } catch (error: any) {
+    const classified = classifyReceiptOcrError(error);
+    console.error('Gemini receipt extraction error:', classified.code, error?.message || '');
+    const errBody = {
+      success: false,
+      errorCode: classified.code,
+      upstreamStatus: classified.upstreamStatus ?? null,
+      retryable: classified.retryable,
+      isDailyQuotaExhausted: classified.isDailyQuotaExhausted,
+      error: classified.userMessage,
+    };
+    if (wantsStream && res.headersSent) {
+      sendNdjsonLine({
+        type: 'result',
+        httpStatus: classified.code === 'auth' ? 500 : 200,
+        body: errBody,
+      });
+      return res.end();
+    }
+    return res.status(classified.code === 'auth' ? 500 : 200).json(errBody);
+  }
+});
+
+// ============================================================================
+// Server-Side Gemini Vision Receipt Boundary Corner & Quality Detection
+// Single-flight per uploaded image; returns normalized 0..1 coordinates + quality warnings.
+// Never exposes GEMINI_API_KEY; falls back cleanly with HTTP 200 fallback JSON on error.
+// ============================================================================
+app.post('/api/detect-receipt-corners', async (req, res) => {
+  const { imageBase64, mimeType = 'image/jpeg' } = req.body || {};
+  if (!imageBase64 || typeof imageBase64 !== 'string') {
+    return res.status(400).json({
+      success: false,
+      fallbackReason: 'missing_image',
+      error: 'Gambar struk tidak ditemukan.',
+    });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({
+      success: false,
+      fallbackReason: 'missing_key',
+      data: null,
+    });
+  }
+
+  const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  if (!cleanBase64 || cleanBase64.length > 1_400_000) {
+    return res.status(400).json({
+      success: false,
+      fallbackReason: 'payload_too_large',
+      error: 'Ukuran preview deteksi terlalu besar.',
+    });
+  }
+
+  const safeMime =
+    mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
+
+  const routeAbort = new AbortController();
+  const handleClose = () => {
+    if (!res.writableEnded) {
+      routeAbort.abort(new Error('Client disconnected'));
+    }
+  };
+  res.on('close', handleClose);
+
+  try {
+    const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const systemInstruction = `You are a high-precision document boundary & scan quality detector for thermal paper receipts and digital e-receipt screenshots.
+RULES:
+1. Locate the EXACT 4 physical corners of the receipt paper (topLeft, topRight, bottomRight, bottomLeft) in normalized coordinates (x from 0.0 left to 1.0 right, y from 0.0 top to 1.0 bottom).
+2. EXCLUDE background desks, tables, dark phone/gallery UI bars, and fingers/hands gripping along outside edges.
+3. NEVER clip printed receipt text along any edge; trace the physical paper margin tightly without slicing words or totals.
+4. If the image is already a full-bleed digital e-receipt screenshot filling the canvas with no external table/background/UI bars to crop, set detectionStatus="full_frame_digital" and detected=false.
+5. If edges are ambiguous or too blurry/cropped to determine all 4 corners reliably, set detectionStatus="uncertain", detected=false, and confidence < 0.5.
+6. NEVER invent or guess covered/occluded text. If fingers/objects cover receipt text or amounts, set hasFingerCoveringText=true and describe which region is covered in Indonesian in occludedTextWarning.`;
+
+    const prompt = `Detect the 4 paper corners of this receipt image and inspect image quality issues (tilt, folds/wrinkles, blur, uneven lighting/shadow, fingers touching edge outside text, or fingers covering text).
+Return normalized 0.0..1.0 corner coordinates matching the visual corners of the physical receipt paper cleanly.`;
+
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        detectionStatus: {
+          type: Type.STRING,
+          description: 'One of: detected, full_frame_digital, uncertain',
+        },
+        detected: { type: Type.BOOLEAN },
+        confidence: { type: Type.NUMBER, description: '0.0 to 1.0' },
+        topLeft: {
+          type: Type.OBJECT,
+          nullable: true,
+          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+          required: ['x', 'y'],
+        },
+        topRight: {
+          type: Type.OBJECT,
+          nullable: true,
+          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+          required: ['x', 'y'],
+        },
+        bottomRight: {
+          type: Type.OBJECT,
+          nullable: true,
+          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+          required: ['x', 'y'],
+        },
+        bottomLeft: {
+          type: Type.OBJECT,
+          nullable: true,
+          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+          required: ['x', 'y'],
+        },
+        qualityIssues: {
+          type: Type.OBJECT,
+          properties: {
+            isTilted: { type: Type.BOOLEAN },
+            isFoldedOrWrinkled: { type: Type.BOOLEAN },
+            isBlurry: { type: Type.BOOLEAN },
+            hasUnevenLightingOrShadow: { type: Type.BOOLEAN },
+            hasFingerOutsideEdge: { type: Type.BOOLEAN },
+            hasFingerCoveringText: { type: Type.BOOLEAN },
+            occludedTextWarning: { type: Type.STRING },
+          },
+          required: [
+            'isTilted',
+            'isFoldedOrWrinkled',
+            'isBlurry',
+            'hasUnevenLightingOrShadow',
+            'hasFingerOutsideEdge',
+            'hasFingerCoveringText',
+          ],
+        },
+        notes: { type: Type.STRING },
+      },
+      required: ['detectionStatus', 'detected', 'confidence', 'qualityIssues'],
     };
 
-    const modelsToTry: Array<{
-      name: string;
-      timeoutMs: number;
-      thinkingLevel?: ThinkingLevelType;
-      useSchema: boolean;
-      maxAttempts: number;
-    }> = [
-      { name: 'gemini-4-hydrogen', timeoutMs: 22000, thinkingLevel: ThinkingLevel.LOW, useSchema: true, maxAttempts: 2 },
-      { name: 'gemini-3.1-flash-lite', timeoutMs: 18000, thinkingLevel: ThinkingLevel.MINIMAL, useSchema: true, maxAttempts: 2 },
+    const models = [
+      { name: 'gemini-4-hydrogen', timeoutMs: 8500, thinkingLevel: ThinkingLevel.LOW },
+      { name: 'gemini-3.1-flash-lite', timeoutMs: 6500, thinkingLevel: ThinkingLevel.MINIMAL },
     ];
 
-    const classifyReceiptError = (err: any) => {
-      const msg = String(err?.message || '');
-      const lower = msg.toLowerCase();
-      const status = Number(err?.status || err?.statusCode || 0);
-      const retryAfterMs = extractRetryAfterMs(err);
+    let parsedRaw: unknown = null;
+    let usedModel = '';
+    let lastCode: ProofAiErrorCode = 'unknown';
 
-      // If Gemini explicitly gives a short retry-in-Xs window without daily/zero limit, treat as transient rate limit
-      const isHardQuotaExhaustion =
-        lower.includes('limit: 0') ||
-        lower.includes('perday') ||
-        lower.includes('per_day') ||
-        lower.includes('daily quota') ||
-        lower.includes('insufficient quota') ||
-        (lower.includes('billing') && !retryAfterMs) ||
-        (lower.includes('quota exceeded for metric') && !retryAfterMs);
+    for (const target of models) {
+      if (parsedRaw || routeAbort.signal.aborted) break;
+      const attemptController = new AbortController();
+      const onOuterAbort = () => attemptController.abort(routeAbort.signal.reason);
+      routeAbort.signal.addEventListener('abort', onOuterAbort, { once: true });
 
-      if ((status === 429 || lower.includes('resource_exhausted')) && !isHardQuotaExhaustion) {
-        return {
-          code: 'rate_limited' as ProofAiErrorCode,
-          retryable: true,
-          retryAfterMs: retryAfterMs ?? 2500,
-          userMessage:
-            'Batas permintaan AI Gemini sementara tercapai. Silakan coba lagi sebentar atau gunakan Input Manual / Tempel Teks.',
-        };
-      }
-
-      const base = classifyProofAiError(err);
-      if (base.code === 'auth') {
-        return {
-          ...base,
-          userMessage:
-            'Kunci API Gemini tidak valid atau tidak memiliki izin. Silakan periksa pengaturan GEMINI_API_KEY di Settings > Secrets.',
-        };
-      }
-      if (base.code === 'quota_exhausted') {
-        return {
-          ...base,
-          userMessage:
-            'Kuota API Gemini untuk kunci API saat ini telah habis. Anda dapat menggunakan Input Manual / Tempel Teks atau memilih kunci API berbayar di Settings > Secrets.',
-        };
-      }
-      if (base.code === 'overloaded' || base.code === 'rate_limited') {
-        return {
-          ...base,
-          userMessage:
-            'Layanan AI Gemini sedang mengalami beban tinggi atau batas kuota sementara. Silakan coba lagi sebentar atau gunakan Input Manual / Tempel Teks.',
-        };
-      }
-      if (base.code === 'timeout') {
-        return {
-          ...base,
-          userMessage:
-            'Pemrosesan AI struk melebihi batas waktu tunggu. Silakan coba scan ulang atau gunakan opsi Input Manual / Tempel Teks.',
-        };
-      }
-      return base;
-    };
-
-    const deadlineAt = Date.now() + 48000;
-    let parsedData: any = null;
-    let lastError: any = null;
-    let stopAllRetries = false;
-    let sawSchemaOrParseFailure = false;
-    const diagnostics: Array<{ model: string; status?: number; code: string }> = [];
-
-    const executeReceiptModelCall = async (target: {
-      name: string;
-      timeoutMs: number;
-      thinkingLevel?: ThinkingLevelType;
-      useSchema: boolean;
-    }) => {
-      const remainingMs = deadlineAt - Date.now();
-      if (remainingMs < 4000) {
-        throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
-      }
-      const effectiveTimeoutMs = Math.min(target.timeoutMs, remainingMs);
-      const controller = new AbortController();
-      let timedOut = false;
       let timer: any;
-
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            timedOut = true;
-            const tErr = new Error('AI request timed out');
-            controller.abort(tErr);
-            reject(tErr);
-          }, effectiveTimeoutMs);
+            const err = new Error('Corner detection timeout');
+            attemptController.abort(err);
+            reject(err);
+          }, target.timeoutMs);
         });
-
-        const baseConfig: any = target.useSchema
-          ? { ...schemaConfig }
-          : { responseMimeType: 'application/json' };
-        if (target.thinkingLevel) {
-          baseConfig.thinkingConfig = { thinkingLevel: target.thinkingLevel };
-        }
-        baseConfig.abortSignal = controller.signal;
-
-        const targetPrompt = target.useSchema
-          ? prompt
-          : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "totalPrice": 0}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0}. Do not include markdown explanation outside the JSON.`;
 
         const response: any = await Promise.race([
           ai.models.generateContent({
             model: target.name,
             contents: {
               parts: [
-                { inlineData: { mimeType, data: cleanBase64 } },
-                { text: targetPrompt },
+                { inlineData: { mimeType: safeMime, data: cleanBase64 } },
+                { text: prompt },
               ],
             },
-            config: baseConfig,
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema,
+              thinkingConfig: { thinkingLevel: target.thinkingLevel },
+              abortSignal: attemptController.signal,
+            },
           }),
           timeoutPromise,
         ]);
 
-        const raw = response?.text?.trim();
-        if (!raw) {
-          throw new Error('Could not parse valid JSON from empty AI response');
+        const rawText = response?.text?.trim();
+        if (rawText) {
+          parsedRaw = JSON.parse(rawText);
+          usedModel = target.name;
+          break;
         }
-        const extracted = extractJson(raw);
-        if (
-          extracted &&
-          (Array.isArray(extracted.items) ||
-            typeof extracted.grandTotal === 'number' ||
-            typeof extracted.subtotal === 'number')
-        ) {
-          return extracted;
-        }
-        throw new Error('Could not parse valid JSON receipt structure from AI response');
       } catch (err: any) {
-        if (timedOut) {
-          throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+        const classified = classifyProofAiError(err);
+        lastCode = classified.code;
+        if (classified.code === 'auth' || classified.code === 'quota_exhausted' || routeAbort.signal.aborted) {
+          break;
         }
-        throw err;
       } finally {
         clearTimeout(timer);
-      }
-    };
-
-    for (const target of modelsToTry) {
-      if (stopAllRetries || parsedData) break;
-      for (let attempt = 1; attempt <= target.maxAttempts; attempt++) {
-        const remainingMs = deadlineAt - Date.now();
-        if (remainingMs < 4000) {
-          stopAllRetries = true;
-          break;
-        }
-        try {
-          parsedData = await executeReceiptModelCall(target);
-          break;
-        } catch (err: any) {
-          lastError = err;
-          const classified = classifyReceiptError(err);
-          const status = Number(err?.status || err?.statusCode || 0) || undefined;
-          diagnostics.push({ model: target.name, status, code: classified.code });
-          console.warn(
-            `[AI OCR] ${target.name} attempt ${attempt} (code=${classified.code}) failed: ${status || ''} ${String(err?.message || 'unknown').slice(0, 180)}`
-          );
-
-          if (classified.code === 'invalid_json' || status === 400) {
-            sawSchemaOrParseFailure = true;
-          }
-
-          if (classified.code === 'auth' || classified.code === 'quota_exhausted') {
-            stopAllRetries = true;
-            break;
-          }
-          if (classified.code === 'model_unavailable' || status === 400) {
-            // Skip retrying the same model/config; move directly to next fallback model
-            break;
-          }
-          if (attempt < target.maxAttempts && classified.retryable) {
-            const remAfter = deadlineAt - Date.now();
-            if (remAfter > 5500) {
-              const waitMs = computeAiBackoffMs(attempt, classified.retryAfterMs, remAfter);
-              await new Promise((r) => setTimeout(r, waitMs));
-              continue;
-            }
-          }
-          // Pause briefly before trying backup model on transient overload/rate limit
-          if (classified.code === 'rate_limited' || classified.code === 'overloaded') {
-            const remAfter = deadlineAt - Date.now();
-            if (remAfter > 6000) {
-              const waitMs = Math.min(2000, computeAiBackoffMs(1, classified.retryAfterMs, remAfter));
-              await new Promise((r) => setTimeout(r, waitMs));
-            }
-          }
-          break;
-        }
+        routeAbort.signal.removeEventListener('abort', onOuterAbort);
       }
     }
 
-    // Only attempt schema-less fallback when schema/JSON formatting failed (never amplify 429/503 overload)
-    if (!parsedData && !stopAllRetries && sawSchemaOrParseFailure) {
-      const remainingMs = deadlineAt - Date.now();
-      if (remainingMs >= 5000) {
-        try {
-          parsedData = await executeReceiptModelCall({
-            name: 'gemini-3.1-flash-lite',
-            timeoutMs: 16000,
-            thinkingLevel: ThinkingLevel.MINIMAL,
-            useSchema: false,
-          });
-        } catch (err: any) {
-          lastError = err;
-          const classified = classifyReceiptError(err);
-          const status = Number(err?.status || err?.statusCode || 0) || undefined;
-          diagnostics.push({ model: 'gemini-3.1-flash-lite(no-schema)', status, code: classified.code });
-        }
-      }
-    }
-
-    if (!parsedData) {
-      const classified = classifyReceiptError(lastError);
-      const isAuthFailure = classified.code === 'auth';
-      return res.status(isAuthFailure ? 500 : 200).json({
+    if (!parsedRaw) {
+      return res.json({
         success: false,
-        error: classified.userMessage,
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        retryAfterMs: classified.retryAfterMs,
-        diagnostics,
+        fallbackReason: lastCode,
+        data: null,
       });
     }
 
-    if (!parsedData.items || !Array.isArray(parsedData.items)) {
-      parsedData.items = [];
-    }
-    if (parsedData.items.length === 0 && (parsedData.grandTotal > 0 || parsedData.subtotal > 0)) {
-      const totalAmount = parsedData.grandTotal || parsedData.subtotal;
-      parsedData.items.push({
-        name: 'Total Belanja Struk',
-        quantity: 1,
-        unitPrice: totalAmount,
-        totalPrice: totalAmount,
-        confidence: 'medium',
-      });
-    }
-    if (!parsedData.merchantName) parsedData.merchantName = 'Resto / Merchant';
-    if (!parsedData.currency) parsedData.currency = 'IDR';
-    if (typeof parsedData.date === 'string' && parsedData.date.trim()) {
-      const normalizedDate = parseIndonesianDateTime(parsedData.date).calendarDateIso;
-      if (normalizedDate) {
-        parsedData.date = normalizedDate;
-      } else {
-        delete parsedData.date;
-      }
-    } else {
-      delete parsedData.date;
-    }
-    if (!parsedData.subtotal && parsedData.items.length > 0) {
-      parsedData.subtotal = parsedData.items.reduce((acc: number, itm: any) => acc + (itm.totalPrice || 0), 0);
-    }
-
-    const VALID_CATEGORIES = new Set(['tax', 'service_charge', 'discount', 'additional_fee', 'rounding', 'other_charge']);
-    let normalizedCharges: any[] = [];
-
-    if (Array.isArray(parsedData.charges) && parsedData.charges.length > 0) {
-      normalizedCharges = parsedData.charges
-        .filter((c: any) => c && typeof c.name === 'string' && (c.name.trim() || c.amount > 0))
-        .map((c: any, index: number) => {
-          let category = String(c.category || '').toLowerCase().trim();
-          if (!VALID_CATEGORIES.has(category)) {
-            category = 'other_charge';
-          }
-          const type = (c.type === 'discount' || category === 'discount') ? 'discount' : 'charge';
-          const amount = Math.abs(Number(c.amount) || 0);
-          return {
-            id: `charge_${Date.now()}_${index}`,
-            name: c.name.trim() || 'Biaya Tambahan',
-            category,
-            type,
-            amount,
-            confidence: c.confidence === 'high' || c.confidence === 'low' ? c.confidence : 'medium',
-            distributionMethod: 'proportional',
-            notes: c.notes ? String(c.notes).trim() : undefined,
-            isInclusive: Boolean(c.isInclusive),
-          };
-        });
-    } else {
-      if (parsedData.tax > 0) {
-        normalizedCharges.push({
-          id: `charge_${Date.now()}_tax`,
-          name: 'Pajak (PB1/PPN)',
-          category: 'tax',
-          type: 'charge',
-          amount: Math.abs(Number(parsedData.tax) || 0),
-          confidence: 'high',
-          distributionMethod: 'proportional',
-        });
-      }
-      if (parsedData.serviceCharge > 0) {
-        normalizedCharges.push({
-          id: `charge_${Date.now()}_sc`,
-          name: 'Service Charge',
-          category: 'service_charge',
-          type: 'charge',
-          amount: Math.abs(Number(parsedData.serviceCharge) || 0),
-          confidence: 'high',
-          distributionMethod: 'proportional',
-        });
-      }
-      if (parsedData.discount > 0) {
-        normalizedCharges.push({
-          id: `charge_${Date.now()}_disc`,
-          name: 'Diskon Struk',
-          category: 'discount',
-          type: 'discount',
-          amount: Math.abs(Number(parsedData.discount) || 0),
-          confidence: 'high',
-          distributionMethod: 'proportional',
-        });
-      }
-      if (parsedData.additionalFees > 0) {
-        normalizedCharges.push({
-          id: `charge_${Date.now()}_fees`,
-          name: 'Biaya Tambahan',
-          category: 'additional_fee',
-          type: 'charge',
-          amount: Math.abs(Number(parsedData.additionalFees) || 0),
-          confidence: 'high',
-          distributionMethod: 'proportional',
-        });
-      }
-    }
-
-    const instrLower = typeof userInstructions === 'string' ? userInstructions.toLowerCase() : '';
-    const isExplicitEqualDiscount = instrLower.includes('diskon bagi rata') || instrLower.includes('diskon rata');
-    const isExplicitProportionalDiscount =
-      instrLower.includes('diskon bagi adil') ||
-      instrLower.includes('diskon proporsional') ||
-      instrLower.includes('persenan') ||
-      instrLower.includes('persen') ||
-      instrLower.includes('porsi');
-
-    if (isExplicitEqualDiscount || isExplicitProportionalDiscount) {
-      normalizedCharges.forEach((c) => {
-        if (c.type === 'discount' || c.category === 'discount') {
-          c.distributionMethod = isExplicitEqualDiscount ? 'equal' : 'proportional';
-        }
-      });
-      if (!Array.isArray(parsedData.appliedInterpretations)) {
-        parsedData.appliedInterpretations = [];
-      }
-      const discNote = isExplicitEqualDiscount
-        ? 'Diskon struk diatur dibagi rata sama besar ke semua anggota sesuai instruksi.'
-        : 'Diskon struk diatur dibagi secara adil/proporsional sesuai persentase pesanan masing-masing pengguna.';
-      if (!parsedData.appliedInterpretations.includes(discNote)) {
-        parsedData.appliedInterpretations.push(discNote);
-      }
-    }
-
-    parsedData.charges = normalizedCharges;
-
-    parsedData.tax = normalizedCharges
-      .filter((c) => c.category === 'tax' && !c.isInclusive)
-      .reduce((sum, c) => sum + c.amount, 0);
-    parsedData.serviceCharge = normalizedCharges
-      .filter((c) => c.category === 'service_charge' && c.type === 'charge')
-      .reduce((sum, c) => sum + c.amount, 0);
-    parsedData.discount = normalizedCharges
-      .filter((c) => c.type === 'discount' || c.category === 'discount')
-      .reduce((sum, c) => sum + c.amount, 0);
-    parsedData.additionalFees = normalizedCharges
-      .filter((c) => (c.category === 'additional_fee' || c.category === 'rounding' || c.category === 'other_charge') && c.type === 'charge')
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    const nonInclusiveChargesSum = normalizedCharges
-      .filter((c) => c.type === 'charge' && !c.isInclusive)
-      .reduce((sum, c) => sum + c.amount, 0);
-    const discountsSum = normalizedCharges
-      .filter((c) => c.type === 'discount')
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    parsedData.grandTotal = Math.max(0, (parsedData.subtotal || 0) + nonInclusiveChargesSum - discountsSum);
-
+    const normalized = normalizeAiCornerDetectionResult(parsedRaw);
     return res.json({
       success: true,
-      data: parsedData,
+      model: usedModel,
+      data: normalized,
     });
-  } catch (error: any) {
-    console.error('Gemini receipt extraction error:', error);
-    return res.status(500).json({
+  } catch (err: any) {
+    const classified = classifyProofAiError(err);
+    return res.json({
       success: false,
-      error: error?.message || 'Gagal memproses struk. Silakan coba kembali.',
+      fallbackReason: classified.code,
+      data: null,
     });
+  } finally {
+    res.off('close', handleClose);
   }
 });
 

@@ -50,6 +50,7 @@ export interface ReceiptAiInterpretations {
   appliedInterpretations?: string[];
   unresolvedAmbiguities?: string[];
   validationWarnings?: string[];
+  fieldsToVerify?: string[];
 }
 
 export interface Receipt {
@@ -58,6 +59,7 @@ export interface Receipt {
   merchantName: string;
   date: string;
   currency: string;
+  paymentMethod?: string;
   imageUrl?: string;
   items: ReceiptItem[];
   subtotal: number;
@@ -435,7 +437,13 @@ export interface SavedQrisAccount {
   merchantName: string; // Decoded merchant name from tag 59
   merchantCity?: string; // Decoded merchant city from tag 60
   isDefault?: boolean;
+  isActive?: boolean; // Whether QRIS is active for new sessions (default true)
   createdAt: number;
+  updatedAt?: number;
+  revision?: number;
+  isDeleted?: boolean;
+  deletedAt?: number;
+  updatedByDevice?: string;
 }
 
 export interface UserPaymentSettings {

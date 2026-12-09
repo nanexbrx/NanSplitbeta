@@ -4,17 +4,13 @@ import {
   compressImageToJpegLimit,
 } from './receiptImageStore';
 import type { ReceiptScanMode } from '../types';
+import type {
+  AiReceiptCornerDetectionResult,
+  NormalizedReceiptQuad,
+  ReceiptQualityIssues,
+} from '../../server/receiptCornerHelper';
 
-// Precomputed 0.5-luma-step bilateral weight LUT (sigma=9.5) preserves 1px thin thermal digits while smoothing sensor noise
-const BILATERAL_EXP_LUT = (() => {
-  const lut = new Float32Array(512);
-  const inv2SigmaSq = 1 / (2 * 9.5 * 9.5);
-  for (let i = 0; i < 512; i++) {
-    const d = i * 0.5;
-    lut[i] = Math.exp(-d * d * inv2SigmaSq);
-  }
-  return lut;
-})();
+export type { AiReceiptCornerDetectionResult, NormalizedReceiptQuad, ReceiptQualityIssues };
 
 export interface Point2D {
   x: number;
@@ -74,6 +70,9 @@ export interface ReceiptScanDraft {
   editableDefaultQuad: ReceiptQuad;
   isAlreadyTightFrame: boolean;
   detectionConfidence: number;
+  detectionSource: 'gemini_vision' | 'local_contour' | 'tight_frame' | 'full_frame_fallback';
+  aiQualityIssues?: ReceiptQualityIssues;
+  lowConfidenceWarning?: string | null;
   sourcePreviewDataUrl: string;
 }
 
@@ -1685,12 +1684,32 @@ export function computeReceiptQualityMetrics(
   };
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function estimateSmoothBgChannel(
+  grid: Float32Array,
+  bw: number,
+  bh: number,
+  rClose: number,
+  rBlur: number
+): Float32Array {
+  const dilated = fastSeparableDilation(grid, bw, bh, rClose);
+  const closed = fastSeparableErosion(dilated, bw, bh, Math.max(3, Math.round(rClose * 0.88)));
+  const blur1 = fastSeparableBoxBlur(closed, bw, bh, rBlur);
+  return fastSeparableBoxBlur(blur1, bw, bh, Math.max(2, Math.round(rBlur * 0.75)));
+}
+
 /**
- * Applies CamScanner-grade shadow/wrinkle illumination normalization, edge-preserving denoise,
- * faint-thermal adaptive contrast, and halo-free sharpening in one of 3 explicit scan modes:
- * - 'original_color': Natural colors preserved (perspective-warped & deskewed only)
- * - 'document': Clean white background + crisp dark readable ink (without destructive hard binary cutoff)
- * - 'enhanced_color' (DEFAULT): Evenly illuminated clean paper + crisp ink + natural logos/colors preserved
+ * Applies CamScanner-grade multi-scale RGB illumination & white-balance surface normalization,
+ * C1 continuous soft-knee tone mapping (eliminates white blowout and grainy speckling),
+ * faint-thermal ink lift, and stroke-gated sharpening in 3 explicit modes:
+ * - 'original_color': Natural colors strictly untouched after optional perspective warp
+ * - 'document': Clean bright uniform document paper + crisp dark readable ink with smooth edges
+ * - 'enhanced_color' (DEFAULT): Evenly lit, white-balanced natural paper + crisp ink + vivid colored logos
  */
 export function enhanceReceiptRgba(
   data: Uint8ClampedArray,
@@ -1702,110 +1721,159 @@ export function enhanceReceiptRgba(
   if (total < 100) return false;
 
   if (mode === 'original_color') {
-    // Only validate image isn't solid empty; leave colors untouched
     return true;
   }
 
+  const rArr = new Float32Array(total);
+  const gArr = new Float32Array(total);
+  const bArr = new Float32Array(total);
   const luma = new Float32Array(total);
+
   for (let i = 0; i < total; i++) {
     const idx = i * 4;
-    luma[i] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    const r = data[idx];
+    const g = data[idx + 1];
+    const b = data[idx + 2];
+    rArr[i] = r;
+    gArr[i] = g;
+    bArr[i] = b;
+    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
-  // 1. Edge-preserving 3x3 selective bilateral denoise on luminance using LUT (zero Math.exp calls)
-  const denoisedY = new Float32Array(luma);
-  for (let y = 1; y < h - 1; y++) {
-    const row = y * w;
-    for (let x = 1; x < w - 1; x++) {
-      const i = row + x;
-      const yc = luma[i];
-      let wSum = 1;
-      let vSum = yc;
-      for (let dy = -1; dy <= 1; dy++) {
-        const nRow = i + dy * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const yn = luma[nRow + dx];
-          const ad = yn >= yc ? yn - yc : yc - yn;
-          const lutIdx = ad >= 255.5 ? 511 : ((ad * 2 + 0.5) | 0);
-          const weight = BILATERAL_EXP_LUT[lutIdx];
-          vSum += yn * weight;
-          wSum += weight;
+  // 1. Multi-scale downsampled RGB illumination & color-cast surface estimation
+  // Uses <= 240px analysis grid so wide shadows, creases, tungsten lamp gradients, and bold logos bridge smoothly.
+  const gridMax = 240;
+  const gridScale = Math.min(0.5, gridMax / Math.max(w, h));
+  const bw = clamp(Math.round(w * gridScale), 36, 240);
+  const bh = clamp(Math.round(h * gridScale), 36, 240);
+  const stepX = w / bw;
+  const stepY = h / bh;
+
+  const gridR = new Float32Array(bw * bh);
+  const gridG = new Float32Array(bw * bh);
+  const gridB = new Float32Array(bw * bh);
+
+  for (let by = 0; by < bh; by++) {
+    const sy0 = clamp(Math.floor(by * stepY), 0, h - 1);
+    const sy1 = clamp(Math.ceil((by + 1) * stepY) - 1, sy0, h - 1);
+    for (let bx = 0; bx < bw; bx++) {
+      const sx0 = clamp(Math.floor(bx * stepX), 0, w - 1);
+      const sx1 = clamp(Math.ceil((bx + 1) * stepX) - 1, sx0, w - 1);
+      let sR = 0;
+      let sG = 0;
+      let sB = 0;
+      let cnt = 0;
+      for (let sy = sy0; sy <= sy1; sy++) {
+        const row = sy * w;
+        for (let sx = sx0; sx <= sx1; sx++) {
+          const i = row + sx;
+          sR += rArr[i];
+          sG += gArr[i];
+          sB += bArr[i];
+          cnt++;
         }
       }
-      denoisedY[i] = vSum / wSum;
+      const bIdx = by * bw + bx;
+      gridR[bIdx] = sR / Math.max(1, cnt);
+      gridG[bIdx] = sG / Math.max(1, cnt);
+      gridB[bIdx] = sB / Math.max(1, cnt);
     }
   }
 
-  // 2. Multi-scale (2x downsampled) morphological closing + upsample for illumination surface:
-  // Faster (~2.5x) and bridges wide bold restaurant logos / QR codes cleanly while tracking shadow edges.
-  const bw = Math.max(32, Math.ceil(w / 2));
-  const bh = Math.max(32, Math.ceil(h / 2));
-  const halfY = new Float32Array(bw * bh);
-  for (let by = 0; by < bh; by++) {
-    const sy0 = Math.min(h - 1, by * 2);
-    const sy1 = Math.min(h - 1, sy0 + 1);
-    for (let bx = 0; bx < bw; bx++) {
-      const sx0 = Math.min(w - 1, bx * 2);
-      const sx1 = Math.min(w - 1, sx0 + 1);
-      halfY[by * bw + bx] =
-        (denoisedY[sy0 * w + sx0] +
-          denoisedY[sy0 * w + sx1] +
-          denoisedY[sy1 * w + sx0] +
-          denoisedY[sy1 * w + sx1]) *
-        0.25;
-    }
-  }
-  const minHalfDim = Math.min(bw, bh);
-  const rInkHalf = clamp(Math.round(minHalfDim * 0.040), 6, 22);
-  const dilatedHalf = fastSeparableDilation(halfY, bw, bh, rInkHalf);
-  const rCloseHalf = Math.max(4, Math.round(rInkHalf * 0.85));
-  const closedHalf = fastSeparableErosion(dilatedHalf, bw, bh, rCloseHalf);
-  const bgHalf = fastSeparableBoxBlur(closedHalf, bw, bh, clamp(Math.round(rInkHalf * 0.34), 2, 6));
+  const minGridDim = Math.min(bw, bh);
+  const rCloseSmall = clamp(Math.round(minGridDim * 0.024), 3, 5);
+  const rBlurSmall = clamp(Math.round(rCloseSmall * 0.5), 1, 3);
+  const rCloseLarge = clamp(Math.round(minGridDim * 0.058), 6, 16);
+  const rBlurLarge = clamp(Math.round(rCloseLarge * 0.45), 3, 7);
 
-  const bgSurface = new Float32Array(total);
+  const smallBgR = estimateSmoothBgChannel(gridR, bw, bh, rCloseSmall, rBlurSmall);
+  const smallBgG = estimateSmoothBgChannel(gridG, bw, bh, rCloseSmall, rBlurSmall);
+  const smallBgB = estimateSmoothBgChannel(gridB, bw, bh, rCloseSmall, rBlurSmall);
+
+  const largeBgR = estimateSmoothBgChannel(gridR, bw, bh, rCloseLarge, rBlurLarge);
+  const largeBgG = estimateSmoothBgChannel(gridG, bw, bh, rCloseLarge, rBlurLarge);
+  const largeBgB = estimateSmoothBgChannel(gridB, bw, bh, rCloseLarge, rBlurLarge);
+
+  const rawFollowWeight = new Float32Array(bw * bh);
+  for (let k = 0; k < bw * bh; k++) {
+    const sL = 0.299 * smallBgR[k] + 0.587 * smallBgG[k] + 0.114 * smallBgB[k];
+    const lL = 0.299 * largeBgR[k] + 0.587 * largeBgG[k] + 0.114 * largeBgB[k];
+    const gChroma = Math.max(gridR[k], gridG[k], gridB[k]) - Math.min(gridR[k], gridG[k], gridB[k]);
+    const isPaperToneShadow = smoothstep(0.62, 0.76, sL / Math.max(20, lL));
+    const isNeutralCast = 1 - smoothstep(28, 52, gChroma);
+    rawFollowWeight[k] = isPaperToneShadow * isNeutralCast;
+  }
+  const followWeight = fastSeparableBoxBlur(rawFollowWeight, bw, bh, 2);
+
+  const bgGridR = new Float32Array(bw * bh);
+  const bgGridG = new Float32Array(bw * bh);
+  const bgGridB = new Float32Array(bw * bh);
+  for (let k = 0; k < bw * bh; k++) {
+    const wSmall = clamp(followWeight[k], 0, 1);
+    const wLarge = 1 - wSmall;
+    bgGridR[k] = largeBgR[k] * wLarge + smallBgR[k] * wSmall;
+    bgGridG[k] = largeBgG[k] * wLarge + smallBgG[k] * wSmall;
+    bgGridB[k] = largeBgB[k] * wLarge + smallBgB[k] * wSmall;
+  }
+
+  // Bilinearly upsample RGB illumination field & compute normalized per-channel reflectance ratios
+  const ratioR = new Float32Array(total);
+  const ratioG = new Float32Array(total);
+  const ratioB = new Float32Array(total);
+  const ratios = new Float32Array(total);
+  const ratioHist = new Uint32Array(256);
+
+  const scaleToGridX = (bw - 1) / Math.max(1, w - 1);
+  const scaleToGridY = (bh - 1) / Math.max(1, h - 1);
+
   for (let y = 0; y < h; y++) {
-    const fy = y * 0.5;
+    const fy = y * scaleToGridY;
     const y0 = Math.min(bh - 1, fy | 0);
     const y1 = Math.min(bh - 1, y0 + 1);
     const wy = fy - y0;
     const row = y * w;
     for (let x = 0; x < w; x++) {
-      const fx = x * 0.5;
+      const fx = x * scaleToGridX;
       const x0 = Math.min(bw - 1, fx | 0);
       const x1 = Math.min(bw - 1, x0 + 1);
       const wx = fx - x0;
-      const v00 = bgHalf[y0 * bw + x0];
-      const v10 = bgHalf[y0 * bw + x1];
-      const v01 = bgHalf[y1 * bw + x0];
-      const v11 = bgHalf[y1 * bw + x1];
-      bgSurface[row + x] =
-        (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy;
+
+      const i00 = y0 * bw + x0;
+      const i10 = y0 * bw + x1;
+      const i01 = y1 * bw + x0;
+      const i11 = y1 * bw + x1;
+      const w00 = (1 - wx) * (1 - wy);
+      const w10 = wx * (1 - wy);
+      const w01 = (1 - wx) * wy;
+      const w11 = wx * wy;
+
+      const bgR = Math.max(42, bgGridR[i00] * w00 + bgGridR[i10] * w10 + bgGridR[i01] * w01 + bgGridR[i11] * w11);
+      const bgG = Math.max(42, bgGridG[i00] * w00 + bgGridG[i10] * w10 + bgGridG[i01] * w01 + bgGridG[i11] * w11);
+      const bgB = Math.max(42, bgGridB[i00] * w00 + bgGridB[i10] * w10 + bgGridB[i01] * w01 + bgGridB[i11] * w11);
+
+      const i = row + x;
+      const rr = clamp((rArr[i] + 10) / (bgR + 10), 0, 1.18);
+      const rg = clamp((gArr[i] + 10) / (bgG + 10), 0, 1.18);
+      const rb = clamp((bArr[i] + 10) / (bgB + 10), 0, 1.18);
+      ratioR[i] = rr;
+      ratioG[i] = rg;
+      ratioB[i] = rb;
+
+      const lumR = clamp(0.299 * rr + 0.587 * rg + 0.114 * rb, 0, 1.15);
+      ratios[i] = lumR;
+      const bin = ((lumR / 1.15) * 255 + 0.5) | 0;
+      ratioHist[bin > 255 ? 255 : bin]++;
     }
   }
 
-  // 3. Measure reflectance ratio distribution (blending fine raw luma so 1px faint digits stay sharp)
+  // Local neighborhood mean ratio to boost subtle thermal digits inside creases while suppressing broad noise
   const minDim = Math.min(w, h);
-  const ratios = new Float32Array(total);
-  const ratioHist = new Uint32Array(256);
-  for (let i = 0; i < total; i++) {
-    const bg = bgSurface[i] > 36 ? bgSurface[i] : 36;
-    const fineY = luma[i] * 0.65 + denoisedY[i] * 0.35;
-    let r = (fineY + 8) / (bg + 8);
-    if (r < 0) r = 0;
-    else if (r > 1.15) r = 1.15;
-    ratios[i] = r;
-    const bin = ((r / 1.15) * 255 + 0.5) | 0;
-    ratioHist[bin > 255 ? 255 : bin]++;
-  }
-
   const localMeanR = fastSeparableBoxBlur(ratios, w, h, clamp(Math.round(minDim * 0.015), 4, 14));
 
-  // Find low-quantile ink peak (p03 & p14) and paper floor (p60) so bold logos + faint thermal prices both pop!
   let cum = 0;
   let p03Ratio = 0.55;
   let p14Ratio = 0.72;
-  let p60Ratio = 0.94;
+  let p62Ratio = 0.95;
   let gotP03 = false;
   let gotP14 = false;
   for (let b = 0; b < 256; b++) {
@@ -1819,39 +1887,41 @@ export function enhanceReceiptRgba(
       p14Ratio = rVal;
       gotP14 = true;
     }
-    if (cum >= total * 0.60) {
-      p60Ratio = rVal;
+    if (cum >= total * 0.62) {
+      p62Ratio = rVal;
       break;
     }
   }
 
-  // Adaptive paper cutoff + dual-quantile faint-thermal boost
-  const paperCutoff = clamp(Math.min(0.935, p60Ratio * 0.962), 0.83, 0.935);
+  const paperAnchor = clamp(Math.min(0.955, p62Ratio * 0.968), 0.85, 0.955);
   const inkRefRatio = p03Ratio * 0.38 + p14Ratio * 0.62;
-  const inkDepth = clamp(paperCutoff - inkRefRatio, 0.06, 0.68);
+  const inkDepth = clamp(paperAnchor - inkRefRatio, 0.05, 0.68);
   const isFaintThermal = inkDepth < 0.27;
-  const strokeNoiseFloor = isFaintThermal ? 0.052 : 0.068;
+
+  // Continuous C1 tone curve bands (NO hard binary jump -> zero speckling & smooth anti-aliased digits)
+  const noiseGate = isFaintThermal ? 0.036 : 0.048;
+  const edgeFadeTop = noiseGate + (isFaintThermal ? 0.085 : 0.105);
+  const inkSolid = clamp(
+    (paperAnchor - inkRefRatio * 0.64) / Math.max(0.20, paperAnchor),
+    0.24,
+    0.72
+  );
+  const invSolidSpan = 1 / Math.max(0.14, inkSolid - noiseGate);
   const adaptiveGamma =
     mode === 'document'
-      ? clamp(2.0 + (0.45 - inkDepth) * 2.6, 1.88, 3.45)
-      : clamp(1.72 + (0.45 - inkDepth) * 2.25, 1.62, 3.05);
+      ? clamp(1.85 + (0.45 - inkDepth) * 2.1, 1.75, 2.95)
+      : clamp(1.52 + (0.45 - inkDepth) * 1.85, 1.42, 2.65);
 
-  // Precompute 1025-entry gamma curve LUT so inner loop executes zero Math.pow() calls
   const gammaLut = new Float32Array(1025);
   for (let k = 0; k <= 1024; k++) {
     gammaLut[k] = Math.pow(k / 1024, adaptiveGamma);
   }
-  const maxInkStrength = clamp(
-    (paperCutoff - inkRefRatio * 0.62) / Math.max(0.20, paperCutoff),
-    0.24,
-    0.72
-  );
-  const invInkRange = 1 / Math.max(0.14, maxInkStrength - strokeNoiseFloor);
-  const paperFloorRef = paperCutoff - 0.03;
-  const invTopRange = 1 / Math.max(0.08, 1.05 - paperFloorRef);
-  const targetMax = mode === 'document' ? 230 : 236;
-  const targetMin = mode === 'document' ? 6 : 12;
-  const targetSpan = targetMax - targetMin;
+
+  // Natural paper white (never clipped 255 blowout) & crisp readable ink floor
+  const paperFloorLuma = mode === 'document' ? 245 : 237;
+  const paperCeilLuma = mode === 'document' ? 252 : 246;
+  const targetInkFloor = mode === 'document' ? 12 : 20;
+  const targetInkShoulder = mode === 'document' ? 185 : 198;
 
   const normLuma = new Float32Array(total);
   let paperPixels = 0;
@@ -1859,84 +1929,76 @@ export function enhanceReceiptRgba(
 
   for (let i = 0; i < total; i++) {
     const idx = i * 4;
-    const r = data[idx];
-    const g = data[idx + 1];
-    const b = data[idx + 2];
-    const yOrig = luma[i] > 1 ? luma[i] : 1;
+    const origR = rArr[i];
+    const origG = gArr[i];
+    const origB = bArr[i];
+    const chroma = Math.max(origR, origG, origB) - Math.min(origR, origG, origB);
+
+    const rr = ratioR[i];
+    const rg = ratioG[i];
+    const rb = ratioB[i];
     const ratio = ratios[i];
     const localR = localMeanR[i];
 
-    // Combine global reflectance deficit with high-frequency local stroke dip:
-    // Smooth wavy paper curls track localMeanR closely -> inkStrength stays below floor -> pure clean paper.
-    // Thin thermal strokes & bold logos stand out sharply via either local dip or deep global ink deficit.
-    const globalDeficit = ratio < paperCutoff ? (paperCutoff - ratio) / Math.max(0.20, paperCutoff) : 0;
+    const globalDeficit = ratio < paperAnchor ? (paperAnchor - ratio) / Math.max(0.20, paperAnchor) : 0;
     const localDip = ratio < localR ? (localR - ratio) / Math.max(0.20, localR) : 0;
-    const inkStrength = Math.max(globalDeficit * 0.94, localDip * 1.54 + globalDeficit * 0.36);
+    const inkStrength = Math.max(globalDeficit * 0.94, localDip * 1.42 + globalDeficit * 0.34);
 
-    let enhancedY: number;
-    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-    const isPaperPixel = inkStrength <= strokeNoiseFloor;
-    if (isPaperPixel) {
-      let tPaper = (ratio - paperFloorRef) * invTopRange;
-      if (tPaper < 0) tPaper = 0;
-      else if (tPaper > 1) tPaper = 1;
-      if (mode === 'document') {
-        enhancedY = clamp(250 + tPaper * 5, 249, 255);
-      } else {
-        enhancedY = clamp(244 + tPaper * 10, 243, 254);
+    // Continuous paper radiance with gentle highlight rolloff (prevents flat white 255 clipping)
+    const tTop = clamp((ratio - (paperAnchor - 0.04)) / 0.14, 0, 1);
+    const paperY = paperFloorLuma + smoothstep(0, 1, tTop) * (paperCeilLuma - paperFloorLuma);
+
+    // Smooth continuous ink curve
+    const tDark = clamp((inkStrength - noiseGate) * invSolidSpan, 0, 1);
+    const tInk = 1 - tDark;
+    const gammaY = targetInkFloor + gammaLut[(tInk * 1024 + 0.5) | 0] * (targetInkShoulder - targetInkFloor);
+
+    // Smooth C1 blend across anti-aliased edge transition [noiseGate .. edgeFadeTop]
+    const inkMix = smoothstep(noiseGate, edgeFadeTop, inkStrength);
+    let enhancedY = paperY * (1 - inkMix) + gammaY * inkMix;
+
+    // Preserve natural bright hue floor on vivid brand logos/stamps in Enhanced Color
+    if (mode === 'enhanced_color' && chroma >= 26 && inkMix > 0.25) {
+      const colorFloor = clamp(32 + chroma * 0.58, 32, 134);
+      if (enhancedY < colorFloor) {
+        enhancedY = enhancedY + (colorFloor - enhancedY) * smoothstep(26, 56, chroma);
       }
-      paperPixels++;
-    } else {
-      // Normalize ink strength [strokeNoiseFloor .. maxInkStrength] -> [1 -> 0] (0 = darkest ink)
-      let tDark = (inkStrength - strokeNoiseFloor) * invInkRange;
-      if (tDark < 0) tDark = 0;
-      else if (tDark > 1) tDark = 1;
-      const tInk = 1 - tDark;
-      const gVal = gammaLut[(tInk * 1024 + 0.5) | 0];
-      enhancedY = clamp(targetMin + gVal * targetSpan, targetMin, targetMax);
-      // In Enhanced Color, preserve luminance floor on saturated logos/stamps so brand hues stay vivid
-      if (mode === 'enhanced_color' && chroma >= 26) {
-        const colorFloor = clamp(24 + chroma * 0.62, 26, 128);
-        if (enhancedY < colorFloor) enhancedY = colorFloor;
-      }
-      if (enhancedY < 188) inkPixels++;
     }
+
+    if (inkMix < 0.2) paperPixels++;
+    if (enhancedY < 188) inkPixels++;
 
     normLuma[i] = enhancedY;
 
-    const scale = enhancedY / yOrig;
-    const sr = r * scale;
-    const sg = g * scale;
-    const sb = b * scale;
+    // White-balanced reflectance color restoration using (ratioR, ratioG, ratioB)
+    const ratioLuma = Math.max(0.08, ratio);
+    const wbR = clamp(enhancedY * (rr / ratioLuma), 0, 255);
+    const wbG = clamp(enhancedY * (rg / ratioLuma), 0, 255);
+    const wbB = clamp(enhancedY * (rb / ratioLuma), 0, 255);
 
     let keepColorFactor: number;
     if (mode === 'document') {
-      // Document mode: crisp neutral white paper + dark ink, keeping only saturated stamps subtly
-      keepColorFactor = !isPaperPixel && chroma > 46 ? 0.26 : 0.02;
+      // Document: crisp clean neutral white paper + deep ink; only faint tint on heavily saturated stamps
+      keepColorFactor = inkMix > 0.45 && chroma > 48 ? 0.22 * inkMix : 0.02;
     } else {
-      // Enhanced Color: strip warm/shadow cast on blank paper while keeping colored logos/stamps vivid
-      if (isPaperPixel && chroma < 38) {
-        keepColorFactor = 0.08;
-      } else if (chroma >= 24) {
-        keepColorFactor = clamp(0.55 + (chroma - 24) / 52, 0.55, 0.96);
-      } else {
-        keepColorFactor = 0.18;
-      }
+      // Enhanced Color: strip warm/cool cast smoothly on low-chroma background, preserve colorful stamps vividly
+      const bgCastStrip = smoothstep(18, 48, chroma);
+      keepColorFactor = 0.08 + bgCastStrip * (0.48 + 0.40 * smoothstep(24, 72, chroma));
     }
 
-    data[idx] = clamp(Math.round(enhancedY + (sr - enhancedY) * keepColorFactor), 0, 255);
-    data[idx + 1] = clamp(Math.round(enhancedY + (sg - enhancedY) * keepColorFactor), 0, 255);
-    data[idx + 2] = clamp(Math.round(enhancedY + (sb - enhancedY) * keepColorFactor), 0, 255);
+    data[idx] = clamp(Math.round(enhancedY + (wbR - enhancedY) * keepColorFactor), 0, 255);
+    data[idx + 1] = clamp(Math.round(enhancedY + (wbG - enhancedY) * keepColorFactor), 0, 255);
+    data[idx + 2] = clamp(Math.round(enhancedY + (wbB - enhancedY) * keepColorFactor), 0, 255);
   }
 
   // Degeneracy sanity guard
-  if (paperPixels / total < 0.10 || inkPixels / total < 0.0015) {
+  if (paperPixels / total < 0.08 || inkPixels / total < 0.0012) {
     return false;
   }
 
-  // 4. Halo-free mild 3x3 Gaussian unsharp mask on enhanced output
+  // 2. Noise-cored stroke-aware 3x3 sharpening (sharpens glyph edges without amplifying flat paper noise)
   const copy = new Uint8ClampedArray(data);
-  const strength = mode === 'document' ? 0.50 : 0.42;
+  const strength = mode === 'document' ? 0.46 : 0.38;
   for (let y = 1; y < h - 1; y++) {
     const row = y * w;
     for (let x = 1; x < w - 1; x++) {
@@ -1952,7 +2014,11 @@ export function enhanceReceiptRgba(
           normLuma[i + w] * 2 +
           normLuma[i + w + 1]) /
         16;
-      const delta = clamp((normLuma[i] - gBlur) * strength, -34, 34);
+      const lap = normLuma[i] - gBlur;
+      const absLap = Math.abs(lap);
+      if (absLap <= 2.6) continue;
+      const coring = smoothstep(2.6, 12.0, absLap);
+      const delta = clamp(lap * strength * coring, -28, 28);
       const idx = i * 4;
       data[idx] = clamp(Math.round(copy[idx] + delta), 0, 255);
       data[idx + 1] = clamp(Math.round(copy[idx + 1] + delta), 0, 255);
@@ -2356,12 +2422,211 @@ async function decodeReceiptSourceToDrawable(
   }
 }
 
+export function scaleNormalizedQuadToPixels(
+  norm: NormalizedReceiptQuad,
+  w: number,
+  h: number
+): ReceiptQuad {
+  const maxX = Math.max(1, w - 1);
+  const maxY = Math.max(1, h - 1);
+  return orderQuadCorners([
+    { x: clamp(norm.tl.x * w, 0, maxX), y: clamp(norm.tl.y * h, 0, maxY) },
+    { x: clamp(norm.tr.x * w, 0, maxX), y: clamp(norm.tr.y * h, 0, maxY) },
+    { x: clamp(norm.br.x * w, 0, maxX), y: clamp(norm.br.y * h, 0, maxY) },
+    { x: clamp(norm.bl.x * w, 0, maxX), y: clamp(norm.bl.y * h, 0, maxY) },
+  ]);
+}
+
+function isPointSkinTone(rgba: Uint8ClampedArray, w: number, h: number, px: number, py: number): boolean {
+  const x = clamp(Math.round(px), 0, w - 1);
+  const y = clamp(Math.round(py), 0, h - 1);
+  const idx = (y * w + x) * 4;
+  const r = rgba[idx];
+  const g = rgba[idx + 1];
+  const b = rgba[idx + 2];
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  return r > b + 20 && r - g > 6 && chroma > 24 && r > 90;
+}
+
+export function applyFingerSafeOuterMargin(
+  quad: ReceiptQuad,
+  w: number,
+  h: number,
+  rgba?: Uint8ClampedArray
+): ReceiptQuad {
+  const qCenter = {
+    x: (quad.tl.x + quad.tr.x + quad.br.x + quad.bl.x) * 0.25,
+    y: (quad.tl.y + quad.tr.y + quad.br.y + quad.bl.y) * 0.25,
+  };
+  const padPx = Math.max(2, Math.min(w, h) * 0.006);
+  const expandCorner = (pt: Point2D): Point2D => {
+    const dx = pt.x - qCenter.x;
+    const dy = pt.y - qCenter.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    if (rgba) {
+      for (const probeDist of [4, 10]) {
+        if (isPointSkinTone(rgba, w, h, pt.x + ux * probeDist, pt.y + uy * probeDist)) {
+          return { x: pt.x, y: pt.y };
+        }
+      }
+    }
+    return {
+      x: clamp(pt.x + dx * 0.005 + ux * padPx * 0.5, 0, w - 1),
+      y: clamp(pt.y + dy * 0.005 + uy * padPx * 0.5, 0, h - 1),
+    };
+  };
+  return {
+    tl: expandCorner(quad.tl),
+    tr: expandCorner(quad.tr),
+    br: expandCorner(quad.br),
+    bl: expandCorner(quad.bl),
+  };
+}
+
+/**
+ * Pure fusion of server Gemini Vision corner detection + local worker contour detector.
+ * Keeps AI accuracy priority when confident (>= 0.58), respects tight digital screenshots,
+ * prevents risky over-crop when uncertain, and surfaces occluded text / manual-crop warnings.
+ */
+export function fuseAiAndLocalBoundary(params: {
+  aiResult: AiReceiptCornerDetectionResult | null;
+  localQuad: ReceiptQuad | null;
+  localRawQuad: ReceiptQuad | null;
+  localBoundary: BoundaryDetectionOutput;
+  workW: number;
+  workH: number;
+  srcRgba?: Uint8ClampedArray;
+}): {
+  detectedQuad: ReceiptQuad | null;
+  rawDetectedQuad: ReceiptQuad | null;
+  isAlreadyTightFrame: boolean;
+  detectionConfidence: number;
+  detectionSource: 'gemini_vision' | 'local_contour' | 'tight_frame' | 'full_frame_fallback';
+  lowConfidenceWarning: string | null;
+} {
+  const { aiResult, localQuad, localRawQuad, localBoundary, workW, workH, srcRgba } = params;
+
+  if (aiResult) {
+    if (aiResult.detectionStatus === 'full_frame_digital' && aiResult.confidence >= 0.55) {
+      return {
+        detectedQuad: null,
+        rawDetectedQuad: null,
+        isAlreadyTightFrame: true,
+        detectionConfidence: aiResult.confidence,
+        detectionSource: 'tight_frame',
+        lowConfidenceWarning: null,
+      };
+    }
+
+    if (aiResult.detectionStatus === 'detected' && aiResult.corners && aiResult.confidence >= 0.58) {
+      const rawPixelQuad = scaleNormalizedQuadToPixels(aiResult.corners, workW, workH);
+      const val = validateReceiptQuad(rawPixelQuad, workW, workH);
+      if (val.valid) {
+        const safeQuad = applyFingerSafeOuterMargin(rawPixelQuad, workW, workH, srcRgba);
+        return {
+          detectedQuad: safeQuad,
+          rawDetectedQuad: rawPixelQuad,
+          isAlreadyTightFrame: false,
+          detectionConfidence: aiResult.confidence,
+          detectionSource: 'gemini_vision',
+          lowConfidenceWarning: null,
+        };
+      }
+    }
+  }
+
+  // Fallback to local contour detection only when local confidence is solid
+  if (localBoundary.isAlreadyTightFrame && !aiResult?.detected) {
+    return {
+      detectedQuad: null,
+      rawDetectedQuad: null,
+      isAlreadyTightFrame: true,
+      detectionConfidence: localBoundary.confidence,
+      detectionSource: 'tight_frame',
+      lowConfidenceWarning: null,
+    };
+  }
+
+  const localThreshold = aiResult?.detectionStatus === 'uncertain' ? 0.72 : 0.55;
+  if (localQuad && localBoundary.confidence >= localThreshold) {
+    return {
+      detectedQuad: localQuad,
+      rawDetectedQuad: localRawQuad,
+      isAlreadyTightFrame: false,
+      detectionConfidence: localBoundary.confidence,
+      detectionSource: 'local_contour',
+      lowConfidenceWarning:
+        localBoundary.confidence < 0.70
+          ? 'Batas struk terdeteksi dengan keyakinan sedang. Periksa lewat "Atur 4 Sudut" bila tepi perlu disesuaikan.'
+          : null,
+    };
+  }
+
+  return {
+    detectedQuad: null,
+    rawDetectedQuad: null,
+    isAlreadyTightFrame: false,
+    detectionConfidence: aiResult?.confidence || localBoundary.confidence || 0,
+    detectionSource: 'full_frame_fallback',
+    lowConfidenceWarning:
+      'Batas kertas belum terdeteksi meyakinkan; frame penuh dipertahankan agar tulisan tidak terpotong.',
+  };
+}
+
+async function requestAiCornerDetection(
+  detectJpegDataUrl: string,
+  signal?: AbortSignal
+): Promise<AiReceiptCornerDetectionResult | null> {
+  if (typeof fetch !== 'function' || !detectJpegDataUrl) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('AI corner timeout')), 9500);
+  const onOuterAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      return null;
+    }
+    signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  try {
+    const resp = await fetch('/api/detect-receipt-corners', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: detectJpegDataUrl,
+        mimeType: 'image/jpeg',
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json().catch(() => null)) as {
+      success?: boolean;
+      data?: AiReceiptCornerDetectionResult | null;
+    } | null;
+    if (json?.success && json.data) {
+      return json.data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+}
+
 /**
  * Step 1 of interactive scan: compresses immutable original <= 200 KB JPEG, loads working pixel buffer,
- * and auto-detects the 4 receipt corners for auto-crop & manual adjustment preview (worker-offloaded).
+ * and runs single-flight Gemini Vision + local worker 4-corner detection (gracefully falling back to local/full-frame).
  */
 export async function prepareReceiptScanDraft(
-  source: File | Blob | string
+  source: File | Blob | string,
+  options?: { signal?: AbortSignal; enableAiDetection?: boolean }
 ): Promise<ReceiptScanDraft> {
   const [original, decoded] = await Promise.all([
     compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES),
@@ -2372,7 +2637,7 @@ export async function prepareReceiptScanDraft(
     const natW = decoded.width;
     const natH = decoded.height;
     const maxDim = 1600;
-    let scaleFactor = natW > maxDim || natH > maxDim ? Math.min(maxDim / natW, maxDim / natH) : 1;
+    const scaleFactor = natW > maxDim || natH > maxDim ? Math.min(maxDim / natW, maxDim / natH) : 1;
     let workW = Math.max(160, Math.round(natW * scaleFactor));
     let workH = Math.max(160, Math.round(natH * scaleFactor));
     if (workW * workH > 1_650_000) {
@@ -2391,7 +2656,7 @@ export async function prepareReceiptScanDraft(
     srcCtx.drawImage(decoded.drawable, 0, 0, workW, workH);
     const srcRgba = srcCtx.getImageData(0, 0, workW, workH).data;
 
-    // Downsampled ~320px analysis buffer for boundary & 4-corner detection
+    // Downsampled ~320px analysis buffer for local worker contour detection
     const detectMax = 320;
     const detectScale = Math.min(1, detectMax / Math.max(workW, workH));
     const dW = Math.max(60, Math.round(workW * detectScale));
@@ -2403,28 +2668,64 @@ export async function prepareReceiptScanDraft(
     if (!detectCtx) throw new Error('Canvas 2D detection tidak tersedia.');
     detectCtx.drawImage(srcCanvas, 0, 0, dW, dH);
 
-    const detectPixels = new Uint8ClampedArray(detectCtx.getImageData(0, 0, dW, dH).data);
-    let boundary = await callImageWorker<BoundaryDetectionOutput>(
-      { type: 'detect_boundary', buffer: detectPixels.buffer, width: dW, height: dH },
-      [detectPixels.buffer]
-    );
-    if (!boundary) {
-      // Fallback if worker unavailable or timed out (re-read if detached)
-      const fallbackPixels =
-        detectPixels.byteLength > 0 ? detectPixels : detectCtx.getImageData(0, 0, dW, dH).data;
-      boundary = detectReceiptBoundaryFromRgba(fallbackPixels, dW, dH);
+    // Compact <= 768px JPEG ONLY when explicit AI corner assist is enabled (disabled by default to preserve Gemini OCR quota)
+    let aiDetectDataUrl = '';
+    if (options?.enableAiDetection === true) {
+      const aiMax = 768;
+      const aiScale = Math.min(1, aiMax / Math.max(workW, workH));
+      const aW = Math.max(120, Math.round(workW * aiScale));
+      const aH = Math.max(120, Math.round(workH * aiScale));
+      const aiCanvas = document.createElement('canvas');
+      aiCanvas.width = aW;
+      aiCanvas.height = aH;
+      const aiCtx = aiCanvas.getContext('2d');
+      if (aiCtx) {
+        aiCtx.drawImage(srcCanvas, 0, 0, aW, aH);
+        aiDetectDataUrl = aiCanvas.toDataURL('image/jpeg', 0.76);
+      }
     }
+
+    const detectPixels = new Uint8ClampedArray(detectCtx.getImageData(0, 0, dW, dH).data);
+    const localPromise = (async () => {
+      let boundary = await callImageWorker<BoundaryDetectionOutput>(
+        { type: 'detect_boundary', buffer: detectPixels.buffer, width: dW, height: dH },
+        [detectPixels.buffer]
+      );
+      if (!boundary) {
+        const fallbackPixels =
+          detectPixels.byteLength > 0 ? detectPixels : detectCtx.getImageData(0, 0, dW, dH).data;
+        boundary = detectReceiptBoundaryFromRgba(fallbackPixels, dW, dH);
+      }
+      return boundary;
+    })();
+
+    const aiPromise =
+      options?.enableAiDetection === true && aiDetectDataUrl
+        ? requestAiCornerDetection(aiDetectDataUrl, options?.signal)
+        : Promise.resolve(null);
+
+    const [boundary, aiResult] = await Promise.all([localPromise, aiPromise]);
 
     const invX = workW / dW;
     const invY = workH / dH;
-    const detectedQuad =
+    const localQuad =
       boundary.quad && !boundary.isAlreadyTightFrame
         ? scaleQuad(boundary.quad, invX, invY, workW, workH)
         : null;
-    const rawDetectedQuad =
+    const localRawQuad =
       boundary.rawQuad && !boundary.isAlreadyTightFrame
         ? scaleQuad(boundary.rawQuad, invX, invY, workW, workH)
         : null;
+
+    const fused = fuseAiAndLocalBoundary({
+      aiResult,
+      localQuad,
+      localRawQuad,
+      localBoundary: boundary,
+      workW,
+      workH,
+      srcRgba,
+    });
 
     const sourcePreviewDataUrl = srcCanvas.toDataURL('image/jpeg', 0.88);
 
@@ -2435,11 +2736,14 @@ export async function prepareReceiptScanDraft(
       originalBlob: original.blob,
       originalDataUrl: original.dataUrl,
       originalSizeBytes: original.sizeBytes,
-      detectedQuad,
-      rawDetectedQuad,
-      editableDefaultQuad: detectedQuad || makeDefaultInsetQuad(workW, workH, 0.04),
-      isAlreadyTightFrame: boundary.isAlreadyTightFrame,
-      detectionConfidence: boundary.confidence,
+      detectedQuad: fused.detectedQuad,
+      rawDetectedQuad: fused.rawDetectedQuad,
+      editableDefaultQuad: fused.detectedQuad || makeDefaultInsetQuad(workW, workH, 0.04),
+      isAlreadyTightFrame: fused.isAlreadyTightFrame,
+      detectionConfidence: fused.detectionConfidence,
+      detectionSource: fused.detectionSource,
+      ...(aiResult ? { aiQualityIssues: aiResult.qualityIssues } : {}),
+      lowConfidenceWarning: fused.lowConfidenceWarning,
       sourcePreviewDataUrl,
     };
   } finally {

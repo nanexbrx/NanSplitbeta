@@ -97,9 +97,11 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   const [cloudFeedback, setCloudFeedback] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Load initial settings
+  // Load initial settings and keep synced with live cloud updates while open
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+
+    const loadSettings = () => {
       const banks = StorageService.getBankAccounts();
       const wallets = StorageService.getEWallets();
       const qris = StorageService.getDefaultQris();
@@ -114,9 +116,15 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
       } else {
         setMerchantInfo(null);
       }
+    };
 
-      setCloudFeedback(null);
-    }
+    loadSettings();
+    setCloudFeedback(null);
+
+    window.addEventListener('nansplit:settings-updated', loadSettings);
+    return () => {
+      window.removeEventListener('nansplit:settings-updated', loadSettings);
+    };
   }, [isOpen]);
 
   // Render QR Canvas preview when qrisPayload changes
@@ -261,7 +269,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
       setIsSavingCloud(true);
       setCloudFeedback(null);
 
-      // Save locally
+      // Save locally & queue unified catalog/settings snapshot
       StorageService.saveBankAccounts(bankAccounts);
       StorageService.saveEWallets(eWallets);
       StorageService.saveDefaultQris(
@@ -271,17 +279,16 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
       const formattedInfo = StorageService.updateFormattedPaymentInfo();
 
-      // Explicit Cloud Firestore Sync
-      await FirebaseService.saveUserSettings({
-        bankAccounts,
-        eWallets,
-        defaultQrisPayload: qrisPayload,
-        defaultQrisMerchantName: merchantInfo?.merchantName || undefined,
-        bankPaymentInfo: formattedInfo,
-      });
-      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-
-      setCloudFeedback('Data Rekening, E-Wallet & QRIS Statis Berhasil Disimpan ke Google Cloud!');
+      // Explicit immediate Cloud Firestore Sync with complete QRIS catalog + settings
+      const syncResult = await StorageService.syncUserSettingsToCloud({ immediate: true });
+      if (syncResult.synced) {
+        void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
+        setCloudFeedback('Data Rekening, E-Wallet & QRIS Statis Berhasil Disimpan ke Google Cloud!');
+      } else if (syncResult.reason === 'not_logged_in') {
+        setCloudFeedback('Tersimpan di perangkat lokal. Login akun Google untuk sinkronisasi antarperangkat.');
+      } else {
+        setCloudFeedback('Tersimpan di perangkat lokal. Gagal sinkron ke Cloud, periksa koneksi.');
+      }
 
       if (onSaved) {
         onSaved({

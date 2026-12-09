@@ -49,56 +49,87 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
   const hasQris = allQrisAccounts.length > 0 || Boolean(session?.merchantQrisPayload) || Boolean(StorageService.getDefaultQris());
 
-  // Load all available saved payment methods whenever modal opens
+  // Load all available saved payment methods whenever modal opens and stay synced with live cloud updates
   useEffect(() => {
     if (!isOpen) return;
 
-    const banks = StorageService.getBankAccounts();
-    const wallets = StorageService.getEWallets();
-    const qrisList = StorageService.getQrisAccounts();
-    setAllBanks(banks);
-    setAllWallets(wallets);
-    setAllQrisAccounts(qrisList);
-    const hasAvailableQris = qrisList.length > 0 || Boolean(session?.merchantQrisPayload) || Boolean(StorageService.getDefaultQris());
+    const loadCatalogState = (preserveSelection: boolean) => {
+      const banks = StorageService.getBankAccounts();
+      const wallets = StorageService.getEWallets();
+      const activeQrisList = StorageService.getQrisAccounts();
+      const fullCatalog = StorageService.getQrisCatalog();
 
-    const defaultAcc = StorageService.getDefaultQrisAccount();
-    const initialQrisId = session?.selectedQrisId || defaultAcc?.id || qrisList[0]?.id || '';
-    setSelectedQrisId(initialQrisId);
+      const explicitSessionIds = new Set<string>([
+        ...(Array.isArray(session?.selectedQrisIds) ? session.selectedQrisIds : []),
+        ...(session?.selectedQrisId ? [session.selectedQrisId] : []),
+      ]);
+      const qrisList = [
+        ...activeQrisList,
+        ...fullCatalog.filter(
+          (q) => q.isActive === false && explicitSessionIds.has(q.id)
+        ),
+      ];
 
-    if (Array.isArray(session?.selectedQrisIds)) {
-      setSelectedQrisIds(new Set(session.selectedQrisIds));
-    } else if (session?.selectedQrisId) {
-      setSelectedQrisIds(new Set([session.selectedQrisId]));
-    } else if (initialQrisId) {
-      setSelectedQrisIds(new Set([initialQrisId]));
-    } else {
-      setSelectedQrisIds(new Set());
-    }
+      setAllBanks(banks);
+      setAllWallets(wallets);
+      setAllQrisAccounts(qrisList);
 
-    // If session already has a custom selection
-    if (session?.selectedBankAccountIds !== undefined) {
-      setSelectedBankIds(new Set(session.selectedBankAccountIds));
-    } else if (session?.bankAccounts && session.bankAccounts.length > 0) {
-      setSelectedBankIds(new Set(session.bankAccounts.map((b) => b.id)));
-    } else {
-      // Default: all saved banks
-      setSelectedBankIds(new Set(banks.map((b) => b.id)));
-    }
+      if (preserveSelection) {
+        return;
+      }
 
-    if (session?.selectedEWalletIds !== undefined) {
-      setSelectedWalletIds(new Set(session.selectedEWalletIds));
-    } else if (session?.eWallets && session.eWallets.length > 0) {
-      setSelectedWalletIds(new Set(session.eWallets.map((w) => w.id)));
-    } else {
-      // Default: all saved e-wallets
-      setSelectedWalletIds(new Set(wallets.map((w) => w.id)));
-    }
+      const hasAvailableQris =
+        qrisList.length > 0 ||
+        Boolean(session?.merchantQrisPayload) ||
+        Boolean(StorageService.getDefaultQris());
 
-    if (session?.includeQris !== undefined) {
-      setIncludeQris(session.includeQris);
-    } else {
-      setIncludeQris(hasAvailableQris);
-    }
+      const defaultAcc = StorageService.getDefaultQrisAccount();
+      const initialQrisId = session?.selectedQrisId || defaultAcc?.id || qrisList[0]?.id || '';
+      setSelectedQrisId(initialQrisId);
+
+      if (Array.isArray(session?.selectedQrisIds)) {
+        setSelectedQrisIds(new Set(session.selectedQrisIds));
+      } else if (session?.selectedQrisId) {
+        setSelectedQrisIds(new Set([session.selectedQrisId]));
+      } else if (initialQrisId) {
+        setSelectedQrisIds(new Set([initialQrisId]));
+      } else {
+        setSelectedQrisIds(new Set());
+      }
+
+      // If session already has a custom selection
+      if (session?.selectedBankAccountIds !== undefined) {
+        setSelectedBankIds(new Set(session.selectedBankAccountIds));
+      } else if (session?.bankAccounts && session.bankAccounts.length > 0) {
+        setSelectedBankIds(new Set(session.bankAccounts.map((b) => b.id)));
+      } else {
+        // Default: all saved banks
+        setSelectedBankIds(new Set(banks.map((b) => b.id)));
+      }
+
+      if (session?.selectedEWalletIds !== undefined) {
+        setSelectedWalletIds(new Set(session.selectedEWalletIds));
+      } else if (session?.eWallets && session.eWallets.length > 0) {
+        setSelectedWalletIds(new Set(session.eWallets.map((w) => w.id)));
+      } else {
+        // Default: all saved e-wallets
+        setSelectedWalletIds(new Set(wallets.map((w) => w.id)));
+      }
+
+      if (session?.includeQris !== undefined) {
+        setIncludeQris(session.includeQris);
+      } else {
+        setIncludeQris(hasAvailableQris);
+      }
+    };
+
+    loadCatalogState(false);
+
+    const handleSettingsUpdated = () => loadCatalogState(true);
+    window.addEventListener('nansplit:settings-updated', handleSettingsUpdated);
+    return () => {
+      window.removeEventListener('nansplit:settings-updated', handleSettingsUpdated);
+    };
   }, [isOpen, session]);
 
   if (!isOpen) return null;
@@ -342,6 +373,11 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-slate-900 truncate">{q.name}</span>
+                                {q.isActive === false && (
+                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded">
+                                    Nonaktif Global
+                                  </span>
+                                )}
                                 {q.isDefault && (
                                   <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-slate-100 text-slate-600 rounded">
                                     Default

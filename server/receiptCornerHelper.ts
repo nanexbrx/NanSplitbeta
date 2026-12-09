@@ -1,0 +1,229 @@
+export interface NormalizedPoint2D {
+  x: number;
+  y: number;
+}
+
+export interface NormalizedReceiptQuad {
+  tl: NormalizedPoint2D;
+  tr: NormalizedPoint2D;
+  br: NormalizedPoint2D;
+  bl: NormalizedPoint2D;
+}
+
+export interface ReceiptQualityIssues {
+  isTilted: boolean;
+  isFoldedOrWrinkled: boolean;
+  isBlurry: boolean;
+  hasUnevenLightingOrShadow: boolean;
+  hasFingerOutsideEdge: boolean;
+  hasFingerCoveringText: boolean;
+  occludedTextWarning: string;
+}
+
+export interface AiReceiptCornerDetectionResult {
+  detectionStatus: 'detected' | 'full_frame_digital' | 'uncertain';
+  detected: boolean;
+  confidence: number;
+  corners: NormalizedReceiptQuad | null;
+  qualityIssues: ReceiptQualityIssues;
+  notes: string;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function cross2D(a: NormalizedPoint2D, b: NormalizedPoint2D, c: NormalizedPoint2D): number {
+  return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+}
+
+function quadArea(pts: NormalizedPoint2D[]): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % pts.length];
+    sum += p1.x * p2.y - p2.x * p1.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+function cornerAngleDeg(
+  prev: NormalizedPoint2D,
+  curr: NormalizedPoint2D,
+  next: NormalizedPoint2D
+): number {
+  const v1x = prev.x - curr.x;
+  const v1y = prev.y - curr.y;
+  const v2x = next.x - curr.x;
+  const v2y = next.y - curr.y;
+  const m1 = Math.hypot(v1x, v1y);
+  const m2 = Math.hypot(v2x, v2y);
+  if (m1 < 1e-6 || m2 < 1e-6) return 0;
+  const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
+  return (Math.acos(cos) * 180) / Math.PI;
+}
+
+function orderNormalizedQuad(pts: NormalizedPoint2D[]): NormalizedReceiptQuad {
+  const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25;
+  const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25;
+  const sorted = [...pts].sort(
+    (a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
+  );
+  // Start at top-left (smallest x + y)
+  let tlIdx = 0;
+  let minSum = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = sorted[i].x + sorted[i].y;
+    if (s < minSum) {
+      minSum = s;
+      tlIdx = i;
+    }
+  }
+  const ordered = [
+    sorted[tlIdx],
+    sorted[(tlIdx + 1) % 4],
+    sorted[(tlIdx + 2) % 4],
+    sorted[(tlIdx + 3) % 4],
+  ];
+  return {
+    tl: ordered[0],
+    tr: ordered[1],
+    br: ordered[2],
+    bl: ordered[3],
+  };
+}
+
+function validateNormalizedQuad(q: NormalizedReceiptQuad): boolean {
+  const pts = [q.tl, q.tr, q.br, q.bl];
+  const area = quadArea(pts);
+  if (!Number.isFinite(area) || area < 0.08 || area > 0.99) {
+    return false;
+  }
+
+  // Strictly convex with non-degenerate winding
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const cp = cross2D(pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4]);
+    if (Math.abs(cp) < 1e-4) return false;
+    const s = cp > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const ang = cornerAngleDeg(pts[(i + 3) % 4], pts[i], pts[(i + 1) % 4]);
+    if (ang < 22 || ang > 160) return false;
+  }
+
+  const minSide = Math.min(
+    Math.hypot(q.tr.x - q.tl.x, q.tr.y - q.tl.y),
+    Math.hypot(q.br.x - q.tr.x, q.br.y - q.tr.y),
+    Math.hypot(q.bl.x - q.br.x, q.bl.y - q.br.y),
+    Math.hypot(q.tl.x - q.bl.x, q.tl.y - q.bl.y)
+  );
+  return minSide >= 0.08;
+}
+
+function parseRawPoint(rawPt: any): NormalizedPoint2D | null {
+  if (!rawPt || typeof rawPt !== 'object') return null;
+  const x = Number(rawPt.x);
+  const y = Number(rawPt.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+/**
+ * Pure validator/normalizer for Gemini Vision receipt corner & quality detection output.
+ * Handles 0..1 normalized coordinates, optional 0..100 percentages, arbitrary corner order,
+ * convexity/area validation, and safe uncertainty downgrade.
+ */
+export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerDetectionResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+
+  const rawIssues =
+    obj.qualityIssues && typeof obj.qualityIssues === 'object' ? obj.qualityIssues : {};
+  const hasFingerCoveringText = Boolean(rawIssues.hasFingerCoveringText);
+  const rawOccludedWarn =
+    typeof rawIssues.occludedTextWarning === 'string'
+      ? rawIssues.occludedTextWarning.trim().slice(0, 260)
+      : '';
+  const qualityIssues: ReceiptQualityIssues = {
+    isTilted: Boolean(rawIssues.isTilted),
+    isFoldedOrWrinkled: Boolean(rawIssues.isFoldedOrWrinkled),
+    isBlurry: Boolean(rawIssues.isBlurry),
+    hasUnevenLightingOrShadow: Boolean(rawIssues.hasUnevenLightingOrShadow),
+    hasFingerOutsideEdge: Boolean(rawIssues.hasFingerOutsideEdge),
+    hasFingerCoveringText,
+    occludedTextWarning: hasFingerCoveringText
+      ? rawOccludedWarn ||
+        'Sebagian teks struk terlihat tertutup jari/objek. Periksa kembali item & total atau ambil ulang foto tanpa menutup tulisan.'
+      : '',
+  };
+
+  let confidence = Number(obj.confidence);
+  if (!Number.isFinite(confidence)) {
+    confidence = 0;
+  } else if (confidence > 1 && confidence <= 100) {
+    confidence = confidence / 100;
+  }
+  confidence = clamp01(confidence);
+
+  const rawStatus = typeof obj.detectionStatus === 'string' ? obj.detectionStatus.trim() : '';
+  const notes = typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 240) : '';
+
+  if (rawStatus === 'full_frame_digital') {
+    return {
+      detectionStatus: 'full_frame_digital',
+      detected: false,
+      confidence,
+      corners: null,
+      qualityIssues,
+      notes,
+    };
+  }
+
+  const pTl = parseRawPoint(obj.topLeft);
+  const pTr = parseRawPoint(obj.topRight);
+  const pBr = parseRawPoint(obj.bottomRight);
+  const pBl = parseRawPoint(obj.bottomLeft);
+
+  let normalizedCorners: NormalizedReceiptQuad | null = null;
+  if (pTl && pTr && pBr && pBl) {
+    const rawArr = [pTl, pTr, pBr, pBl];
+    const maxCoord = Math.max(...rawArr.flatMap((p) => [Math.abs(p.x), Math.abs(p.y)]));
+    const scale = maxCoord > 1.05 && maxCoord <= 100.5 ? 0.01 : 1;
+    if (maxCoord <= 100.5) {
+      const scaled = rawArr.map((p) => ({
+        x: clamp01(p.x * scale),
+        y: clamp01(p.y * scale),
+      }));
+      const ordered = orderNormalizedQuad(scaled);
+      if (validateNormalizedQuad(ordered)) {
+        normalizedCorners = ordered;
+      }
+    }
+  }
+
+  const wantsDetected =
+    rawStatus === 'detected' || (rawStatus === '' && obj.detected === true);
+
+  if (wantsDetected && normalizedCorners && confidence >= 0.35) {
+    return {
+      detectionStatus: 'detected',
+      detected: true,
+      confidence,
+      corners: normalizedCorners,
+      qualityIssues,
+      notes,
+    };
+  }
+
+  return {
+    detectionStatus: 'uncertain',
+    detected: false,
+    confidence: normalizedCorners ? confidence : Math.min(confidence, 0.35),
+    corners: null,
+    qualityIssues,
+    notes,
+  };
+}

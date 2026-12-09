@@ -227,6 +227,7 @@ function OwnerSplitBillApp({
       }
       await FirebaseService.refreshSessionTokenSilently();
       await StorageService.syncSettingsFromCloud();
+      setHostQrisPayload(StorageService.getDefaultQris());
       const res = await StorageService.syncFromCloudWithResult();
       setSessions(res.sessions);
       if (res.error) {
@@ -274,9 +275,20 @@ function OwnerSplitBillApp({
     // 2. Non-blocking background network synchronization (runs on idle after initial paint)
     let cancelled = false;
     let unsubscribeSessions: (() => void) | undefined;
+    let unsubscribeUserSettings: (() => void) | undefined;
     let unsubscribeAuth: (() => void) | undefined;
     let pendingBackfillTimer: ReturnType<typeof setTimeout> | undefined;
     let syncSafetyTimer: ReturnType<typeof setTimeout> | undefined;
+    let didPushMergedSettings = false;
+
+    const handleSettingsUpdated = () => {
+      if (cancelled) return;
+      const latestDefaultQris = StorageService.getDefaultQris();
+      setHostQrisPayload((prev) => (prev === latestDefaultQris ? prev : latestDefaultQris));
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('nansplit:settings-updated', handleSettingsUpdated);
+    }
 
     const startBackgroundSync = () => {
       if (cancelled) return;
@@ -295,10 +307,15 @@ function OwnerSplitBillApp({
               unsubscribeSessions();
               unsubscribeSessions = undefined;
             }
+            if (unsubscribeUserSettings) {
+              unsubscribeUserSettings();
+              unsubscribeUserSettings = undefined;
+            }
             if (syncSafetyTimer) {
               clearTimeout(syncSafetyTimer);
               syncSafetyTimer = undefined;
             }
+            didPushMergedSettings = false;
 
             if (fbUser && !fbUser.isAnonymous) {
               const profile = {
@@ -320,8 +337,42 @@ function OwnerSplitBillApp({
                 }
               }, 10000);
 
-              // Push any locally dirty sessions & sync settings cleanly in background
-              StorageService.syncSettingsFromCloud();
+              // Sync QRIS & payment settings cleanly on login + subscribe to real-time updates across devices
+              StorageService.syncSettingsFromCloud()
+                .then(() => {
+                  if (!cancelled) {
+                    setHostQrisPayload(StorageService.getDefaultQris());
+                  }
+                })
+                .catch(() => {});
+
+              unsubscribeUserSettings = FirebaseService.subscribeUserSettings(
+                fbUser.uid,
+                (cloudSettings, meta) => {
+                  if (cancelled) return;
+                  if (!cloudSettings) {
+                    if (!didPushMergedSettings && StorageService.hasPendingSettingsSync()) {
+                      didPushMergedSettings = true;
+                      StorageService.pushPendingSettingsToCloud().catch(() => {});
+                    }
+                    return;
+                  }
+                  const applied = StorageService.applyCloudSettingsSnapshot(cloudSettings, meta);
+                  if (applied.changed) {
+                    setHostQrisPayload(StorageService.getDefaultQris());
+                  }
+                  if (
+                    !didPushMergedSettings &&
+                    !meta?.fromCache &&
+                    !meta?.hasPendingWrites &&
+                    (StorageService.hasPendingSettingsSync() || applied.needsPushMerged)
+                  ) {
+                    didPushMergedSettings = true;
+                    StorageService.syncUserSettingsToCloud({ immediate: true }).catch(() => {});
+                  }
+                }
+              );
+
               StorageService.pushPendingSessionsToCloud();
 
               let didScheduleBackfill = false;
@@ -423,6 +474,9 @@ function OwnerSplitBillApp({
 
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('nansplit:settings-updated', handleSettingsUpdated);
+      }
       if (bgIdleId !== undefined && winAny && typeof winAny.cancelIdleCallback === 'function') {
         winAny.cancelIdleCallback(bgIdleId);
       }
@@ -430,6 +484,7 @@ function OwnerSplitBillApp({
       if (pendingBackfillTimer) clearTimeout(pendingBackfillTimer);
       if (syncSafetyTimer) clearTimeout(syncSafetyTimer);
       if (unsubscribeSessions) unsubscribeSessions();
+      if (unsubscribeUserSettings) unsubscribeUserSettings();
       if (unsubscribeAuth) unsubscribeAuth();
     };
   }, []);
@@ -795,7 +850,11 @@ function OwnerSplitBillApp({
   const handleOpenQrisSettings = useCallback(() => setShowQrisSettings(true), []);
   const handleHomeResumeSession = useCallback((session: BillSession) => {
     setActiveSession(session);
-    setCurrentView('consolidated_billing');
+    if (session.receipts.length === 0 && session.members.length > 0) {
+      setCurrentView('add_receipt');
+    } else {
+      setCurrentView('consolidated_billing');
+    }
   }, []);
   const handleDeleteSessionStable = useCallback(
     (sessionId: string) => handleDeleteSession(sessionId),

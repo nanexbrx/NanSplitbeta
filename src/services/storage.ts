@@ -50,6 +50,8 @@ const BASE_KEYS = {
   RECENT_MEMBERS: 'recent_members',
   SAVED_PERSONS: 'saved_persons',
   SAVED_CIRCLES: 'saved_circles',
+  SETTINGS_DIRTY: 'settings_dirty',
+  SETTINGS_UPDATED_AT: 'settings_updated_at',
 };
 
 function getDeviceClientUid(): string {
@@ -289,6 +291,177 @@ export function mergeCloudAndLocalSessions(
   return Array.from(sessionMap.values()).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
   );
+}
+
+export function normalizeQrisCatalogEntry(raw: any): SavedQrisAccount | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return null;
+  const isDeleted = raw.isDeleted === true;
+  const payload = typeof raw.payload === 'string' ? raw.payload.trim() : '';
+  if (!isDeleted && !payload) return null;
+  const createdAt =
+    typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+      ? raw.createdAt
+      : typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : 0;
+  const updatedAt =
+    typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+      ? raw.updatedAt
+      : createdAt;
+  const revision =
+    typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 1
+      ? Math.floor(raw.revision)
+      : 1;
+  const isActive = isDeleted ? false : raw.isActive === false ? false : true;
+  const isDefault = !isDeleted && isActive && raw.isDefault === true;
+  const deletedAt =
+    isDeleted
+      ? typeof raw.deletedAt === 'number' && Number.isFinite(raw.deletedAt)
+        ? raw.deletedAt
+        : updatedAt || Date.now()
+      : undefined;
+
+  return {
+    id,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'QRIS',
+    payload,
+    merchantName:
+      typeof raw.merchantName === 'string' && raw.merchantName.trim()
+        ? raw.merchantName.trim()
+        : 'Merchant',
+    ...(typeof raw.merchantCity === 'string' && raw.merchantCity.trim()
+      ? { merchantCity: raw.merchantCity.trim() }
+      : {}),
+    isDefault,
+    isActive,
+    createdAt,
+    updatedAt,
+    revision,
+    ...(isDeleted ? { isDeleted: true, deletedAt } : {}),
+    ...(typeof raw.updatedByDevice === 'string' && raw.updatedByDevice.trim()
+      ? { updatedByDevice: raw.updatedByDevice.trim() }
+      : {}),
+  };
+}
+
+function shouldPreferIncomingQris(
+  current: SavedQrisAccount,
+  incoming: SavedQrisAccount,
+  preferIncomingOnTie: boolean
+): boolean {
+  const curUpdated = current.updatedAt || current.createdAt || 0;
+  const incUpdated = incoming.updatedAt || incoming.createdAt || 0;
+  if (incUpdated !== curUpdated) {
+    return incUpdated > curUpdated;
+  }
+  const curRev = current.revision || 1;
+  const incRev = incoming.revision || 1;
+  if (incRev !== curRev) {
+    return incRev > curRev;
+  }
+  if (Boolean(incoming.isDeleted) !== Boolean(current.isDeleted)) {
+    return Boolean(incoming.isDeleted);
+  }
+  return preferIncomingOnTie;
+}
+
+/**
+ * Deterministic, conflict-safe per-ID merge of QRIS catalog entries across devices.
+ * - Never lets an empty remote or local snapshot erase valid entries on the other device.
+ * - Resolves concurrent edits/toggles/deletes by (updatedAt, revision, tombstone tie-break).
+ * - Guarantees at most one active default QRIS among active, non-deleted entries.
+ */
+export function mergeQrisCatalogEntries(
+  localRaw: SavedQrisAccount[],
+  cloudRaw: SavedQrisAccount[]
+): SavedQrisAccount[] {
+  const map = new Map<string, SavedQrisAccount>();
+
+  for (const item of localRaw || []) {
+    const norm = normalizeQrisCatalogEntry(item);
+    if (!norm) continue;
+    const prev = map.get(norm.id);
+    if (!prev || shouldPreferIncomingQris(prev, norm, false)) {
+      map.set(norm.id, norm);
+    }
+  }
+
+  for (const item of cloudRaw || []) {
+    const norm = normalizeQrisCatalogEntry(item);
+    if (!norm) continue;
+    const prev = map.get(norm.id);
+    if (!prev || shouldPreferIncomingQris(prev, norm, true)) {
+      map.set(norm.id, norm);
+    }
+  }
+
+  const all = Array.from(map.values());
+  const activeDefaults = all.filter((q) => !q.isDeleted && q.isActive !== false && q.isDefault);
+  let chosenDefaultId: string | null = null;
+  if (activeDefaults.length > 0) {
+    activeDefaults.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    chosenDefaultId = activeDefaults[0].id;
+  } else {
+    const firstActive = all.find((q) => !q.isDeleted && q.isActive !== false);
+    chosenDefaultId = firstActive ? firstActive.id : null;
+  }
+
+  const normalized = all.map((q) => ({
+    ...q,
+    isDefault: Boolean(chosenDefaultId && q.id === chosenDefaultId && !q.isDeleted && q.isActive !== false),
+  }));
+
+  normalized.sort((a, b) => {
+    const aDel = a.isDeleted ? 1 : 0;
+    const bDel = b.isDeleted ? 1 : 0;
+    if (aDel !== bDel) return aDel - bDel;
+    const aDef = a.isDefault ? 1 : 0;
+    const bDef = b.isDefault ? 1 : 0;
+    if (aDef !== bDef) return bDef - aDef;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  });
+
+  return normalized;
+}
+
+/**
+ * Keeps QRIS catalog within Firestore rule limit (`<= 15`), preserving all active/inactive
+ * non-deleted items first and keeping most recent delete tombstones in remaining slots.
+ */
+export function compactQrisCatalogForCloudSync(
+  entries: SavedQrisAccount[],
+  maxItems = 15
+): SavedQrisAccount[] {
+  const nonDeleted = entries.filter((q) => !q.isDeleted);
+  const deleted = entries
+    .filter((q) => q.isDeleted)
+    .sort((a, b) => (b.deletedAt || b.updatedAt || 0) - (a.deletedAt || a.updatedAt || 0));
+  const keptNonDeleted = nonDeleted.slice(0, maxItems);
+  const remainingSlots = Math.max(0, maxItems - keptNonDeleted.length);
+  return [...keptNonDeleted, ...deleted.slice(0, remainingSlots)];
+}
+
+export function mergeEntityListById<T extends { id?: string }>(
+  localList: T[],
+  cloudList: T[],
+  preferCloud: boolean
+): T[] {
+  const map = new Map<string, T>();
+  const primary = preferCloud ? localList : cloudList;
+  const secondary = preferCloud ? cloudList : localList;
+  for (const item of primary || []) {
+    if (item && typeof item.id === 'string' && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of secondary || []) {
+    if (item && typeof item.id === 'string' && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
 }
 
 // One-time safe migration from shared v1 keys into identity-isolated namespaces
@@ -987,50 +1160,74 @@ export const StorageService = {
 
   saveDefaultQris(payload: string, merchantName?: string): void {
     try {
-      writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), payload);
+      const trimmed = payload.trim();
+      if (trimmed) {
+        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), trimmed);
+      } else {
+        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      }
       if (merchantName) {
         writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), merchantName);
+      } else if (!trimmed) {
+        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
       }
-      const accounts = this.getQrisAccounts();
-      const existing = accounts.find((a) => a.payload === payload);
+      const catalog = this.getQrisCatalog();
+      const existing = trimmed ? catalog.find((a) => a.payload === trimmed) : undefined;
       if (existing) {
         this.setDefaultQrisAccount(existing.id);
-      } else if (payload.trim()) {
+      } else if (trimmed) {
         this.addQrisAccount({
           name: merchantName || 'QRIS Utama',
-          payload: payload.trim(),
+          payload: trimmed,
           merchantName: merchantName || 'Merchant',
           isDefault: true,
+          isActive: true,
         });
       }
-      this.syncUserSettingsToCloud();
+      void this.syncUserSettingsToCloud();
     } catch (e) {
       console.error('Failed to save default QRIS:', e);
     }
   },
 
-  getQrisAccountsForIdentity(googleUid: string | null): SavedQrisAccount[] {
-    const parsed = readCachedJson<SavedQrisAccount[]>(nsKey(BASE_KEYS.QRIS_ACCOUNTS, googleUid), []);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [];
+  getRawQrisAccountsForIdentity(googleUid: string | null): SavedQrisAccount[] {
+    const key = nsKey(BASE_KEYS.QRIS_ACCOUNTS, googleUid);
+    const parsed = readCachedJson<SavedQrisAccount[]>(key, []);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => normalizeQrisCatalogEntry(item))
+      .filter((item): item is SavedQrisAccount => Boolean(item));
   },
 
-  getQrisAccounts(): SavedQrisAccount[] {
+  getQrisAccountsForIdentity(googleUid: string | null): SavedQrisAccount[] {
+    return this.getRawQrisAccountsForIdentity(googleUid).filter(
+      (q) => !q.isDeleted && q.isActive !== false
+    );
+  },
+
+  getQrisCatalog(): SavedQrisAccount[] {
     try {
       const key = nsKey(BASE_KEYS.QRIS_ACCOUNTS);
-      const parsed = readCachedJson<SavedQrisAccount[]>(key, []);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+      const hasInitializedCatalog = localStorage.getItem(key) !== null;
+      const raw = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+      if (hasInitializedCatalog) {
+        return raw.filter((q) => !q.isDeleted);
       }
       const legacyPayload = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS));
       if (legacyPayload) {
         const legacyMerchant = readCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT)) || 'QRIS Utama';
+        const now = Date.now();
         const migrated: SavedQrisAccount = {
-          id: `qris_${Date.now()}`,
+          id: `qris_legacy_${activeGoogleUid || 'local'}`,
           name: legacyMerchant,
           payload: legacyPayload,
           merchantName: legacyMerchant,
           isDefault: true,
-          createdAt: Date.now(),
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+          revision: 1,
+          updatedByDevice: getDeviceClientUid(),
         };
         writeCachedJson(key, [migrated]);
         writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), migrated.id);
@@ -1042,20 +1239,112 @@ export const StorageService = {
     }
   },
 
+  getQrisAccounts(options?: { includeInactive?: boolean }): SavedQrisAccount[] {
+    const catalog = this.getQrisCatalog();
+    if (options?.includeInactive) {
+      return catalog;
+    }
+    return catalog.filter((q) => q.isActive !== false);
+  },
+
+  getQrisCatalogForCloudSync(): SavedQrisAccount[] {
+    const key = nsKey(BASE_KEYS.QRIS_ACCOUNTS);
+    if (localStorage.getItem(key) === null) {
+      // Trigger legacy migration if needed before reading raw catalog
+      this.getQrisCatalog();
+    }
+    const raw = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+    return compactQrisCatalogForCloudSync(raw, 15);
+  },
+
+  _commitRawQrisCatalog(
+    rawEntries: SavedQrisAccount[],
+    options?: { skipCloudSync?: boolean; markDirty?: boolean; immediateCloudSync?: boolean }
+  ): void {
+    const compacted = compactQrisCatalogForCloudSync(rawEntries, 15);
+    writeCachedJson(nsKey(BASE_KEYS.QRIS_ACCOUNTS), compacted);
+
+    const activeList = compacted.filter((q) => !q.isDeleted && q.isActive !== false);
+    const defaultAcc = activeList.find((a) => a.isDefault) || activeList[0] || null;
+    if (defaultAcc) {
+      writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), defaultAcc.payload);
+      writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defaultAcc.merchantName);
+      writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defaultAcc.id);
+    } else {
+      removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS));
+      removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+      removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
+    }
+
+    if (options?.markDirty !== false) {
+      writeCachedString(nsKey(BASE_KEYS.SETTINGS_DIRTY), '1');
+      writeCachedString(nsKey(BASE_KEYS.SETTINGS_UPDATED_AT), String(Date.now()));
+    }
+
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('nansplit:settings-updated', { detail: { uid: activeGoogleUid } })
+      );
+    }
+
+    if (!options?.skipCloudSync) {
+      void this.syncUserSettingsToCloud({
+        immediate: options?.immediateCloudSync ?? false,
+      });
+    }
+  },
+
   saveQrisAccounts(accounts: SavedQrisAccount[]): void {
     try {
-      writeCachedJson(nsKey(BASE_KEYS.QRIS_ACCOUNTS), accounts);
-      const defaultAcc = accounts.find((a) => a.isDefault) || accounts[0];
-      if (defaultAcc) {
-        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), defaultAcc.payload);
-        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defaultAcc.merchantName);
-        writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defaultAcc.id);
-      } else {
-        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS));
-        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
-        removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
+      const now = Date.now();
+      const deviceUid = getDeviceClientUid();
+      const existingRaw: SavedQrisAccount[] = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+      const existingById = new Map<string, SavedQrisAccount>(existingRaw.map((q) => [q.id, q]));
+
+      const incomingNormalized = (accounts || [])
+        .map((a) => normalizeQrisCatalogEntry(a))
+        .filter((a): a is SavedQrisAccount => Boolean(a));
+      const incomingIds = new Set(incomingNormalized.map((a) => a.id));
+
+      const nextEntries: SavedQrisAccount[] = incomingNormalized.map((a) => {
+        const prev = existingById.get(a.id);
+        const changed =
+          !prev ||
+          prev.name !== a.name ||
+          prev.payload !== a.payload ||
+          prev.merchantName !== a.merchantName ||
+          (prev.merchantCity || '') !== (a.merchantCity || '') ||
+          Boolean(prev.isDefault) !== Boolean(a.isDefault) ||
+          (prev.isActive !== false) !== (a.isActive !== false);
+        return {
+          ...a,
+          updatedAt: changed ? Math.max(now, (prev?.updatedAt || 0) + 1) : a.updatedAt || now,
+          revision: changed ? (prev?.revision || 0) + 1 : a.revision || 1,
+          updatedByDevice: changed ? deviceUid : a.updatedByDevice || deviceUid,
+        };
+      });
+
+      // Preserve tombstones for previously deleted entries or entries removed via saveQrisAccounts
+      for (const prev of existingRaw) {
+        if (!incomingIds.has(prev.id)) {
+          nextEntries.push(
+            prev.isDeleted
+              ? prev
+              : {
+                  ...prev,
+                  isDeleted: true,
+                  isActive: false,
+                  isDefault: false,
+                  deletedAt: now,
+                  updatedAt: Math.max(now, (prev.updatedAt || 0) + 1),
+                  revision: (prev.revision || 0) + 1,
+                  updatedByDevice: deviceUid,
+                }
+          );
+        }
       }
-      this.syncUserSettingsToCloud();
+
+      this._commitRawQrisCatalog(nextEntries, { immediateCloudSync: false });
     } catch (e) {
       console.error('Failed to save QRIS accounts:', e);
     }
@@ -1067,62 +1356,166 @@ export const StorageService = {
     merchantName?: string;
     merchantCity?: string;
     isDefault?: boolean;
+    isActive?: boolean;
   }): SavedQrisAccount {
-    const accounts = this.getQrisAccounts();
-    const isFirst = accounts.length === 0;
-    const shouldBeDefault = data.isDefault ?? isFirst;
+    // Ensure migration runs before reading raw list
+    this.getQrisCatalog();
+    const rawCatalog = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+    const activeCatalog = rawCatalog.filter((q) => !q.isDeleted);
+    const isActive = data.isActive !== false;
+    const hasActiveDefault = activeCatalog.some((q) => q.isActive !== false && q.isDefault);
+    const shouldBeDefault = isActive && (data.isDefault ?? !hasActiveDefault);
+    const now = Date.now();
+    const deviceUid = getDeviceClientUid();
 
     const newAccount: SavedQrisAccount = {
-      id: `qris_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: `qris_${now}_${Math.random().toString(36).substring(2, 6)}`,
       name: data.name.trim() || data.merchantName || 'QRIS Baru',
       payload: data.payload.trim(),
       merchantName: data.merchantName || 'Merchant',
-      merchantCity: data.merchantCity,
+      ...(data.merchantCity ? { merchantCity: data.merchantCity } : {}),
       isDefault: shouldBeDefault,
-      createdAt: Date.now(),
+      isActive,
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+      updatedByDevice: deviceUid,
     };
 
-    const updatedList = shouldBeDefault
-      ? [newAccount, ...accounts.map((a) => ({ ...a, isDefault: false }))]
-      : [...accounts, newAccount];
+    const updatedRaw = rawCatalog.map((a) =>
+      shouldBeDefault && !a.isDeleted && a.isDefault
+        ? {
+            ...a,
+            isDefault: false,
+            updatedAt: Math.max(now, (a.updatedAt || 0) + 1),
+            revision: (a.revision || 1) + 1,
+            updatedByDevice: deviceUid,
+          }
+        : a
+    );
+    const nextList = shouldBeDefault ? [newAccount, ...updatedRaw] : [...updatedRaw, newAccount];
 
-    this.saveQrisAccounts(updatedList);
+    this._commitRawQrisCatalog(nextList, { immediateCloudSync: false });
     return newAccount;
   },
 
-  updateQrisAccount(id: string, updates: Partial<SavedQrisAccount>): void {
-    const accounts = this.getQrisAccounts();
-    const index = accounts.findIndex((a) => a.id === id);
-    if (index === -1) return;
-    const updated = accounts.map((a, idx) => {
-      if (idx === index) {
-        return { ...a, ...updates };
+  updateQrisAccount(id: string, updates: Partial<SavedQrisAccount>): SavedQrisAccount | null {
+    this.getQrisCatalog();
+    const rawCatalog = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+    const target = rawCatalog.find((a) => a.id === id && !a.isDeleted);
+    if (!target) return null;
+
+    const now = Date.now();
+    const deviceUid = getDeviceClientUid();
+    const nextIsActive = updates.isActive !== undefined ? updates.isActive : target.isActive !== false;
+    const requestedDefault = updates.isDefault === true && nextIsActive;
+
+    let updatedTarget: SavedQrisAccount = {
+      ...target,
+      ...updates,
+      isActive: nextIsActive,
+      isDefault: nextIsActive ? (updates.isDefault !== undefined ? updates.isDefault : target.isDefault) : false,
+      updatedAt: Math.max(now, (target.updatedAt || 0) + 1),
+      revision: (target.revision || 1) + 1,
+      updatedByDevice: deviceUid,
+    };
+
+    let updatedRaw = rawCatalog.map((a) => {
+      if (a.id === id) return updatedTarget;
+      if (requestedDefault && a.isDefault && !a.isDeleted) {
+        return {
+          ...a,
+          isDefault: false,
+          updatedAt: Math.max(now, (a.updatedAt || 0) + 1),
+          revision: (a.revision || 1) + 1,
+          updatedByDevice: deviceUid,
+        };
       }
-      return updates.isDefault ? { ...a, isDefault: false } : a;
+      return a;
     });
-    this.saveQrisAccounts(updated);
+
+    // If default was deactivated, promote first remaining active QRIS to default
+    const hasActiveDefault = updatedRaw.some((q) => !q.isDeleted && q.isActive !== false && q.isDefault);
+    if (!hasActiveDefault) {
+      const firstActiveIdx = updatedRaw.findIndex((q) => !q.isDeleted && q.isActive !== false);
+      if (firstActiveIdx !== -1) {
+        const promo = updatedRaw[firstActiveIdx];
+        updatedRaw[firstActiveIdx] = {
+          ...promo,
+          isDefault: true,
+          updatedAt: Math.max(now, (promo.updatedAt || 0) + 1),
+          revision: (promo.revision || 1) + 1,
+          updatedByDevice: deviceUid,
+        };
+        if (promo.id === id) {
+          updatedTarget = updatedRaw[firstActiveIdx];
+        }
+      }
+    }
+
+    this._commitRawQrisCatalog(updatedRaw, { immediateCloudSync: false });
+    return updatedTarget;
+  },
+
+  toggleQrisAccountActive(id: string, nextActive?: boolean): SavedQrisAccount | null {
+    const target = this.getQrisCatalog().find((a) => a.id === id);
+    if (!target) return null;
+    const resolvedActive = nextActive !== undefined ? nextActive : target.isActive === false;
+    return this.updateQrisAccount(id, {
+      isActive: resolvedActive,
+      ...(resolvedActive ? {} : { isDefault: false }),
+    });
   },
 
   deleteQrisAccount(id: string): void {
-    const accounts = this.getQrisAccounts();
-    const deleted = accounts.find((a) => a.id === id);
-    const updated = accounts.filter((a) => a.id !== id).map((a) => ({ ...a }));
-    if (deleted?.isDefault && updated.length > 0) {
-      updated[0].isDefault = true;
+    this.getQrisCatalog();
+    const rawCatalog = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+    const target = rawCatalog.find((a) => a.id === id && !a.isDeleted);
+    if (!target) return;
+
+    const now = Date.now();
+    const deviceUid = getDeviceClientUid();
+
+    const updatedRaw = rawCatalog.map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            isDeleted: true,
+            isActive: false,
+            isDefault: false,
+            deletedAt: now,
+            updatedAt: Math.max(now, (a.updatedAt || 0) + 1),
+            revision: (a.revision || 1) + 1,
+            updatedByDevice: deviceUid,
+          }
+        : a
+    );
+
+    if (target.isDefault) {
+      const firstActiveIdx = updatedRaw.findIndex((a) => !a.isDeleted && a.isActive !== false);
+      if (firstActiveIdx !== -1) {
+        const nextDef = updatedRaw[firstActiveIdx];
+        updatedRaw[firstActiveIdx] = {
+          ...nextDef,
+          isDefault: true,
+          updatedAt: Math.max(now, (nextDef.updatedAt || 0) + 1),
+          revision: (nextDef.revision || 1) + 1,
+          updatedByDevice: deviceUid,
+        };
+      }
     }
-    this.saveQrisAccounts(updated);
+
+    this._commitRawQrisCatalog(updatedRaw, { immediateCloudSync: false });
   },
 
   setDefaultQrisAccount(id: string): void {
-    const accounts = this.getQrisAccounts();
-    const updated = accounts.map((a) => ({ ...a, isDefault: a.id === id }));
-    this.saveQrisAccounts(updated);
+    this.updateQrisAccount(id, { isDefault: true, isActive: true });
   },
 
   getDefaultQrisAccount(): SavedQrisAccount | null {
-    const accounts = this.getQrisAccounts();
-    if (accounts.length === 0) return null;
-    return accounts.find((a) => a.isDefault) || accounts[0];
+    const activeAccounts = this.getQrisAccounts();
+    if (activeAccounts.length === 0) return null;
+    return activeAccounts.find((a) => a.isDefault) || activeAccounts[0];
   },
 
   getBankAccountsForIdentity(googleUid: string | null): BankAccount[] {
@@ -1195,6 +1588,7 @@ export const StorageService = {
     const allBanks = this.getBankAccounts();
     const allWallets = this.getEWallets();
     const allQris = this.getQrisAccounts();
+    const fullQrisCatalog = this.getQrisCatalog();
 
     let activeBanks: BankAccount[];
     let activeWallets: EWalletAccount[];
@@ -1234,7 +1628,7 @@ export const StorageService = {
     if (Array.isArray(session?.selectedQrisIds)) {
       isCustomSelection = true;
       const selectedQrisSet = new Set(session.selectedQrisIds);
-      activeQrisAccounts = allQris.filter((q) => selectedQrisSet.has(q.id));
+      activeQrisAccounts = fullQrisCatalog.filter((q) => selectedQrisSet.has(q.id));
       if (
         activeQrisAccounts.length === 0 &&
         session.selectedQrisIds.length > 0 &&
@@ -1253,10 +1647,10 @@ export const StorageService = {
     } else {
       let chosenSingle: SavedQrisAccount | null = null;
       if (session?.selectedQrisId) {
-        chosenSingle = allQris.find((q) => q.id === session.selectedQrisId) || null;
+        chosenSingle = fullQrisCatalog.find((q) => q.id === session.selectedQrisId) || null;
       }
       if (!chosenSingle && session?.merchantQrisPayload) {
-        chosenSingle = allQris.find((q) => q.payload === session.merchantQrisPayload) || null;
+        chosenSingle = fullQrisCatalog.find((q) => q.payload === session.merchantQrisPayload) || null;
       }
       if (!chosenSingle) {
         chosenSingle = this.getDefaultQrisAccount();
@@ -1283,14 +1677,14 @@ export const StorageService = {
     if (session?.selectedQrisId) {
       selectedQrisAccount =
         activeQrisAccounts.find((q) => q.id === session.selectedQrisId) ||
-        allQris.find((q) => q.id === session.selectedQrisId) ||
+        fullQrisCatalog.find((q) => q.id === session.selectedQrisId) ||
         null;
     }
     if (!selectedQrisAccount && activeQrisAccounts.length > 0) {
       selectedQrisAccount = activeQrisAccounts[0];
     }
     if (!selectedQrisAccount && session?.merchantQrisPayload) {
-      selectedQrisAccount = allQris.find((q) => q.payload === session.merchantQrisPayload) || null;
+      selectedQrisAccount = fullQrisCatalog.find((q) => q.payload === session.merchantQrisPayload) || null;
     }
     if (!selectedQrisAccount && !Array.isArray(session?.selectedQrisIds)) {
       selectedQrisAccount = this.getDefaultQrisAccount();
@@ -1437,88 +1831,263 @@ export const StorageService = {
     }
   },
 
-  syncUserSettingsToCloud(): void {
-    if (!activeGoogleUid) return;
+  hasPendingSettingsSync(): boolean {
+    if (!activeGoogleUid) return false;
+    return readCachedString(nsKey(BASE_KEYS.SETTINGS_DIRTY)) === '1';
+  },
+
+  async syncUserSettingsToCloud(options?: {
+    immediate?: boolean;
+  }): Promise<{ synced: boolean; reason?: 'not_logged_in' | 'error'; error?: string }> {
+    if (!activeGoogleUid) {
+      return { synced: false, reason: 'not_logged_in', error: 'Belum masuk akun Google.' };
+    }
+    const immediate = options?.immediate !== false;
+    const defAcc = this.getDefaultQrisAccount();
+    const qrisForCloud = this.getQrisCatalogForCloudSync();
+    const now = Math.max(
+      Date.now(),
+      Number(readCachedString(nsKey(BASE_KEYS.SETTINGS_UPDATED_AT)) || '0')
+    );
+
     const payload = {
-      defaultQrisPayload: this.getDefaultQris(),
-      defaultQrisMerchantName: this.getDefaultQrisMerchant(),
-      defaultQrisId: this.getDefaultQrisAccount()?.id,
-      qrisAccounts: this.getQrisAccounts(),
+      defaultQrisPayload: defAcc ? defAcc.payload : null,
+      defaultQrisMerchantName: defAcc ? defAcc.merchantName : null,
+      defaultQrisId: defAcc ? defAcc.id : null,
+      qrisAccounts: qrisForCloud,
       bankAccounts: this.getBankAccounts(),
       eWallets: this.getEWallets(),
       bankPaymentInfo: this.getBankPaymentInfo(),
       recentMembers: this.getRecentMembers(),
       savedPersons: this.getSavedPersons(),
       savedCircles: this.getSavedCircles(),
+      updatedAt: now,
     };
-    getFirebaseService()
-      .then((fb) => fb.saveUserSettings(payload))
-      .catch(() => {});
+
+    try {
+      const fb = await getFirebaseService();
+      const liveUser = fb.getCurrentUser();
+      if (!liveUser || liveUser.uid !== activeGoogleUid) {
+        writeCachedString(nsKey(BASE_KEYS.SETTINGS_DIRTY), '1');
+        return { synced: false, reason: 'not_logged_in', error: 'Sesi Google belum aktif.' };
+      }
+
+      await fb.saveUserSettings(payload, immediate, { throwOnError: immediate });
+      if (immediate) {
+        removeCachedKey(nsKey(BASE_KEYS.SETTINGS_DIRTY));
+        writeCachedString(nsKey(BASE_KEYS.SETTINGS_UPDATED_AT), String(now));
+      }
+      return { synced: true };
+    } catch (err: any) {
+      writeCachedString(nsKey(BASE_KEYS.SETTINGS_DIRTY), '1');
+      return {
+        synced: false,
+        reason: 'error',
+        error: err?.message || 'Gagal menyinkronkan pengaturan ke Google Cloud.',
+      };
+    }
   },
 
-  async syncSettingsFromCloud(): Promise<void> {
-    if (!activeGoogleUid) return;
+  async pushPendingSettingsToCloud(): Promise<void> {
+    if (!activeGoogleUid || !this.hasPendingSettingsSync()) return;
+    await this.syncUserSettingsToCloud({ immediate: true });
+  },
+
+  applyCloudSettingsSnapshot(
+    cloudSettings: any,
+    metadata?: { fromCache?: boolean; hasPendingWrites?: boolean }
+  ): { changed: boolean; needsPushMerged: boolean } {
+    if (!activeGoogleUid || !cloudSettings || typeof cloudSettings !== 'object') {
+      return { changed: false, needsPushMerged: false };
+    }
+
+    let changed = false;
+    let needsPushMerged = false;
+    const isDirty = this.hasPendingSettingsSync();
+    const localSettingsUpdatedAt = Number(
+      readCachedString(nsKey(BASE_KEYS.SETTINGS_UPDATED_AT)) || '0'
+    );
+    const cloudUpdatedAt =
+      typeof cloudSettings.updatedAt === 'number' && Number.isFinite(cloudSettings.updatedAt)
+        ? cloudSettings.updatedAt
+        : 0;
+    const preferCloud = !isDirty && cloudUpdatedAt >= localSettingsUpdatedAt;
+
+    // 1. Merge QRIS catalog deterministically per ID (preserving active/inactive & tombstones)
+    const qrisKey = nsKey(BASE_KEYS.QRIS_ACCOUNTS);
+    const localHasQrisKey = localStorage.getItem(qrisKey) !== null;
+    const localRawQris = this.getRawQrisAccountsForIdentity(activeGoogleUid);
+    const cloudHasQrisField = Array.isArray(cloudSettings.qrisAccounts);
+    let cloudRawQris: SavedQrisAccount[] = cloudHasQrisField
+      ? cloudSettings.qrisAccounts
+          .map((item: any) => normalizeQrisCatalogEntry(item))
+          .filter((item: SavedQrisAccount | null): item is SavedQrisAccount => Boolean(item))
+      : [];
+
+    if (
+      cloudRawQris.length === 0 &&
+      typeof cloudSettings.defaultQrisPayload === 'string' &&
+      cloudSettings.defaultQrisPayload.trim() &&
+      localRawQris.length === 0
+    ) {
+      const legacyTs = cloudUpdatedAt || Date.now();
+      cloudRawQris = [
+        {
+          id:
+            typeof cloudSettings.defaultQrisId === 'string' && cloudSettings.defaultQrisId.trim()
+              ? cloudSettings.defaultQrisId.trim()
+              : `qris_legacy_${activeGoogleUid}`,
+          name: cloudSettings.defaultQrisMerchantName || 'QRIS Utama',
+          payload: cloudSettings.defaultQrisPayload.trim(),
+          merchantName: cloudSettings.defaultQrisMerchantName || 'Merchant',
+          isDefault: true,
+          isActive: true,
+          createdAt: legacyTs,
+          updatedAt: legacyTs,
+          revision: 1,
+        },
+      ];
+    }
+
+    if (cloudHasQrisField || cloudRawQris.length > 0 || localHasQrisKey) {
+      const mergedQris = compactQrisCatalogForCloudSync(
+        mergeQrisCatalogEntries(localRawQris, cloudRawQris),
+        15
+      );
+      const localSig = JSON.stringify(localRawQris);
+      const mergedSig = JSON.stringify(mergedQris);
+      const cloudSig = JSON.stringify(compactQrisCatalogForCloudSync(cloudRawQris, 15));
+
+      if (mergedSig !== localSig || (!localHasQrisKey && cloudHasQrisField)) {
+        writeCachedJson(qrisKey, mergedQris);
+        const activeList = mergedQris.filter((q) => !q.isDeleted && q.isActive !== false);
+        const defAcc = activeList.find((a) => a.isDefault) || activeList[0] || null;
+        if (defAcc) {
+          writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS), defAcc.payload);
+          writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT), defAcc.merchantName);
+          writeCachedString(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), defAcc.id);
+        } else {
+          removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS));
+          removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT));
+          removeCachedKey(nsKey(BASE_KEYS.DEFAULT_QRIS_ID));
+        }
+        changed = true;
+      }
+
+      if (!metadata?.fromCache && !metadata?.hasPendingWrites && mergedSig !== cloudSig && mergedQris.length > 0) {
+        needsPushMerged = true;
+      }
+    }
+
+    // 2. Merge Bank Accounts, E-Wallets, Saved Persons, and Saved Circles safely (no silent empty-only lock)
+    if (Array.isArray(cloudSettings.bankAccounts)) {
+      const localBanks = this.getBankAccounts();
+      const nextBanks =
+        preferCloud && !isDirty
+          ? cloudSettings.bankAccounts
+          : mergeEntityListById(localBanks, cloudSettings.bankAccounts, preferCloud);
+      if (JSON.stringify(nextBanks) !== JSON.stringify(localBanks)) {
+        writeCachedJson(nsKey(BASE_KEYS.BANK_ACCOUNTS), nextBanks);
+        changed = true;
+      }
+    }
+
+    if (Array.isArray(cloudSettings.eWallets)) {
+      const localWallets = this.getEWallets();
+      const nextWallets =
+        preferCloud && !isDirty
+          ? cloudSettings.eWallets
+          : mergeEntityListById(localWallets, cloudSettings.eWallets, preferCloud);
+      if (JSON.stringify(nextWallets) !== JSON.stringify(localWallets)) {
+        writeCachedJson(nsKey(BASE_KEYS.E_WALLETS), nextWallets);
+        changed = true;
+      }
+    }
+
+    if (Array.isArray(cloudSettings.savedCircles)) {
+      const localCircles = this.getSavedCircles();
+      const nextCircles =
+        preferCloud && !isDirty
+          ? cloudSettings.savedCircles
+          : mergeEntityListById(localCircles, cloudSettings.savedCircles, preferCloud);
+      if (JSON.stringify(nextCircles) !== JSON.stringify(localCircles)) {
+        writeCachedJson(nsKey(BASE_KEYS.SAVED_CIRCLES), nextCircles);
+        changed = true;
+      }
+    }
+
+    if (Array.isArray(cloudSettings.savedPersons)) {
+      const localPersons = this.getSavedPersons();
+      const nextPersons =
+        preferCloud && !isDirty
+          ? cloudSettings.savedPersons
+          : mergeEntityListById(localPersons, cloudSettings.savedPersons, preferCloud);
+      if (JSON.stringify(nextPersons) !== JSON.stringify(localPersons)) {
+        writeCachedJson(nsKey(BASE_KEYS.SAVED_PERSONS), nextPersons);
+        changed = true;
+      }
+    }
+
+    if (Array.isArray(cloudSettings.recentMembers) && cloudSettings.recentMembers.length > 0) {
+      const localRecent = this.getRecentMembers();
+      const mergedRecent = Array.from(new Set([...localRecent, ...cloudSettings.recentMembers])).slice(0, 20);
+      if (JSON.stringify(mergedRecent) !== JSON.stringify(localRecent)) {
+        writeCachedJson(nsKey(BASE_KEYS.RECENT_MEMBERS), mergedRecent);
+        changed = true;
+      }
+    }
+
+    const formatted = this.formatPaymentSummary();
+    if (formatted) {
+      if (readCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO)) !== formatted) {
+        writeCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), formatted);
+        changed = true;
+      }
+    } else if (typeof cloudSettings.bankPaymentInfo === 'string' && cloudSettings.bankPaymentInfo) {
+      if (readCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO)) !== cloudSettings.bankPaymentInfo) {
+        writeCachedString(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), cloudSettings.bankPaymentInfo);
+        changed = true;
+      }
+    }
+
+    if (cloudUpdatedAt > localSettingsUpdatedAt) {
+      writeCachedString(nsKey(BASE_KEYS.SETTINGS_UPDATED_AT), String(cloudUpdatedAt));
+    }
+
+    if (changed && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('nansplit:settings-updated', { detail: { uid: activeGoogleUid } })
+      );
+    }
+
+    return { changed, needsPushMerged };
+  },
+
+  async syncSettingsFromCloud(): Promise<{ changed: boolean }> {
+    if (!activeGoogleUid) return { changed: false };
     try {
       const fb = await getFirebaseService();
       const cloudSettings = await fb.getUserSettings(activeGoogleUid);
-      if (!cloudSettings) return;
-
-      if (cloudSettings.savedCircles && Array.isArray(cloudSettings.savedCircles)) {
-        const localCircles = this.getSavedCircles();
-        if (localCircles.length === 0 && cloudSettings.savedCircles.length > 0) {
-          localStorage.setItem(nsKey(BASE_KEYS.SAVED_CIRCLES), JSON.stringify(cloudSettings.savedCircles));
+      if (!cloudSettings) {
+        // If cloud doc doesn't exist yet and this device has local QRIS/settings, seed cloud once
+        if (
+          this.getQrisCatalog().length > 0 ||
+          this.getBankAccounts().length > 0 ||
+          this.getEWallets().length > 0
+        ) {
+          await this.syncUserSettingsToCloud({ immediate: true });
         }
+        return { changed: false };
       }
 
-      if (cloudSettings.savedPersons && Array.isArray(cloudSettings.savedPersons)) {
-        const localPersons = this.getSavedPersons();
-        if (localPersons.length === 0 && cloudSettings.savedPersons.length > 0) {
-          localStorage.setItem(nsKey(BASE_KEYS.SAVED_PERSONS), JSON.stringify(cloudSettings.savedPersons));
-        }
+      const res = this.applyCloudSettingsSnapshot(cloudSettings);
+      if (this.hasPendingSettingsSync() || res.needsPushMerged) {
+        await this.syncUserSettingsToCloud({ immediate: true });
       }
-
-      if (cloudSettings.bankAccounts && Array.isArray(cloudSettings.bankAccounts)) {
-        const localBanks = this.getBankAccounts();
-        if (localBanks.length === 0 && cloudSettings.bankAccounts.length > 0) {
-          localStorage.setItem(nsKey(BASE_KEYS.BANK_ACCOUNTS), JSON.stringify(cloudSettings.bankAccounts));
-        }
-      }
-
-      if (cloudSettings.eWallets && Array.isArray(cloudSettings.eWallets)) {
-        const localWallets = this.getEWallets();
-        if (localWallets.length === 0 && cloudSettings.eWallets.length > 0) {
-          localStorage.setItem(nsKey(BASE_KEYS.E_WALLETS), JSON.stringify(cloudSettings.eWallets));
-        }
-      }
-
-      if (
-        cloudSettings.qrisAccounts &&
-        Array.isArray(cloudSettings.qrisAccounts) &&
-        cloudSettings.qrisAccounts.length > 0
-      ) {
-        const localQris = this.getQrisAccounts();
-        if (localQris.length === 0) {
-          localStorage.setItem(nsKey(BASE_KEYS.QRIS_ACCOUNTS), JSON.stringify(cloudSettings.qrisAccounts));
-          if (cloudSettings.defaultQrisId) {
-            localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS_ID), cloudSettings.defaultQrisId);
-          }
-        }
-      }
-
-      if (cloudSettings.defaultQrisPayload && !this.getDefaultQris()) {
-        localStorage.setItem(nsKey(BASE_KEYS.DEFAULT_QRIS), cloudSettings.defaultQrisPayload);
-      }
-      if (cloudSettings.defaultQrisMerchantName && !this.getDefaultQrisMerchant()) {
-        localStorage.setItem(
-          nsKey(BASE_KEYS.DEFAULT_QRIS_MERCHANT),
-          cloudSettings.defaultQrisMerchantName
-        );
-      }
-      if (cloudSettings.bankPaymentInfo && !this.getBankPaymentInfo()) {
-        localStorage.setItem(nsKey(BASE_KEYS.BANK_PAYMENT_INFO), cloudSettings.bankPaymentInfo);
-      }
+      return { changed: res.changed };
     } catch (err) {
       console.warn('Sync settings from cloud error:', err);
+      return { changed: false };
     }
   },
 

@@ -78,14 +78,21 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 
   const handleManualSyncNow = async () => {
     setIsLoading(true);
+    setErrorMsg(null);
     setSyncFeedback(null);
     try {
-      await StorageService.syncUserSettingsToCloud();
+      const pushRes = await StorageService.syncUserSettingsToCloud({ immediate: true });
       await StorageService.syncFromCloud();
-      setSyncFeedback('Semua data berhasil disinkronkan ke Google Cloud!');
-      setTimeout(() => setSyncFeedback(null), 2500);
-    } catch (e) {
-      setErrorMsg('Gagal sinkronisasi');
+      if (!pushRes.synced && pushRes.reason === 'error') {
+        setErrorMsg(pushRes.error || 'Sebagian pengaturan gagal disinkronkan ke Google Cloud.');
+      } else if (!pushRes.synced && pushRes.reason === 'not_logged_in') {
+        setErrorMsg('Sesi login Google belum aktif untuk sinkronisasi.');
+      } else {
+        setSyncFeedback('Semua data & katalog QRIS berhasil disinkronkan dengan Google Cloud!');
+        setTimeout(() => setSyncFeedback(null), 2500);
+      }
+    } catch {
+      setErrorMsg('Gagal sinkronisasi dengan Google Cloud.');
     } finally {
       setIsLoading(false);
     }
