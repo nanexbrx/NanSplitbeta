@@ -70,6 +70,10 @@ export interface ReceiptCharge {
 }
 
 export interface ReceiptAiInterpretations {
+  providerUsed?: string;
+  modelUsed?: string;
+  fallbackLayer?: number;
+  requiresUserVerification?: boolean;
   appliedInterpretations?: string[];
   unresolvedAmbiguities?: string[];
   validationWarnings?: string[];

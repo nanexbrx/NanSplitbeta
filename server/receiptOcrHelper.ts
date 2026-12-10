@@ -28,20 +28,36 @@ export interface ClassifiedReceiptOcrError {
   userMessage: string;
 }
 
+export type AiProviderId =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'groq'
+  | 'mistral'
+  | 'azure_doc_intel'
+  | 'ocr_space';
+
 export interface ReceiptOcrAttemptDiagnostic {
+  provider?: AiProviderId;
+  layer?: number;
   model: string;
   upstreamStatus?: number;
   code: ReceiptOcrErrorCode;
   elapsedMs: number;
   skippedByCooldown?: boolean;
+  skippedByCircuitBreaker?: boolean;
   quotaMetric?: string;
   retryAfterMs?: number;
 }
 
-function sanitizePublicErrorText(text: string): string {
+export function sanitizePublicErrorText(text: string): string {
   return String(text || '')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]');
+    .replace(/sk-(?:proj-|ant-|or-v1-|)[0-9A-Za-z_-]{16,}/g, '[redacted-key]')
+    .replace(/gsk_[0-9A-Za-z_-]{16,}/g, '[redacted-key]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/(api[_-]?key|subscription[_-]?key|x-api-key)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]');
 }
 
 export function extractRetryAfterMsFromError(err: any): number | undefined {
@@ -93,7 +109,7 @@ function extractQuotaMetadata(msg: string): {
 export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
   const rawStatus = Number(err?.status || err?.statusCode || 0);
   const upstreamStatus = Number.isFinite(rawStatus) && rawStatus > 0 ? rawStatus : undefined;
-  const rawMsg = String(err?.message || '');
+  const rawMsg = sanitizePublicErrorText(String(err?.message || ''));
   const upper = rawMsg.toUpperCase();
   const lower = rawMsg.toLowerCase();
   const retryAfterMs = extractRetryAfterMsFromError(err);
@@ -105,7 +121,11 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     upper.includes('API_KEY_INVALID') ||
     upper.includes('PERMISSION_DENIED') ||
     lower.includes('api key not valid') ||
-    lower.includes('api_key_invalid')
+    lower.includes('api_key_invalid') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('invalid x-api-key') ||
+    lower.includes('authentication_error') ||
+    lower.includes('unauthorized')
   ) {
     return {
       code: 'auth',
@@ -114,7 +134,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       isDailyQuotaExhausted: false,
       quotaScope: 'none',
       userMessage:
-        'Autentikasi Gemini API ditolak (API key tidak valid atau tidak berizin). Periksa konfigurasi kunci API atau gunakan Input Manual / Tempel Teks.',
+        'Autentikasi API AI ditolak (API key tidak valid atau tidak berizin). Sistem akan mencoba provider cadangan jika tersedia, atau gunakan Input Manual / Tempel Teks.',
     };
   }
 
@@ -123,7 +143,8 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     upper.includes('INVALID_ARGUMENT') ||
     lower.includes('invalid argument') ||
     lower.includes('unable to process input image') ||
-    lower.includes('unsupported mime')
+    lower.includes('unsupported mime') ||
+    lower.includes('invalid_image')
   ) {
     return {
       code: 'invalid_request',
@@ -138,7 +159,9 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
 
   if (
     upstreamStatus === 404 ||
-    (upper.includes('NOT_FOUND') && (lower.includes('model') || lower.includes('models/')))
+    (upper.includes('NOT_FOUND') && (lower.includes('model') || lower.includes('models/'))) ||
+    lower.includes('model_not_found') ||
+    lower.includes('does not exist')
   ) {
     return {
       code: 'model_unavailable',
@@ -148,7 +171,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'none',
       ...quotaMeta,
       userMessage:
-        'Model AI Gemini yang diminta tidak tersedia pada proyek ini. Sistem mencoba model AI alternatif atau silakan gunakan Coba Lagi / Input Manual.',
+        'Model AI yang diminta tidak tersedia pada proyek ini. Sistem mencoba model atau provider AI alternatif.',
     };
   }
 
@@ -160,6 +183,9 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     lower.includes('requestsperday') ||
     lower.includes('daily quota') ||
     lower.includes('insufficient quota') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('exceeded your current quota') ||
+    lower.includes('credit balance is too low') ||
     (lower.includes('free_tier') && !retryAfterMs) ||
     (lower.includes('billing') && !retryAfterMs) ||
     (lower.includes('quota exceeded for metric') && !retryAfterMs);
@@ -168,6 +194,8 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     upstreamStatus === 429 ||
     upper.includes('RESOURCE_EXHAUSTED') ||
     lower.includes('rate limit') ||
+    lower.includes('rate_limit') ||
+    lower.includes('too many requests') ||
     lower.includes('quota');
 
   if (is429OrQuota && hasDailyOrZeroQuotaSignal) {
@@ -179,7 +207,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'daily_or_project',
       ...quotaMeta,
       userMessage:
-        'Kuota harian / batas kuota AI Gemini pada model ini telah habis dan tidak ada model AI alternatif dengan kuota tersisa. Tekan Coba Lagi nanti atau gunakan Input Manual / Tempel Teks.',
+        'Kuota harian / batas kuota AI pada layanan ini telah habis. Sistem mencoba provider lain jika tersedia, atau coba lagi nanti.',
     };
   }
 
@@ -217,6 +245,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
 
   if (
     upstreamStatus === 503 ||
+    upstreamStatus === 529 ||
     upper.includes('UNAVAILABLE') ||
     lower.includes('high demand') ||
     lower.includes('overloaded') ||
@@ -230,7 +259,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'none',
       retryAfterMs: retryAfterMs ?? 2000,
       userMessage:
-        'Seluruh model AI Gemini yang tersedia sedang mengalami beban tinggi sementara (HTTP 503). Tekan Coba Lagi beberapa saat lagi atau gunakan Input Manual / Tempel Teks.',
+        'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
     };
   }
 
@@ -335,11 +364,32 @@ interface CachedOcrEntry {
   payload: any;
 }
 
+export type ReceiptOcrProgressPhase =
+  | 'primary'
+  | 'retrying_primary'
+  | 'alternative_model'
+  | 'alternative_provider'
+  | 'document_ocr'
+  | 'validating';
+
 export interface ReceiptOcrProgressEvent {
-  phase: 'primary' | 'retrying_primary' | 'alternative_model';
+  phase: ReceiptOcrProgressPhase;
+  provider?: AiProviderId;
+  layer?: number;
   model: string;
   attempt: number;
   message: string;
+}
+
+export interface ProviderCircuitEntry {
+  provider: AiProviderId;
+  consecutiveFailures: number;
+  openUntil: number;
+  lastErrorCode?: ReceiptOcrErrorCode;
+  lastErrorStatus?: number;
+  lastFailedAt?: number;
+  lastSuccessAt?: number;
+  tripReason?: string;
 }
 
 interface InFlightJobEntry<T = any> {
@@ -351,6 +401,7 @@ export class ReceiptQuotaCoordinator {
   private inFlightJobs = new Map<string, InFlightJobEntry>();
   private resultCache = new Map<string, CachedOcrEntry>();
   private modelCooldowns = new Map<string, ModelCooldownEntry>();
+  private providerCircuits = new Map<AiProviderId, ProviderCircuitEntry>();
   private listedModelsCache: { expiresAt: number; modelIds: Set<string> } | null = null;
   private readonly cacheTtlMs: number;
   private readonly maxCacheEntries: number;
@@ -476,10 +527,112 @@ export class ReceiptQuotaCoordinator {
     return entry;
   }
 
+  recordProviderSuccess(provider: AiProviderId, now = Date.now()): void {
+    this.providerCircuits.set(provider, {
+      provider,
+      consecutiveFailures: 0,
+      openUntil: 0,
+      lastSuccessAt: now,
+    });
+  }
+
+  recordProviderFailure(
+    provider: AiProviderId,
+    classified: ClassifiedReceiptOcrError,
+    options?: { tripThreshold?: number; forceOpenMs?: number; tripReason?: string },
+    now = Date.now()
+  ): ProviderCircuitEntry {
+    const prev = this.providerCircuits.get(provider);
+    const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+    let openUntil = prev?.openUntil ?? 0;
+    let tripReason = options?.tripReason || prev?.tripReason;
+
+    if (options?.forceOpenMs && options.forceOpenMs > 0) {
+      openUntil = now + options.forceOpenMs;
+    } else if (classified.code === 'auth') {
+      openUntil = now + 5 * 60 * 1000;
+      tripReason = 'auth_invalid_key';
+    } else if (classified.code === 'quota_exhausted') {
+      const threshold = options?.tripThreshold ?? 1;
+      if (consecutiveFailures >= threshold) {
+        openUntil = now + 3 * 60 * 1000;
+        tripReason = 'quota_exhausted';
+      }
+    } else if (classified.code === 'network_error') {
+      const threshold = options?.tripThreshold ?? 1;
+      if (consecutiveFailures >= threshold) {
+        openUntil = now + 30 * 1000;
+        tripReason = 'network_unreachable';
+      }
+    } else if (
+      classified.code === 'overloaded' ||
+      classified.code === 'server_error' ||
+      classified.code === 'timeout' ||
+      classified.code === 'rate_limited'
+    ) {
+      const threshold = options?.tripThreshold ?? 2;
+      if (consecutiveFailures >= threshold) {
+        const cooldownMs =
+          classified.code === 'rate_limited'
+            ? Math.max(10_000, Math.min(45_000, classified.retryAfterMs || 20_000))
+            : 35_000;
+        openUntil = now + cooldownMs;
+        tripReason = classified.code;
+      }
+    }
+
+    const next: ProviderCircuitEntry = {
+      provider,
+      consecutiveFailures,
+      openUntil,
+      lastErrorCode: classified.code,
+      lastErrorStatus: classified.upstreamStatus,
+      lastFailedAt: now,
+      lastSuccessAt: prev?.lastSuccessAt,
+      tripReason,
+    };
+    this.providerCircuits.set(provider, next);
+    return next;
+  }
+
+  getProviderCircuitState(provider: AiProviderId, now = Date.now()): ProviderCircuitEntry | null {
+    const entry = this.providerCircuits.get(provider);
+    if (!entry) return null;
+    if (entry.openUntil > 0 && now >= entry.openUntil) {
+      // Half-open recovery: allow probing again without deleting failure history until success
+      return { ...entry, openUntil: 0 };
+    }
+    return entry;
+  }
+
+  isProviderCircuitOpen(provider: AiProviderId, now = Date.now()): boolean {
+    const state = this.getProviderCircuitState(provider, now);
+    return Boolean(state && state.openUntil > now);
+  }
+
+  clearProviderCircuit(provider: AiProviderId): void {
+    this.providerCircuits.delete(provider);
+  }
+
+  getAllProviderHealth(now = Date.now()): Record<string, { status: 'healthy' | 'cooldown' | 'half_open'; openUntil: number; lastErrorCode?: string }> {
+    const out: Record<string, { status: 'healthy' | 'cooldown' | 'half_open'; openUntil: number; lastErrorCode?: string }> = {};
+    for (const [provider, rawEntry] of this.providerCircuits.entries()) {
+      if (rawEntry.openUntil > now) {
+        out[provider] = { status: 'cooldown', openUntil: rawEntry.openUntil, lastErrorCode: rawEntry.lastErrorCode };
+      } else if (rawEntry.consecutiveFailures > 0) {
+        out[provider] = { status: 'half_open', openUntil: 0, lastErrorCode: rawEntry.lastErrorCode };
+      } else {
+        out[provider] = { status: 'healthy', openUntil: 0 };
+      }
+    }
+    return out;
+  }
+
   reset(): void {
     this.inFlightJobs.clear();
     this.resultCache.clear();
     this.modelCooldowns.clear();
+    this.providerCircuits.clear();
     this.listedModelsCache = null;
   }
 }
@@ -500,6 +653,9 @@ const PAID_OR_DEPRECATED_BLOCKLIST = new Set([
   'gemini-2.0-flash',
   'gemini-2.0-pro',
   'gemini-2.0-flash-thinking',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
   'gemini-4-carbon',
   'gemini-4-neon',
   'gemini-4-argon',
@@ -514,7 +670,7 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-4-hydrogen',
     tier: 'primary',
-    timeoutMs: 16000,
+    timeoutMs: 14000,
     thinkingLevel: 'LOW',
     useSchema: true,
     maxAttempts: 2, // Initial try + 1 exponential backoff with jitter retry on transient errors
@@ -522,14 +678,28 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-3.5-flash-lite',
     tier: 'alternative',
-    timeoutMs: 16000,
+    timeoutMs: 12000,
+    useSchema: true,
+    maxAttempts: 1,
+  },
+  {
+    name: 'gemini-3.6-flash',
+    tier: 'alternative',
+    timeoutMs: 12000,
+    useSchema: true,
+    maxAttempts: 1,
+  },
+  {
+    name: 'gemini-3.5-flash',
+    tier: 'alternative',
+    timeoutMs: 12000,
     useSchema: true,
     maxAttempts: 1,
   },
   {
     name: 'gemini-3.1-flash-lite',
     tier: 'alternative',
-    timeoutMs: 13000,
+    timeoutMs: 11000,
     thinkingLevel: 'MINIMAL',
     useSchema: true,
     maxAttempts: 1,
@@ -537,7 +707,14 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-3.7-flash',
     tier: 'alternative',
-    timeoutMs: 12000,
+    timeoutMs: 11000,
+    useSchema: true,
+    maxAttempts: 1,
+  },
+  {
+    name: 'gemini-3.8-flash',
+    tier: 'alternative',
+    timeoutMs: 11000,
     useSchema: true,
     maxAttempts: 1,
   },
@@ -553,7 +730,7 @@ export function selectAvailableReceiptAiModels(
     }
     return true;
   });
-  return filtered.length > 0 ? filtered : DEFAULT_RECEIPT_AI_CHAIN.slice(0, 3);
+  return filtered.length > 0 ? filtered : DEFAULT_RECEIPT_AI_CHAIN.slice(0, 4);
 }
 
 const VALID_DISCOUNT_OCR_STATUSES = new Set(['identified', 'needs_verification', 'unclear']);
@@ -911,16 +1088,21 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
   const computedGrandTotal = Math.max(0, (parsedData.subtotal || 0) + nonInclusiveChargesSum - discountsSum);
   parsedData.grandTotal = computedGrandTotal;
 
-  // Detect reconciliation mismatch with printed subtotal/grandTotal WITHOUT altering printed values
-  if (printedGrandTotal !== undefined && Math.abs(printedGrandTotal - computedGrandTotal) > 5) {
-    const warn = `Selisih total terdeteksi: Total tercetak pada struk (${printedGrandTotal}) berbeda dari total hitung sistem (${computedGrandTotal}). Harap periksa rincian item & diskon.`;
-    validationWarnings.push(warn);
-    fieldsToVerify.push(warn);
+  // Post-OCR Consistency Validation (item arithmetic, subtotal check, printed grand total check)
+  const consistency = validateNormalizedReceiptConsistency(parsedData);
+  if (consistency.warnings.length > 0) {
+    validationWarnings.push(...consistency.warnings);
+  }
+  if (consistency.fieldsToVerify.length > 0) {
+    fieldsToVerify.push(...consistency.fieldsToVerify);
+  }
+  if (consistency.hasCriticalMismatch) {
+    parsedData.requiresUserVerification = true;
   }
 
-  parsedData.fieldsToVerify = Array.from(new Set(fieldsToVerify)).slice(0, 12);
+  parsedData.fieldsToVerify = Array.from(new Set(fieldsToVerify)).slice(0, 14);
   if (unresolvedAmbiguities.length > 0) {
-    parsedData.unresolvedAmbiguities = Array.from(new Set(unresolvedAmbiguities)).slice(0, 12);
+    parsedData.unresolvedAmbiguities = Array.from(new Set(unresolvedAmbiguities)).slice(0, 14);
   }
   const combinedWarnings = [...validationWarnings];
   for (const f of parsedData.fieldsToVerify) {
@@ -929,9 +1111,99 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
     }
   }
   if (combinedWarnings.length > 0) {
-    parsedData.validationWarnings = combinedWarnings.slice(0, 12);
+    parsedData.validationWarnings = combinedWarnings.slice(0, 14);
   }
 
   return parsedData;
 }
+
+export interface ReceiptConsistencyReport {
+  valid: boolean;
+  hasCriticalMismatch: boolean;
+  warnings: string[];
+  fieldsToVerify: string[];
+}
+
+export function validateNormalizedReceiptConsistency(parsedData: any): ReceiptConsistencyReport {
+  const warnings: string[] = [];
+  const fieldsToVerify: string[] = [];
+  let hasCriticalMismatch = false;
+
+  const items: any[] = Array.isArray(parsedData?.items) ? parsedData.items : [];
+  if (items.length === 0) {
+    hasCriticalMismatch = true;
+    warnings.push('Tidak ada item belanja yang terdeteksi dari struk. Harap periksa atau input manual.');
+    fieldsToVerify.push('Daftar item kosong — harap lengkapi item di form review.');
+    return { valid: false, hasCriticalMismatch, warnings, fieldsToVerify };
+  }
+
+  let hasZeroPriceItem = false;
+  for (const itm of items) {
+    const qty = Number(itm?.quantity) || 0;
+    const unit = Number(itm?.unitPrice) || 0;
+    const gross = Number(itm?.grossTotalPrice) || 0;
+    const net = Number(itm?.totalPrice) || 0;
+    const discSum = Array.isArray(itm?.discountEntries)
+      ? itm.discountEntries.reduce((s: number, d: any) => s + (Number(d?.amount) || 0), 0)
+      : 0;
+
+    if (net <= 0 && discSum === 0) {
+      hasZeroPriceItem = true;
+    }
+
+    if (qty > 0 && unit > 0) {
+      const expectedGross = Math.round(qty * unit * 100) / 100;
+      const actualGross = gross > 0 ? gross : Math.round((net + discSum) * 100) / 100;
+      const tolerance = Math.max(100, expectedGross * 0.03);
+      if (actualGross > 0 && Math.abs(expectedGross - actualGross) > tolerance) {
+        const msg = `Periksa hitungan item "${itm.name}": ${qty} × ${unit} (${expectedGross}) berbeda dengan total baris (${actualGross}).`;
+        warnings.push(msg);
+        fieldsToVerify.push(msg);
+      }
+    }
+  }
+
+  const subtotal = Number(parsedData?.subtotal) || 0;
+  const printedSubtotal =
+    typeof parsedData?.printedSubtotal === 'number' && parsedData.printedSubtotal > 0
+      ? parsedData.printedSubtotal
+      : undefined;
+  if (printedSubtotal !== undefined && Math.abs(printedSubtotal - subtotal) > Math.max(100, printedSubtotal * 0.02)) {
+    const msg = `Selisih subtotal terdeteksi: Subtotal tercetak (${printedSubtotal}) berbeda dari jumlah harga item (${subtotal}). Harap cek apakah ada item yang terlewat atau ganda.`;
+    warnings.push(msg);
+    fieldsToVerify.push(msg);
+    if (Math.abs(printedSubtotal - subtotal) > Math.max(500, printedSubtotal * 0.05)) {
+      hasCriticalMismatch = true;
+    }
+  }
+
+  const grandTotal = Number(parsedData?.grandTotal) || 0;
+  const printedGrandTotal =
+    typeof parsedData?.printedGrandTotal === 'number' && parsedData.printedGrandTotal > 0
+      ? parsedData.printedGrandTotal
+      : undefined;
+  if (printedGrandTotal !== undefined && Math.abs(printedGrandTotal - grandTotal) > 5) {
+    const warn = `Selisih total terdeteksi: Total tercetak pada struk (${printedGrandTotal}) berbeda dari total hitung sistem (${grandTotal}). Harap periksa rincian item & diskon.`;
+    warnings.push(warn);
+    fieldsToVerify.push(warn);
+    if (Math.abs(printedGrandTotal - grandTotal) > Math.max(500, printedGrandTotal * 0.03)) {
+      hasCriticalMismatch = true;
+    }
+  }
+
+  if (grandTotal <= 0 && items.length > 0) {
+    hasCriticalMismatch = true;
+    warnings.push('Grand total struk bernilai 0 atau tidak terbaca. Harap periksa nominal sebelum melanjutkan.');
+  } else if (hasZeroPriceItem) {
+    hasCriticalMismatch = true;
+  }
+
+  return {
+    valid: warnings.length === 0,
+    hasCriticalMismatch,
+    warnings,
+    fieldsToVerify,
+  };
+}
+
 

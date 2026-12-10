@@ -553,12 +553,29 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         )}
       </div>
 
-      {/* AI Contextual Interpretation & Warnings Banner (Fitur 2) */}
+      {/* AI Contextual Interpretation & Warnings Banner */}
       {hasAiContext && (
         <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
-          <div className="flex items-center gap-2 text-indigo-900 font-bold text-sm">
-            <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span>Hasil Pemrosesan Konteks AI (Gemini OCR)</span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-indigo-900 font-bold text-sm">
+              <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>
+                Hasil Pemrosesan AI (
+                {initialReceipt.aiInterpretations?.providerUsed
+                  ? `${initialReceipt.aiInterpretations.providerUsed.toUpperCase()}${
+                      initialReceipt.aiInterpretations.modelUsed
+                        ? ` • ${initialReceipt.aiInterpretations.modelUsed}`
+                        : ''
+                    }`
+                  : 'AI OCR'}
+                )
+              </span>
+            </div>
+            {initialReceipt.aiInterpretations?.requiresUserVerification && (
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                Perlu Konfirmasi Total / Item
+              </span>
+            )}
           </div>
 
           {initialReceipt.userContext && (

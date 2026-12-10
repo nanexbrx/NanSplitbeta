@@ -23,15 +23,18 @@ import {
 import { normalizeAiCornerDetectionResult } from './server/receiptCornerHelper.js';
 import {
   classifyReceiptOcrError,
-  computeReceiptRetryDelayMs,
   buildOcrRequestSignature,
   ReceiptQuotaCoordinator,
-  normalizeScannedReceiptPayload,
   selectAvailableReceiptAiModels,
-  type ReceiptOcrAttemptDiagnostic,
+  type AiProviderId,
   type ReceiptOcrErrorCode,
   type ReceiptOcrProgressEvent,
 } from './server/receiptOcrHelper.js';
+import {
+  getConfiguredProvidersMap,
+  readProviderEnvConfig,
+  routeReceiptOcrRequest,
+} from './server/aiProviderRouter.js';
 
 const receiptOcrCoordinator = new ReceiptQuotaCoordinator();
 
@@ -1363,22 +1366,17 @@ app.post('/api/payment-hub/verify-proof-report', requireVerifiedFirebaseUserOrVi
 // Non-Secret AI OCR Capability & Model Availability Audit Endpoint
 // ============================================================================
 app.get('/api/scan-receipt/capabilities', async (_req, res) => {
-  const configuredProviders = {
-    gemini: Boolean(process.env.GEMINI_API_KEY),
-    openai: Boolean(process.env.OPENAI_API_KEY),
-    anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
-    groq: Boolean(process.env.GROQ_API_KEY),
-    openrouter: Boolean(process.env.OPENROUTER_API_KEY),
-  };
+  const envCfg = readProviderEnvConfig();
+  const configuredProviders = getConfiguredProvidersMap(envCfg);
 
   let listedGeminiModels: Array<{ id: string; displayName?: string; inputTokenLimit?: number }> = [];
   let listError: string | null = null;
 
-  if (process.env.GEMINI_API_KEY) {
+  if (envCfg.geminiApiKey) {
     try {
       const { GoogleGenAI } = await import('@google/genai');
       const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY,
+        apiKey: envCfg.geminiApiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
       const pager = await ai.models.list({ config: { pageSize: 100 } });
@@ -1407,25 +1405,55 @@ app.get('/api/scan-receipt/capabilities', async (_req, res) => {
     }
   }
 
+  const geminiModels = selectAvailableReceiptAiModels(
+    receiptOcrCoordinator.getCachedListedModels()
+  ).map((m) => ({
+    provider: 'gemini' as const,
+    layer: m.tier === 'primary' ? 1 : 2,
+    model: m.name,
+    tier: m.tier,
+    timeoutMs: m.timeoutMs,
+    maxAttempts: m.maxAttempts,
+    configured: configuredProviders.gemini,
+  }));
+
+  const externalChain = [
+    { provider: 'openai', layer: 3, model: envCfg.openaiModel || 'gpt-4o-mini', configured: configuredProviders.openai },
+    { provider: 'anthropic', layer: 3, model: envCfg.anthropicModel || 'claude-3-5-haiku-latest', configured: configuredProviders.anthropic },
+    { provider: 'openrouter', layer: 3, model: envCfg.openrouterModel || 'meta-llama/llama-3.2-11b-vision-instruct:free', configured: configuredProviders.openrouter },
+    { provider: 'groq', layer: 3, model: envCfg.groqModel || 'meta-llama/llama-4-scout-17b-16e-instruct', configured: configuredProviders.groq },
+    { provider: 'mistral', layer: 3, model: envCfg.mistralModel || 'pixtral-12b-2409', configured: configuredProviders.mistral },
+    { provider: 'azure_doc_intel', layer: 4, model: 'prebuilt-receipt', configured: configuredProviders.azure_doc_intel },
+    { provider: 'ocr_space', layer: 4, model: 'engine2-table', configured: configuredProviders.ocr_space },
+  ];
+
   return res.json({
     success: true,
     configuredProviders,
     listedGeminiModels,
     listError,
-    activeFallbackChain: selectAvailableReceiptAiModels(
-      receiptOcrCoordinator.getCachedListedModels()
-    ).map((m) => ({
-      model: m.name,
-      tier: m.tier,
-      timeoutMs: m.timeoutMs,
-      maxAttempts: m.maxAttempts,
-    })),
+    providerHealth: receiptOcrCoordinator.getAllProviderHealth(),
+    activeFallbackChain: [...geminiModels, ...externalChain.filter((x) => x.configured)],
+    optionalFallbackCatalog: externalChain,
   });
 });
 
 // ============================================================================
-// Gemini AI Receipt Scanning Endpoint — Single-Flight, Tiered AI Fallback
+// Multi-Provider Intelligent AI Receipt Scanning Endpoint
+// Layers 1-4 (Gemini Primary -> Gemini Alt -> External AI Vision -> Document OCR)
+// Single-Flight SHA-256 Deduplicated, Provider Circuit Breakers, Zero Secret Leakage
 // ============================================================================
+const VALID_AI_PROVIDER_IDS = new Set<AiProviderId>([
+  'gemini',
+  'openai',
+  'anthropic',
+  'openrouter',
+  'groq',
+  'mistral',
+  'azure_doc_intel',
+  'ocr_space',
+]);
+
 app.post('/api/scan-receipt', async (req, res) => {
   const wantsStream = Boolean(req.body?.streamProgress);
   const sendNdjsonLine = (obj: unknown) => {
@@ -1441,6 +1469,7 @@ app.post('/api/scan-receipt', async (req, res) => {
       mimeType = 'image/jpeg',
       userInstructions = '',
       bypassCache = false,
+      failedProvidersHint = [],
     } = req.body || {};
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -1469,7 +1498,6 @@ app.post('/api/scan-receipt', async (req, res) => {
       });
     }
 
-    const imagePayloadKB = Math.max(1, Math.round((cleanBase64.length * 0.75) / 1024));
     if (cleanBase64.length > 14_000_000) {
       return res.status(413).json({
         success: false,
@@ -1480,32 +1508,11 @@ app.post('/api/scan-receipt', async (req, res) => {
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(500).json({
-        success: false,
-        errorCode: 'missing_key',
-        upstreamStatus: 500,
-        retryable: false,
-        error: 'Gemini API key belum dikonfigurasi di server. Periksa Settings > Secrets atau gunakan Input Manual / Tempel Teks.',
-      });
-    }
-
-    const safeInstructions = typeof userInstructions === 'string' ? userInstructions.slice(0, 1200) : '';
-    const signature = buildOcrRequestSignature(cleanBase64, safeInstructions);
-
-    if (!bypassCache) {
-      const cached = receiptOcrCoordinator.getCachedResult(signature);
-      if (cached) {
-        return res.json({
-          success: true,
-          cached: true,
-          model: cached.model,
-          diagnostics: cached.diagnostics,
-          data: cached.data,
-        });
-      }
-    }
+    const safeFailedProviders: AiProviderId[] = Array.isArray(failedProvidersHint)
+      ? failedProvidersHint
+          .map((p: any) => String(p || '').trim() as AiProviderId)
+          .filter((p): p is AiProviderId => VALID_AI_PROVIDER_IDS.has(p))
+      : [];
 
     if (wantsStream) {
       res.status(200);
@@ -1516,8 +1523,11 @@ app.post('/api/scan-receipt', async (req, res) => {
       sendNdjsonLine({
         type: 'status',
         phase: 'primary',
+        provider: 'gemini',
+        layer: 1,
         model: 'gemini-4-hydrogen',
-        message: 'Membaca struk dengan AI',
+        attempt: 1,
+        message: 'Membaca struk dengan Gemini...',
       });
     }
 
@@ -1528,537 +1538,17 @@ app.post('/api/scan-receipt', async (req, res) => {
       });
     };
 
-    const { promise } = receiptOcrCoordinator.runSingleFlight(
-      signature,
-      async (emitProgress) => {
-        const startedAt = Date.now();
-        const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+    const outcome = await routeReceiptOcrRequest({
+      cleanBase64,
+      mimeType: safeMime,
+      userInstructions: typeof userInstructions === 'string' ? userInstructions : '',
+      bypassCache: Boolean(bypassCache),
+      failedProvidersHint: safeFailedProviders,
+      coordinator: receiptOcrCoordinator,
+      onProgress: wantsStream ? onProgress : undefined,
+      totalBudgetMs: 48000,
+    });
 
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        });
-
-        // Audit listed Gemini models lazily (10-min cache) so fallback strictly targets real available models
-        let listedSet = receiptOcrCoordinator.getCachedListedModels();
-        if (!listedSet) {
-          try {
-            const listCtrl = new AbortController();
-            const listTimer = setTimeout(() => listCtrl.abort(), 3500);
-            try {
-              const pager = await ai.models.list({ config: { pageSize: 100 } });
-              const ids: string[] = [];
-              for await (const m of pager) {
-                if (listCtrl.signal.aborted) break;
-                const name = String(m.name || '').replace(/^models\//, '');
-                const actions = Array.isArray(m.supportedActions) ? m.supportedActions : [];
-                if (actions.includes('generateContent') && name) {
-                  ids.push(name);
-                }
-              }
-              if (ids.length > 0) {
-                receiptOcrCoordinator.setCachedListedModels(ids);
-                listedSet = receiptOcrCoordinator.getCachedListedModels();
-              }
-            } finally {
-              clearTimeout(listTimer);
-            }
-          } catch {
-            // Fall back to curated non-paid chain if models.list fails
-          }
-        }
-
-        const modelsToTry = selectAvailableReceiptAiModels(listedSet);
-
-        const userInstructionSection =
-          safeInstructions.trim()
-            ? `
-USER CONTEXT & INSTRUCTIONS:
-The user provided the following specific instruction/context before scanning this receipt:
-"""${safeInstructions.trim()}"""
-
-HOW TO HANDLE USER INSTRUCTIONS:
-1. Interpret user context carefully regarding items, discounts, taxes, service charges, packaging fees, or corrections.
-2. If user states "harga sudah termasuk pajak" or "tax-inclusive", mark the tax charge with isInclusive: true.
-3. If user states there is an unprinted fee (e.g. "ada biaya tambahan 5000"), add it as an additional_fee charge and note it.
-4. If user states how discounts/fees should be distributed (e.g. "diskon bagi adil sesuai persenan", "diskon proporsional", "bagi rata"), record it in 'appliedInterpretations' explaining clearly that the discount is distributed proportionally (according to order percentage) or equally to each member.
-5. If user instruction conflicts with clearly printed visual text on the receipt, do not invent false data; apply the most reasonable interpretation and report the conflict in 'validationWarnings'.
-6. Record every user context rule applied in 'appliedInterpretations'.
-`
-            : '';
-
-const prompt = `You are an expert financial receipt OCR parser for NanSplit.
-Analyze this receipt image defensively and accurately.
-Extract the merchant name, date, currency, payment method (if printed), all individual line items (name, quantity, unit price, gross price, item-level discounts, net price), and ALL receipt-level fee/charge/discount components.
-${userInstructionSection}
-
-STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
-1. NEVER invent, guess, or fabricate unreadable item names, numbers, dates, merchant names, payment methods, or totals.
-2. If any field, item name, price, quantity, or discount is blurry, faded, or partially obscured, set item confidence='low', leave unreadable text fields null/empty, and explicitly list what needs verification in 'fieldsToVerify' (in Indonesian).
-3. ITEM-LEVEL MULTIPLE DISCOUNTS (CRITICAL FOR AEON / RETAIL / F&B RECEIPTS):
-   - A single item MAY have zero, one, or MULTIPLE separate discount lines printed underneath or beside it (e.g., "Item Promo", "AEON Card Discount", "Member Discount", "Voucher Discount", "Promo Bank", etc.).
-   - Extract each item-specific discount separately inside that item's 'discountEntries' array. NEVER merge multiple item discounts into one entry, and keep each entry's exact printed name, positive numeric 'amount', optional 'percentage' (if printed), 'source' (e.g. 'item_promo', 'aeon_card', 'member_card', 'voucher', 'merchant_promo', 'other'), and 'ocrStatus' ('identified', 'needs_verification', or 'unclear').
-   - Set 'grossTotalPrice' to the item's price BEFORE its item-level discounts (= quantity * unitPrice when printed), and 'totalPrice' to the item's NET price AFTER subtracting all of its identified item-level 'discountEntries'.
-   - DO NOT duplicate item-level discounts inside receipt-level 'charges' — only put receipt-wide / bill-wide discounts (e.g. whole-bill voucher, cashback, global promo) in 'charges'.
-   - ANTI-GUESSING & ASSOCIATION RULE: Do NOT blindly attach a discount line to the preceding item if it is visually ambiguous whether it applies to a single item, multiple items, or the whole receipt! If discount amount or item ownership is uncertain/blurry, do NOT fabricate the amount (set amount=0 if unreadable, or preserve the printed amount with ocrStatus='needs_verification' or 'unclear') and explain clearly in 'fieldsToVerify' and 'unresolvedAmbiguities' (in Indonesian).
-4. Identify EVERY non-item receipt-level charge component printed on the receipt:
-   - 'tax': PB1, PPN, Restaurant Tax, VAT, Pajak.
-   - 'service_charge': Service Charge, SC, Servis, Layanan.
-   - 'discount': Receipt-level / bill-wide discount, promo, voucher, cashback deduction (type must be 'discount', amount positive — NEVER re-include discounts already placed in item.discountEntries).
-   - 'additional_fee': Packaging fee, Take Away charge, Delivery fee, Platform fee, Admin fee.
-   - 'rounding': Pembulatan, Rounding, +/- adjustment.
-   - 'other_charge': Any unfamiliar, ambiguous, or custom surcharge. If uncertain, classify as 'other_charge' with explanatory notes. DO NOT drop or ignore charges.
-5. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
-6. Printed Totals:
-   - 'subtotal': Extract the printed subtotal if shown (or sum of net item prices before receipt-level tax/service/bill discount).
-   - 'grandTotal': Extract the printed final Grand Total / Total Bayar exactly as printed on the receipt. Do NOT alter printed totals to force reconciliation.
-7. Payment Method ('paymentMethod'): Extract if visibly printed (e.g., "QRIS", "BCA Debit", "Cash / Tunai", "GoPay", "Credit Card"), else return null.
-8. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).`;
-
-        const schemaConfig = {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              merchantName: { type: Type.STRING, description: 'Store or restaurant name' },
-              date: {
-                type: Type.STRING,
-                description:
-                  'Printed receipt purchase date normalized to YYYY-MM-DD (null if absent)',
-              },
-              currency: { type: Type.STRING, description: 'Currency code, e.g. IDR, USD' },
-              paymentMethod: {
-                type: Type.STRING,
-                description: 'Payment method if printed on receipt (e.g. QRIS, Tunai, BCA Debit), null if absent',
-              },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING, description: 'Item name' },
-                    quantity: { type: Type.NUMBER, description: 'Quantity purchased' },
-                    unitPrice: { type: Type.NUMBER, description: 'Price per unit before item-level discounts' },
-                    grossTotalPrice: { type: Type.NUMBER, description: 'Gross line item price before item-level discounts (quantity * unitPrice)' },
-                    totalPrice: { type: Type.NUMBER, description: 'Net total price for this line item after item-level discounts' },
-                    discountEntries: {
-                      type: Type.ARRAY,
-                      description: 'Separate item-level discount lines directly tied to this item (empty if none)',
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          name: { type: Type.STRING, description: 'Exact discount label (e.g. Item Promo, AEON Card Discount, Member Discount)' },
-                          amount: { type: Type.NUMBER, description: 'Positive numeric discount amount (0 if unreadable)' },
-                          percentage: { type: Type.NUMBER, description: 'Discount percentage if printed on receipt, else omit/null' },
-                          source: { type: Type.STRING, description: 'Discount source e.g. item_promo, aeon_card, member_card, voucher, merchant_promo, other' },
-                          ocrStatus: { type: Type.STRING, description: 'identified, needs_verification, or unclear' },
-                        },
-                        required: ['name', 'amount', 'ocrStatus'],
-                      },
-                    },
-                    confidence: {
-                      type: Type.STRING,
-                      description: 'high, medium, or low based on clarity',
-                    },
-                  },
-                  required: ['name', 'quantity', 'totalPrice'],
-                },
-              },
-              charges: {
-                type: Type.ARRAY,
-                description: 'All non-item charges, fees, taxes, and discounts found on receipt or specified by user',
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING, description: 'Exact name as printed on receipt or instructed by user' },
-                    category: {
-                      type: Type.STRING,
-                      description: 'tax, service_charge, discount, additional_fee, rounding, or other_charge',
-                    },
-                    type: {
-                      type: Type.STRING,
-                      description: 'charge (adds to total) or discount (subtracts from total)',
-                    },
-                    amount: { type: Type.NUMBER, description: 'Positive numeric amount' },
-                    confidence: { type: Type.STRING, description: 'high, medium, or low' },
-                    notes: { type: Type.STRING, description: 'Classification rationale or ambiguity description' },
-                    isInclusive: { type: Type.BOOLEAN, description: 'True if charge is already included in item prices' },
-                  },
-                  required: ['name', 'category', 'type', 'amount'],
-                },
-              },
-              subtotal: { type: Type.NUMBER, description: 'Items subtotal before tax and service' },
-              tax: { type: Type.NUMBER, description: 'Tax amount (e.g. PB1 10%)' },
-              serviceCharge: { type: Type.NUMBER, description: 'Service charge amount' },
-              discount: { type: Type.NUMBER, description: 'Total discount amount deducted' },
-              additionalFees: { type: Type.NUMBER, description: 'Rounding or takeaway or other fees' },
-              grandTotal: { type: Type.NUMBER, description: 'Final payable total' },
-              fieldsToVerify: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'List of uncertain/blurry fields that user should verify in review form',
-              },
-              appliedInterpretations: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Interpretations applied from user context or receipt logic',
-              },
-              unresolvedAmbiguities: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Ambiguities or unclear charges that could not be resolved with high certainty',
-              },
-              validationWarnings: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Warnings about discrepancies or conflicts with user instructions',
-              },
-            },
-            required: ['items'],
-          },
-        };
-
-        const extractJson = (text: string): any => {
-          try {
-            return JSON.parse(text);
-          } catch {
-            const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-            if (match && match[1]) {
-              try {
-                return JSON.parse(match[1]);
-              } catch {}
-            }
-            const start = text.indexOf('{');
-            const end = text.lastIndexOf('}');
-            if (start !== -1 && end !== -1 && end > start) {
-              try {
-                return JSON.parse(text.substring(start, end + 1));
-              } catch {}
-            }
-            const arrStart = text.indexOf('[');
-            const arrEnd = text.lastIndexOf(']');
-            if (arrStart !== -1 && arrEnd !== -1 && arrEnd > arrStart) {
-              try {
-                const arr = JSON.parse(text.substring(arrStart, arrEnd + 1));
-                if (Array.isArray(arr)) {
-                  return { items: arr };
-                }
-              } catch {}
-            }
-            throw new Error('Could not parse valid JSON from AI response');
-          }
-        };
-
-        const deadlineAt = startedAt + 48000;
-        let parsedData: any = null;
-        let usedModel = '';
-        let lastError: any = null;
-        let lastClassified = classifyReceiptOcrError(new Error('AI OCR tidak merespons'));
-        let stopAllRetries = false;
-        let sawSchemaOrParseFailure = false;
-        const diagnostics: ReceiptOcrAttemptDiagnostic[] = [];
-
-        const executeReceiptModelCall = async (target: {
-          name: string;
-          timeoutMs: number;
-          thinkingLevel?: 'LOW' | 'MINIMAL';
-          useSchema: boolean;
-        }) => {
-          const remainingMs = deadlineAt - Date.now();
-          if (remainingMs < 3500) {
-            throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
-          }
-          const effectiveTimeoutMs = Math.min(target.timeoutMs, remainingMs);
-          const controller = new AbortController();
-          let timedOut = false;
-          let timer: any;
-
-          try {
-            const timeoutPromise = new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                timedOut = true;
-                const tErr = new Error('AI request timed out');
-                controller.abort(tErr);
-                reject(tErr);
-              }, effectiveTimeoutMs);
-            });
-
-            const baseConfig: any = target.useSchema
-              ? { ...schemaConfig }
-              : { responseMimeType: 'application/json' };
-            if (target.thinkingLevel === 'LOW') {
-              baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-            } else if (target.thinkingLevel === 'MINIMAL') {
-              baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-            }
-            baseConfig.abortSignal = controller.signal;
-
-            const targetPrompt = target.useSchema
-              ? prompt
-              : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "paymentMethod": "string or null", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "grossTotalPrice": 0, "totalPrice": 0, "discountEntries": [{"name": "string", "amount": 0, "percentage": null, "source": "item_promo|aeon_card|member_card|voucher|merchant_promo|other", "ocrStatus": "identified|needs_verification|unclear"}], "confidence": "high|medium|low"}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0, "fieldsToVerify": [], "unresolvedAmbiguities": []}. Do not include markdown explanation outside the JSON.`;
-
-            const response: any = await Promise.race([
-              ai.models.generateContent({
-                model: target.name,
-                contents: {
-                  parts: [
-                    { inlineData: { mimeType: safeMime, data: cleanBase64 } },
-                    { text: targetPrompt },
-                  ],
-                },
-                config: baseConfig,
-              }),
-              timeoutPromise,
-            ]);
-
-            const raw = response?.text?.trim();
-            if (!raw) {
-              throw new Error('Could not parse valid JSON from empty AI response');
-            }
-            const extracted = extractJson(raw);
-            if (
-              extracted &&
-              (Array.isArray(extracted.items) ||
-                typeof extracted.grandTotal === 'number' ||
-                typeof extracted.subtotal === 'number')
-            ) {
-              return extracted;
-            }
-            throw new Error('Could not parse valid JSON receipt structure from AI response');
-          } catch (err: any) {
-            if (timedOut) {
-              throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
-            }
-            throw err;
-          } finally {
-            clearTimeout(timer);
-          }
-        };
-
-        let switchedToAlternative = false;
-
-        for (const target of modelsToTry) {
-          if (stopAllRetries || parsedData) break;
-
-          const cooldown = receiptOcrCoordinator.getActiveCooldown(target.name);
-          if (cooldown) {
-            diagnostics.push({
-              model: target.name,
-              upstreamStatus: cooldown.upstreamStatus,
-              code: cooldown.code,
-              elapsedMs: 0,
-              skippedByCooldown: true,
-              quotaMetric: cooldown.quotaMetric,
-              retryAfterMs: Math.max(0, cooldown.until - Date.now()),
-            });
-            lastClassified = classifyReceiptOcrError({
-              status: cooldown.upstreamStatus || 429,
-              message: cooldown.isDaily
-                ? `Quota exceeded for metric: ${cooldown.quotaMetric || 'requests'}, limit: 0`
-                : `Rate limit active, retry in ${Math.max(1, Math.ceil((cooldown.until - Date.now()) / 1000))}s`,
-            });
-            continue;
-          }
-
-          if (target.tier === 'alternative' && !switchedToAlternative) {
-            switchedToAlternative = true;
-            emitProgress({
-              phase: 'alternative_model',
-              model: target.name,
-              attempt: 1,
-              message: 'Mencoba model AI alternatif',
-            });
-          } else if (target.tier === 'alternative') {
-            emitProgress({
-              phase: 'alternative_model',
-              model: target.name,
-              attempt: 1,
-              message: 'Mencoba model AI alternatif',
-            });
-          }
-
-          for (let attempt = 1; attempt <= target.maxAttempts; attempt++) {
-            const remainingMs = deadlineAt - Date.now();
-            if (remainingMs < 3500) {
-              stopAllRetries = true;
-              break;
-            }
-            if (target.tier === 'primary' && attempt > 1) {
-              emitProgress({
-                phase: 'retrying_primary',
-                model: target.name,
-                attempt,
-                message: 'Membaca struk dengan AI',
-              });
-            }
-            const attemptStart = Date.now();
-            try {
-              parsedData = await executeReceiptModelCall(target);
-              usedModel = target.name;
-              receiptOcrCoordinator.clearModelCooldown(target.name);
-              diagnostics.push({
-                model: target.name,
-                upstreamStatus: 200,
-                code: 'unknown',
-                elapsedMs: Date.now() - attemptStart,
-              });
-              break;
-            } catch (err: any) {
-              lastError = err;
-              const classified = classifyReceiptOcrError(err);
-              lastClassified = classified;
-              const elapsedMs = Date.now() - attemptStart;
-              diagnostics.push({
-                model: target.name,
-                upstreamStatus: classified.upstreamStatus,
-                code: classified.code,
-                elapsedMs,
-                quotaMetric: classified.quotaMetric,
-                retryAfterMs: classified.retryAfterMs,
-              });
-              console.warn(
-                `[AI OCR] ${target.name} attempt=${attempt} code=${classified.code} status=${classified.upstreamStatus || '-'} payloadKB=${imagePayloadKB} elapsed=${elapsedMs}ms`
-              );
-
-              receiptOcrCoordinator.recordModelFailure(target.name, classified);
-
-              if (classified.code === 'auth' || classified.code === 'invalid_request') {
-                stopAllRetries = true;
-                break;
-              }
-              if (classified.code === 'quota_exhausted' || classified.code === 'model_unavailable') {
-                // Stop repeating this model immediately; move straight to alternative AI model
-                break;
-              }
-
-              if (classified.code === 'invalid_json') {
-                sawSchemaOrParseFailure = true;
-                break;
-              }
-
-              if (attempt < target.maxAttempts && classified.retryable) {
-                const remAfter = deadlineAt - Date.now();
-                const desiredDelay = computeReceiptRetryDelayMs(attempt, classified.retryAfterMs, remAfter);
-                // Bounded retry inside primary only if retryAfterMs <= 6s so user reaches alternative models fast
-                if (remAfter > 8000 && (!classified.retryAfterMs || classified.retryAfterMs <= 6000)) {
-                  await new Promise((r) => setTimeout(r, desiredDelay));
-                  continue;
-                }
-              }
-              break;
-            }
-          }
-        }
-
-        if (!parsedData && !stopAllRetries && sawSchemaOrParseFailure) {
-          const remainingMs = deadlineAt - Date.now();
-          const altForNoSchema = modelsToTry.find(
-            (m) => m.tier === 'alternative' && !receiptOcrCoordinator.getActiveCooldown(m.name)
-          );
-          if (remainingMs >= 5000 && altForNoSchema) {
-            emitProgress({
-              phase: 'alternative_model',
-              model: altForNoSchema.name,
-              attempt: 1,
-              message: 'Mencoba model AI alternatif',
-            });
-            const attemptStart = Date.now();
-            try {
-              parsedData = await executeReceiptModelCall({
-                name: altForNoSchema.name,
-                timeoutMs: 12000,
-                thinkingLevel: altForNoSchema.thinkingLevel,
-                useSchema: false,
-              });
-              usedModel = altForNoSchema.name;
-              diagnostics.push({
-                model: `${altForNoSchema.name}(no-schema)`,
-                upstreamStatus: 200,
-                code: 'unknown',
-                elapsedMs: Date.now() - attemptStart,
-              });
-            } catch (err: any) {
-              lastError = err;
-              lastClassified = classifyReceiptOcrError(err);
-              diagnostics.push({
-                model: `${altForNoSchema.name}(no-schema)`,
-                upstreamStatus: lastClassified.upstreamStatus,
-                code: lastClassified.code,
-                elapsedMs: Date.now() - attemptStart,
-              });
-            }
-          }
-        }
-
-        if (!parsedData) {
-          const finalClassified = lastError ? classifyReceiptOcrError(lastError) : lastClassified;
-          const maxCooldownRemaining = modelsToTry.reduce((minRem, m) => {
-            const cd = receiptOcrCoordinator.getActiveCooldown(m.name);
-            if (!cd) return 0;
-            const rem = Math.max(0, cd.until - Date.now());
-            return minRem === -1 ? rem : Math.min(minRem, rem);
-          }, -1);
-
-          const httpStatus =
-            finalClassified.code === 'auth'
-              ? 500
-              : finalClassified.code === 'invalid_request'
-                ? 400
-                : finalClassified.code === 'rate_limited' || finalClassified.code === 'quota_exhausted'
-                  ? 429
-                  : 200;
-
-          return {
-            httpStatus,
-            body: {
-              success: false,
-              error: finalClassified.userMessage,
-              errorCode: finalClassified.code,
-              upstreamStatus: finalClassified.upstreamStatus ?? null,
-              retryable: finalClassified.retryable,
-              isDailyQuotaExhausted: finalClassified.isDailyQuotaExhausted,
-              quotaScope: finalClassified.quotaScope,
-              quotaMetric: finalClassified.quotaMetric ?? null,
-              retryAfterMs: finalClassified.retryAfterMs ?? null,
-              cooldownRemainingMs: maxCooldownRemaining > 0 ? maxCooldownRemaining : 0,
-              attemptedModels: modelsToTry.map((m) => m.name),
-              imagePayloadKB,
-              diagnostics,
-            },
-          };
-        }
-
-        const normalized = normalizeScannedReceiptPayload(parsedData, safeInstructions);
-        const successDiagnostics = {
-          model: usedModel || modelsToTry[0]?.name || 'gemini-4-hydrogen',
-          imagePayloadKB,
-          elapsedMs: Date.now() - startedAt,
-          attempts: diagnostics,
-        };
-        receiptOcrCoordinator.setCachedResult(signature, {
-          model: usedModel,
-          diagnostics: successDiagnostics,
-          data: normalized,
-        });
-
-        return {
-          httpStatus: 200,
-          body: {
-            success: true,
-            model: usedModel,
-            diagnostics: successDiagnostics,
-            data: normalized,
-          },
-        };
-      },
-      wantsStream ? onProgress : undefined
-    );
-
-    const outcome = await promise;
     if (wantsStream) {
       sendNdjsonLine({
         type: 'result',
@@ -2070,7 +1560,7 @@ STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
     return res.status(outcome.httpStatus).json(outcome.body);
   } catch (error: any) {
     const classified = classifyReceiptOcrError(error);
-    console.error('Gemini receipt extraction error:', classified.code, error?.message || '');
+    console.error('Multi-provider receipt extraction error:', classified.code);
     const errBody = {
       success: false,
       errorCode: classified.code,
