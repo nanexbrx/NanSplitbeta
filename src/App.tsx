@@ -503,6 +503,7 @@ function OwnerSplitBillApp({
         updatedSession.paymentHub?.lastSyncedAt &&
         Date.now() - updatedSession.paymentHub.lastSyncedAt < 2500
     );
+    activeSessionRef.current = updatedSession;
     setActiveSession(updatedSession);
     StorageService.saveSession(
       updatedSession,
@@ -675,9 +676,10 @@ function OwnerSplitBillApp({
 
   // Step 2: Save Members
   const handleUpdateMembers = (members: Member[]) => {
-    if (!activeSession) return;
+    const latest = activeSessionRef.current;
+    if (!latest) return;
     const updated: BillSession = {
-      ...activeSession,
+      ...latest,
       members,
       updatedAt: Date.now(),
     };
@@ -685,9 +687,10 @@ function OwnerSplitBillApp({
   };
 
   const handleUpdatePayer = (payerMemberId: string | undefined) => {
-    if (!activeSession) return;
+    const latest = activeSessionRef.current;
+    if (!latest) return;
     const updated: BillSession = {
-      ...activeSession,
+      ...latest,
       payerMemberId,
       updatedAt: Date.now(),
     };
@@ -695,20 +698,21 @@ function OwnerSplitBillApp({
   };
 
   const handleFinishMembers = () => {
-    if (!activeSession || activeSession.members.length === 0) {
+    const latest = activeSessionRef.current;
+    if (!latest || latest.members.length === 0) {
       return;
     }
 
     // Ensure there is a payer assigned if not yet set
-    if (!activeSession.payerMemberId && activeSession.members.length > 0) {
+    if (!latest.payerMemberId && latest.members.length > 0) {
       handleUpdateActiveSession({
-        ...activeSession,
-        payerMemberId: activeSession.members[0].id,
+        ...latest,
+        payerMemberId: latest.members[0].id,
         updatedAt: Date.now(),
       });
     }
 
-    if (activeSession.receipts.length > 0) {
+    if (latest.receipts.length > 0) {
       setCurrentView('multi_receipts');
     } else {
       setCurrentView('add_receipt');

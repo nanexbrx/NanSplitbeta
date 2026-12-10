@@ -239,10 +239,10 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       setIsPreparingScan(true);
       setIsEditingCorners(false);
       const originalKB = Math.max(1, Math.round(file.size / 1024));
-      // Local Web Worker contour detection consumes 0 Gemini API quota, reserving quota 100% for OCR
+      // Hybrid AI Vision + local Web Worker boundary detection -> automatic 4-point homography crop
       const draft = await prepareReceiptScanDraft(file, {
         signal: controller.signal,
-        enableAiDetection: false,
+        enableAiDetection: true,
       });
       if (controller.signal.aborted) return;
 
@@ -1027,9 +1027,11 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             <ScanLine className="w-6 h-6 animate-pulse" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Merapikan &amp; Memperjelas Scan Struk...</h3>
+            <h3 className="text-sm font-bold text-slate-900">
+              Mendeteksi Sudut Dokumen &amp; Merapikan Scan...
+            </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mendeteksi batas kertas, meluruskan perspektif, dan membersihkan pencahayaan tanpa memotong isi struk.
+              Mengenali 4 sudut kertas dengan AI Vision, meluruskan perspektif, dan membersihkan pencahayaan otomatis.
             </p>
           </div>
         </div>
@@ -1149,8 +1151,15 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     : 'Foto Struk Siap'}
                 </span>
                 {scanProcessResult?.wasCropped ? (
-                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                    {hasCustomQuad ? 'Kustom 4 Sudut + Perspektif' : 'Auto-Crop + Luruskan Perspektif'}
+                  <span
+                    data-crop-source={hasCustomQuad ? 'custom' : scanDraft?.detectionSource || 'auto'}
+                    className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
+                  >
+                    {hasCustomQuad
+                      ? 'Kustom 4 Sudut + Perspektif'
+                      : scanDraft?.detectionSource === 'gemini_vision'
+                        ? 'Auto-Crop AI + Luruskan Perspektif'
+                        : 'Auto-Crop + Luruskan Perspektif'}
                   </span>
                 ) : (
                   <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
@@ -1359,21 +1368,24 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   </div>
                 )}
 
-                {scanDraft && !scanDraft.detectedQuad && !scanDraft.isAlreadyTightFrame && !hasCustomQuad && (
-                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                    <span>
-                      {scanDraft.lowConfidenceWarning ||
-                        'Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingCorners(true)}
-                      className="font-bold text-amber-950 underline shrink-0 cursor-pointer"
-                    >
-                      Pilih Manual
-                    </button>
-                  </div>
-                )}
+                {scanDraft &&
+                  !hasCustomQuad &&
+                  (Boolean(scanDraft.lowConfidenceWarning) ||
+                    (!scanDraft.detectedQuad && !scanDraft.isAlreadyTightFrame)) && (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                      <span>
+                        {scanDraft.lowConfidenceWarning ||
+                          'Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingCorners(true)}
+                        className="font-bold text-amber-950 underline shrink-0 cursor-pointer"
+                      >
+                        Pilih Manual
+                      </button>
+                    </div>
+                  )}
               </>
             )}
           </div>

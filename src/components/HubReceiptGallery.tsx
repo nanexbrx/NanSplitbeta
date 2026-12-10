@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Camera,
   Image as ImageIcon,
   Loader2,
   Receipt as ReceiptIcon,
@@ -76,81 +75,93 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
   }, [ownerUid, shareToken, receipt.receiptId, receipt.hasImage, hubUpdatedAt, retryNonce]);
 
   const title = receipt.merchantName || receipt.name || `Struk ${index + 1}`;
+  const formattedTotal = formatCurrency(receipt.grandTotal ?? 0, currency);
   const canOpen = Boolean(thumbUrl || receipt.hasImage);
+  const isRetryableError = Boolean(loadFailed && !thumbUrl);
+  const indexLabel = totalCount > 1 ? `Struk ${index + 1}/${totalCount}` : 'Struk 1';
+
+  const cardAriaLabel = isRetryableError
+    ? `Gagal memuat pratinjau ${title}. Ketuk untuk mencoba lagi.`
+    : canOpen
+      ? `Buka foto penuh ${title}${receipt.date ? `, ${receipt.date}` : ''}, ${formattedTotal}`
+      : `${title}, foto struk tidak tersedia`;
 
   return (
-    <div className="bg-slate-50 border border-slate-200 rounded-xl overflow-hidden flex flex-col justify-between">
-      <button
-        type="button"
-        disabled={!canOpen && !loadFailed}
-        onClick={() => {
-          if (loadFailed && !thumbUrl) {
-            setRetryNonce((n) => n + 1);
-          } else if (canOpen) {
-            onOpenReceiptPhoto(receipt.receiptId);
-          }
-        }}
-        className={`relative w-full h-36 bg-slate-100 border-b border-slate-200 overflow-hidden flex items-center justify-center group ${
-          canOpen || loadFailed ? 'cursor-pointer' : 'cursor-default'
-        }`}
-        title={canOpen ? `Buka & perbesar struk ${title}` : 'Foto struk tidak tersedia'}
-      >
+    <button
+      type="button"
+      disabled={!canOpen && !isRetryableError}
+      onClick={() => {
+        if (isRetryableError) {
+          setRetryNonce((n) => n + 1);
+        } else if (canOpen) {
+          onOpenReceiptPhoto(receipt.receiptId);
+        }
+      }}
+      aria-label={cardAriaLabel}
+      title={canOpen ? `Ketuk untuk membuka & zoom ${title}` : undefined}
+      className={`group w-full h-full text-left bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 ${
+        canOpen || isRetryableError
+          ? 'cursor-pointer hover:border-indigo-300 active:bg-slate-50/80'
+          : 'cursor-default opacity-90'
+      }`}
+    >
+      <div className="relative w-full h-36 sm:h-44 bg-slate-100 border-b border-slate-200/80 overflow-hidden flex items-center justify-center p-2 shrink-0">
         {thumbUrl ? (
           <>
             <img
               src={thumbUrl}
               alt={`Struk asli ${title}`}
-              className="w-full h-full object-cover object-top transition-transform duration-200 group-hover:scale-105"
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-full w-auto h-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
             />
-            <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-slate-950/75 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-xs">
-              <ZoomIn className="w-3 h-3" />
-              <span>Perbesar</span>
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md bg-slate-900/70 text-white flex items-center justify-center shadow-2xs pointer-events-none group-hover:bg-indigo-600 transition-colors"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
             </span>
           </>
         ) : loading ? (
-          <div className="flex flex-col items-center gap-1.5 text-slate-500 text-[11px]">
-            <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" />
-            <span>Memuat pratinjau struk...</span>
+          <div
+            role="status"
+            className="flex flex-col items-center gap-1.5 text-slate-500 text-[11px] px-2 text-center"
+          >
+            <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" aria-hidden="true" />
+            <span>Memuat pratinjau...</span>
           </div>
-        ) : loadFailed ? (
-          <div className="flex flex-col items-center gap-1.5 text-amber-800 text-[11px] px-3 text-center">
-            <RefreshCw className="w-4 h-4 text-amber-600" />
-            <span className="font-semibold">Gagal memuat pratinjau · Ketuk untuk coba lagi</span>
+        ) : isRetryableError ? (
+          <div className="flex flex-col items-center gap-1.5 text-amber-800 text-[11px] px-2 text-center">
+            <RefreshCw className="w-4 h-4 text-amber-600" aria-hidden="true" />
+            <span className="font-semibold leading-snug">Gagal memuat · Ketuk coba lagi</span>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-1 text-slate-400 text-[11px] px-3 text-center">
-            <ImageIcon className="w-5 h-5" />
-            <span>Tidak ada lampiran foto struk</span>
+          <div className="flex flex-col items-center gap-1 text-slate-400 text-[11px] px-2 text-center">
+            <ImageIcon className="w-5 h-5" aria-hidden="true" />
+            <span>Tidak ada foto struk</span>
           </div>
         )}
 
-        {totalCount > 1 && (
-          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-white/90 border border-slate-200 text-slate-800 text-[10px] font-extrabold shadow-2xs">
-            {`Struk ${index + 1}/${totalCount}`}
-          </span>
-        )}
-      </button>
-
-      <div className="p-2.5 flex items-center justify-between gap-2 bg-white">
-        <div className="min-w-0">
-          <div className="text-xs font-extrabold text-slate-900 truncate">{title}</div>
-          <div className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
-            {receipt.date ? `${receipt.date} · ` : ''}
-            {formatCurrency(receipt.grandTotal ?? 0, currency)}
-          </div>
-        </div>
-        {canOpen && (
-          <button
-            type="button"
-            onClick={() => onOpenReceiptPhoto(receipt.receiptId)}
-            className="min-h-[34px] px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-extrabold rounded-lg inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>Buka</span>
-          </button>
-        )}
+        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold leading-tight pointer-events-none tabular-nums">
+          {indexLabel}
+        </span>
       </div>
-    </div>
+
+      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1 bg-white w-full min-w-0">
+        <div className="text-xs font-extrabold text-slate-900 truncate leading-snug">
+          {title}
+        </div>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 text-[11px] leading-tight">
+          {receipt.date && (
+            <span className="text-slate-500 tabular-nums truncate">
+              {receipt.date}
+            </span>
+          )}
+          <span className="font-bold text-slate-800 font-mono tabular-nums whitespace-nowrap">
+            {formattedTotal}
+          </span>
+        </div>
+      </div>
+    </button>
   );
 };
 
@@ -195,7 +206,7 @@ export const HubReceiptGallery: React.FC<HubReceiptGalleryProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 items-stretch">
         {receiptsMeta.map((rec, idx) => (
           <HubReceiptThumbnailCard
             key={rec.receiptId}

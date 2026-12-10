@@ -29,6 +29,7 @@ import {
   normalizeScannedReceiptPayload,
   selectAvailableReceiptAiModels,
   type ReceiptOcrAttemptDiagnostic,
+  type ReceiptOcrErrorCode,
   type ReceiptOcrProgressEvent,
 } from './server/receiptOcrHelper.js';
 
@@ -2068,10 +2069,16 @@ STRICT ANTI-FABRICATION & CHARGE RULES:
   }
 });
 
+const cornerDetectionCoordinator = new ReceiptQuotaCoordinator({
+  cacheTtlMs: 3 * 60 * 1000,
+  maxCacheEntries: 60,
+});
+
 // ============================================================================
-// Server-Side Gemini Vision Receipt Boundary Corner & Quality Detection
-// Single-flight per uploaded image; returns normalized 0..1 coordinates + quality warnings.
-// Never exposes GEMINI_API_KEY; falls back cleanly with HTTP 200 fallback JSON on error.
+// Server-Side Gemini Vision Receipt & Menu Boundary Corner + Quality Detection
+// Single-flight per uploaded image; returns normalized 0..1 coordinates,
+// documentOrientation, and quality warnings.
+// Never exposes GEMINI_API_KEY; falls back cleanly with HTTP 200 JSON on error.
 // ============================================================================
 app.post('/api/detect-receipt-corners', async (req, res) => {
   const { imageBase64, mimeType = 'image/jpeg' } = req.body || {};
@@ -2104,6 +2111,17 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
   const safeMime =
     mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
 
+  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v3__');
+  const cached = cornerDetectionCoordinator.getCachedResult(signature);
+  if (cached) {
+    return res.json({
+      success: true,
+      cached: true,
+      model: cached.model,
+      data: cached.data,
+    });
+  }
+
   const routeAbort = new AbortController();
   const handleClose = () => {
     if (!res.writableEnded) {
@@ -2113,161 +2131,213 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
   res.on('close', handleClose);
 
   try {
-    const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
-    const systemInstruction = `You are a high-precision document boundary & scan quality detector for thermal paper receipts and digital e-receipt screenshots.
-RULES:
-1. Locate the EXACT 4 physical corners of the receipt paper (topLeft, topRight, bottomRight, bottomLeft) in normalized coordinates (x from 0.0 left to 1.0 right, y from 0.0 top to 1.0 bottom).
-2. EXCLUDE background desks, tables, dark phone/gallery UI bars, and fingers/hands gripping along outside edges.
-3. NEVER clip printed receipt text along any edge; trace the physical paper margin tightly without slicing words or totals.
-4. If the image is already a full-bleed digital e-receipt screenshot filling the canvas with no external table/background/UI bars to crop, set detectionStatus="full_frame_digital" and detected=false.
-5. If edges are ambiguous or too blurry/cropped to determine all 4 corners reliably, set detectionStatus="uncertain", detected=false, and confidence < 0.5.
-6. NEVER invent or guess covered/occluded text. If fingers/objects cover receipt text or amounts, set hasFingerCoveringText=true and describe which region is covered in Indonesian in occludedTextWarning.`;
-
-    const prompt = `Detect the 4 paper corners of this receipt image and inspect image quality issues (tilt, folds/wrinkles, blur, uneven lighting/shadow, fingers touching edge outside text, or fingers covering text).
-Return normalized 0.0..1.0 corner coordinates matching the visual corners of the physical receipt paper cleanly.`;
-
-    const responseSchema = {
-      type: Type.OBJECT,
-      properties: {
-        detectionStatus: {
-          type: Type.STRING,
-          description: 'One of: detected, full_frame_digital, uncertain',
-        },
-        detected: { type: Type.BOOLEAN },
-        confidence: { type: Type.NUMBER, description: '0.0 to 1.0' },
-        topLeft: {
-          type: Type.OBJECT,
-          nullable: true,
-          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-          required: ['x', 'y'],
-        },
-        topRight: {
-          type: Type.OBJECT,
-          nullable: true,
-          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-          required: ['x', 'y'],
-        },
-        bottomRight: {
-          type: Type.OBJECT,
-          nullable: true,
-          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-          required: ['x', 'y'],
-        },
-        bottomLeft: {
-          type: Type.OBJECT,
-          nullable: true,
-          properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-          required: ['x', 'y'],
-        },
-        qualityIssues: {
-          type: Type.OBJECT,
-          properties: {
-            isTilted: { type: Type.BOOLEAN },
-            isFoldedOrWrinkled: { type: Type.BOOLEAN },
-            isBlurry: { type: Type.BOOLEAN },
-            hasUnevenLightingOrShadow: { type: Type.BOOLEAN },
-            hasFingerOutsideEdge: { type: Type.BOOLEAN },
-            hasFingerCoveringText: { type: Type.BOOLEAN },
-            occludedTextWarning: { type: Type.STRING },
-          },
-          required: [
-            'isTilted',
-            'isFoldedOrWrinkled',
-            'isBlurry',
-            'hasUnevenLightingOrShadow',
-            'hasFingerOutsideEdge',
-            'hasFingerCoveringText',
-          ],
-        },
-        notes: { type: Type.STRING },
-      },
-      required: ['detectionStatus', 'detected', 'confidence', 'qualityIssues'],
-    };
-
-    const models = [
-      { name: 'gemini-4-hydrogen', timeoutMs: 8500, thinkingLevel: ThinkingLevel.LOW },
-      { name: 'gemini-3.1-flash-lite', timeoutMs: 6500, thinkingLevel: ThinkingLevel.MINIMAL },
-    ];
-
-    let parsedRaw: unknown = null;
-    let usedModel = '';
-    let lastCode: ProofAiErrorCode = 'unknown';
-
-    for (const target of models) {
-      if (parsedRaw || routeAbort.signal.aborted) break;
-      const attemptController = new AbortController();
-      const onOuterAbort = () => attemptController.abort(routeAbort.signal.reason);
-      routeAbort.signal.addEventListener('abort', onOuterAbort, { once: true });
-
-      let timer: any;
-      try {
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            const err = new Error('Corner detection timeout');
-            attemptController.abort(err);
-            reject(err);
-          }, target.timeoutMs);
-        });
-
-        const response: any = await Promise.race([
-          ai.models.generateContent({
-            model: target.name,
-            contents: {
-              parts: [
-                { inlineData: { mimeType: safeMime, data: cleanBase64 } },
-                { text: prompt },
-              ],
-            },
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema,
-              thinkingConfig: { thinkingLevel: target.thinkingLevel },
-              abortSignal: attemptController.signal,
-            },
-          }),
-          timeoutPromise,
-        ]);
-
-        const rawText = response?.text?.trim();
-        if (rawText) {
-          parsedRaw = JSON.parse(rawText);
-          usedModel = target.name;
-          break;
-        }
-      } catch (err: any) {
-        const classified = classifyProofAiError(err);
-        lastCode = classified.code;
-        if (classified.code === 'auth' || classified.code === 'quota_exhausted' || routeAbort.signal.aborted) {
-          break;
-        }
-      } finally {
-        clearTimeout(timer);
-        routeAbort.signal.removeEventListener('abort', onOuterAbort);
-      }
-    }
-
-    if (!parsedRaw) {
-      return res.json({
-        success: false,
-        fallbackReason: lastCode,
-        data: null,
+    const { promise } = cornerDetectionCoordinator.runSingleFlight(signature, async () => {
+      const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-    }
 
-    const normalized = normalizeAiCornerDetectionResult(parsedRaw);
-    return res.json({
-      success: true,
-      model: usedModel,
-      data: normalized,
+      const systemInstruction = `You are a precision Computer Vision document boundary, orientation, and scan-quality detector for NanSplit.
+Your target documents include:
+- Thermal paper receipts (white, off-white, faint print, long narrow strips)
+- Colored/cream/yellow restaurant menus & order sheets with decorative borders, tables, or colorful logos
+- Tilted, skewed, slightly curved/wavy, or shadowed documents over complex/patterned desks, tiles, wood, or fabric
+- Digital screenshots (full-bleed or wrapped in dark/white phone/gallery UI bars)
+
+CRITICAL BOUNDARY RULES:
+1. Locate the EXACT 4 outer physical paper corners (topLeft, topRight, bottomRight, bottomLeft) in normalized coordinates (x in 0.0..1.0 left-to-right, y in 0.0..1.0 top-to-bottom).
+2. Always capture the FULL physical paper sheet including outer decorative frames, header logos, edge columns, totals, and paper margins — NEVER shrink inward onto an inner text box or inner printed border!
+3. If paper has mild curvature or perspective distortion, pick the 4 corner vertices of the tightest enclosing quadrilateral around the physical paper sheet so NO printed border, logo, item text, or price near any edge is ever clipped.
+4. EXCLUDE background desk/table/floor, patterned cloth, dark phone/gallery UI bars, and fingers/hands gripping outside edges.
+5. Determine documentOrientation accurately from where the upright readable top of text is:
+   - "portrait": upright tall document
+   - "landscape": upright wide document
+   - "rotated_90": text rotated 90 degrees clockwise
+   - "rotated_180": document is upside-down
+   - "rotated_270": text rotated 90 degrees counter-clockwise
+   - "skewed": upright document photographed at an oblique angle / diagonal tilt
+6. If the image is already a full-bleed digital e-receipt screenshot filling the canvas with zero external desk/UI bars to crop, set detectionStatus="full_frame_digital", detected=false, and topLeft/topRight/bottomRight/bottomLeft=null.
+7. Only set detectionStatus="uncertain" when document edges are genuinely cut off ambiguously or too blurry to locate 4 corners. If the physical paper is visible (even tilted, shadowed, or gripped by fingers outside text), set detectionStatus="detected" and provide ALL FOUR corners!
+8. NEVER invent or guess covered/occluded text. If fingers/objects cover printed text or prices inside the paper, set hasFingerCoveringText=true and describe which region is covered in Indonesian in occludedTextWarning.`;
+
+      const prompt = `Analyze this receipt or menu image and detect:
+1. The exact 4 outer physical corners of the entire paper document (topLeft, topRight, bottomRight, bottomLeft) in normalized 0.0..1.0 coordinates, excluding background table/desk/UI bars/outer fingers while preserving all decorative borders, logos, and edge text. Whenever detectionStatus is "detected", you MUST provide ALL FOUR non-null corner points: topLeft, topRight, bottomRight, and bottomLeft.
+2. documentOrientation (portrait, landscape, rotated_90, rotated_180, rotated_270, or skewed).
+3. Confidence score (0.0..1.0) and visual qualityIssues (tilt, folds/wrinkles, blur, uneven lighting/shadow, fingers touching edge outside paper, fingers covering text).`;
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          detectionStatus: {
+            type: Type.STRING,
+            description: 'One of: detected, full_frame_digital, uncertain',
+          },
+          detected: { type: Type.BOOLEAN },
+          confidence: { type: Type.NUMBER, description: '0.0 to 1.0' },
+          documentOrientation: {
+            type: Type.STRING,
+            description: 'One of: portrait, landscape, rotated_90, rotated_180, rotated_270, skewed',
+          },
+          topLeft: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+            required: ['x', 'y'],
+          },
+          topRight: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+            required: ['x', 'y'],
+          },
+          bottomRight: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+            required: ['x', 'y'],
+          },
+          bottomLeft: {
+            type: Type.OBJECT,
+            nullable: true,
+            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+            required: ['x', 'y'],
+          },
+          qualityIssues: {
+            type: Type.OBJECT,
+            properties: {
+              isTilted: { type: Type.BOOLEAN },
+              isFoldedOrWrinkled: { type: Type.BOOLEAN },
+              isBlurry: { type: Type.BOOLEAN },
+              hasUnevenLightingOrShadow: { type: Type.BOOLEAN },
+              hasFingerOutsideEdge: { type: Type.BOOLEAN },
+              hasFingerCoveringText: { type: Type.BOOLEAN },
+              occludedTextWarning: { type: Type.STRING },
+            },
+            required: [
+              'isTilted',
+              'isFoldedOrWrinkled',
+              'isBlurry',
+              'hasUnevenLightingOrShadow',
+              'hasFingerOutsideEdge',
+              'hasFingerCoveringText',
+            ],
+          },
+          notes: { type: Type.STRING },
+        },
+        required: [
+          'detectionStatus',
+          'detected',
+          'confidence',
+          'documentOrientation',
+          'topLeft',
+          'topRight',
+          'bottomRight',
+          'bottomLeft',
+          'qualityIssues',
+        ],
+      };
+
+      const models = selectAvailableReceiptAiModels(receiptOcrCoordinator.getCachedListedModels());
+      let parsedRaw: unknown = null;
+      let usedModel = '';
+      let lastCode: ReceiptOcrErrorCode = 'unknown';
+
+      for (const target of models) {
+        if (parsedRaw || routeAbort.signal.aborted) break;
+        const cooldown = receiptOcrCoordinator.getActiveCooldown(target.name);
+        if (cooldown) {
+          lastCode = cooldown.code;
+          continue;
+        }
+
+        const attemptController = new AbortController();
+        const onOuterAbort = () => attemptController.abort(routeAbort.signal.reason);
+        routeAbort.signal.addEventListener('abort', onOuterAbort, { once: true });
+
+        let timer: any;
+        try {
+          const timeoutMs = Math.min(target.timeoutMs || 14500, 14500);
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              const err = new Error('Corner detection timeout');
+              attemptController.abort(err);
+              reject(err);
+            }, timeoutMs);
+          });
+
+          const callConfig: any = {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema,
+            abortSignal: attemptController.signal,
+          };
+          if (target.thinkingLevel === 'LOW') {
+            callConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          } else if (target.thinkingLevel === 'MINIMAL') {
+            callConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+          }
+
+          const response: any = await Promise.race([
+            ai.models.generateContent({
+              model: target.name,
+              contents: {
+                parts: [
+                  { inlineData: { mimeType: safeMime, data: cleanBase64 } },
+                  { text: prompt },
+                ],
+              },
+              config: callConfig,
+            }),
+            timeoutPromise,
+          ]);
+
+          const rawText = response?.text?.trim();
+          if (rawText) {
+            parsedRaw = JSON.parse(rawText);
+            usedModel = target.name;
+            receiptOcrCoordinator.clearModelCooldown(target.name);
+            break;
+          }
+        } catch (err: any) {
+          const classified = classifyReceiptOcrError(err);
+          lastCode = classified.code;
+          receiptOcrCoordinator.recordModelFailure(target.name, classified);
+          if (classified.code === 'auth' || routeAbort.signal.aborted) {
+            break;
+          }
+        } finally {
+          clearTimeout(timer);
+          routeAbort.signal.removeEventListener('abort', onOuterAbort);
+        }
+      }
+
+      if (!parsedRaw) {
+        return {
+          success: false,
+          fallbackReason: lastCode,
+          model: usedModel || undefined,
+          data: null,
+        };
+      }
+
+      const normalized = normalizeAiCornerDetectionResult(parsedRaw);
+      cornerDetectionCoordinator.setCachedResult(signature, {
+        model: usedModel,
+        data: normalized,
+      });
+
+      return {
+        success: true,
+        model: usedModel,
+        data: normalized,
+      };
     });
+
+    const outcome = await promise;
+    return res.json(outcome);
   } catch (err: any) {
-    const classified = classifyProofAiError(err);
+    const classified = classifyReceiptOcrError(err);
     return res.json({
       success: false,
       fallbackReason: classified.code,

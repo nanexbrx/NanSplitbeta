@@ -2,6 +2,7 @@ import {
   detectReceiptBoundaryFromRgba,
   enhanceProofInspectionPixels,
   processReceiptScanPixels,
+  type DocumentOrientation,
   type ReceiptQuad,
 } from '../services/receiptScannerEnhancer';
 import type { ReceiptScanMode } from '../types';
@@ -22,6 +23,7 @@ type WorkerRequest =
       workH: number;
       mode: ReceiptScanMode;
       requestedQuad: ReceiptQuad | null;
+      orientation?: DocumentOrientation | null;
     }
   | {
       id: number;
@@ -50,7 +52,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         msg.workW,
         msg.workH,
         msg.mode,
-        msg.requestedQuad
+        msg.requestedQuad,
+        msg.orientation
       );
       if (out.ok && out.workPixels) {
         const buf = out.workPixels.buffer as ArrayBuffer;

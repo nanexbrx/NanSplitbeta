@@ -5325,6 +5325,20 @@ async function runAuditAndFix14ScenariosTests() {
     assert.equal(galleryHtml.includes(`Resto ${idx}`), true, `Gallery must show receipt #${idx}`);
     assert.equal(galleryHtml.includes(`Struk ${idx}/4`), true);
   }
+  const singleGalleryHtml = renderToString(
+    React.createElement(HubReceiptGallery, {
+      ownerUid: 'owner_1',
+      shareToken: token,
+      hubUpdatedAt: builtAudit.hubSummary.updatedAt,
+      currency: 'IDR',
+      receiptsMeta: builtAudit.hubSummary.receiptsMeta.slice(0, 1),
+      onOpenReceiptPhoto: () => {},
+    })
+  );
+  assert.equal(singleGalleryHtml.includes('Struk 1'), true, 'Single receipt card shows compact index overlay');
+  assert.equal(galleryHtml.includes('grid-cols-2'), true, 'Mobile uses 2-column grid');
+  assert.equal(galleryHtml.includes('sm:grid-cols-3'), true, 'Tablet/desktop uses 3-column grid');
+  assert.equal(galleryHtml.includes('<span>Buka</span>'), false, 'Large Buka button must be removed');
   assert.equal(hubPageSrc.includes('RECEIPT_ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3]'), true);
   assert.equal(payerDashSrc.includes('Struk Tagihan Asli'), true);
 
@@ -5616,6 +5630,9 @@ async function runCrossDeviceHubReceiptBridgeTests() {
   // Ensures HubReceiptGallery probes hub_receipts even when hasImage is stale false,
   // and only triggers loadFailed error banner when expected or manually retried
   assert.equal(gallerySrc.includes('setLoadFailed(Boolean(receipt.hasImage || retryNonce > 0))'), true);
+  assert.equal(gallerySrc.includes('object-contain'), true, 'Thumbnails must use object-contain so receipts never crop');
+  assert.equal(gallerySrc.includes('grid-cols-2 sm:grid-cols-3'), true);
+  assert.equal(gallerySrc.includes('focus-visible:ring-2'), true);
   assert.equal(payerSrc.includes('<HubReceiptGallery'), true);
   assert.equal(memberPageSrc.includes('<HubReceiptGallery'), true);
 

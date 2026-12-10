@@ -20,10 +20,19 @@ export interface ReceiptQualityIssues {
   occludedTextWarning: string;
 }
 
+export type DocumentOrientation =
+  | 'portrait'
+  | 'landscape'
+  | 'rotated_90'
+  | 'rotated_180'
+  | 'rotated_270'
+  | 'skewed';
+
 export interface AiReceiptCornerDetectionResult {
   detectionStatus: 'detected' | 'full_frame_digital' | 'uncertain';
   detected: boolean;
   confidence: number;
+  documentOrientation: DocumentOrientation;
   corners: NormalizedReceiptQuad | null;
   qualityIssues: ReceiptQualityIssues;
   notes: string;
@@ -132,10 +141,46 @@ function parseRawPoint(rawPt: any): NormalizedPoint2D | null {
   return { x, y };
 }
 
+const VALID_ORIENTATIONS = new Set<DocumentOrientation>([
+  'portrait',
+  'landscape',
+  'rotated_90',
+  'rotated_180',
+  'rotated_270',
+  'skewed',
+]);
+
+function normalizeDocumentOrientation(
+  rawOrientation: unknown,
+  corners: NormalizedReceiptQuad | null,
+  isTilted: boolean
+): DocumentOrientation {
+  const raw = typeof rawOrientation === 'string' ? rawOrientation.trim().toLowerCase() : '';
+  if (VALID_ORIENTATIONS.has(raw as DocumentOrientation)) {
+    return raw as DocumentOrientation;
+  }
+  if (raw === '90' || raw === 'cw_90' || raw === 'clockwise_90') return 'rotated_90';
+  if (raw === '180' || raw === 'upside_down') return 'rotated_180';
+  if (raw === '270' || raw === 'ccw_90' || raw === 'counterclockwise_90') return 'rotated_270';
+  if (corners) {
+    const avgW =
+      (Math.hypot(corners.tr.x - corners.tl.x, corners.tr.y - corners.tl.y) +
+        Math.hypot(corners.br.x - corners.bl.x, corners.br.y - corners.bl.y)) *
+      0.5;
+    const avgH =
+      (Math.hypot(corners.bl.x - corners.tl.x, corners.bl.y - corners.tl.y) +
+        Math.hypot(corners.br.x - corners.tr.x, corners.br.y - corners.tr.y)) *
+      0.5;
+    if (isTilted) return 'skewed';
+    return avgW > avgH * 1.15 ? 'landscape' : 'portrait';
+  }
+  return isTilted ? 'skewed' : 'portrait';
+}
+
 /**
  * Pure validator/normalizer for Gemini Vision receipt corner & quality detection output.
  * Handles 0..1 normalized coordinates, optional 0..100 percentages, arbitrary corner order,
- * convexity/area validation, and safe uncertainty downgrade.
+ * convexity/area validation, document orientation, and safe uncertainty downgrade.
  */
 export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerDetectionResult {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
@@ -176,6 +221,11 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
       detectionStatus: 'full_frame_digital',
       detected: false,
       confidence,
+      documentOrientation: normalizeDocumentOrientation(
+        obj.documentOrientation,
+        null,
+        qualityIssues.isTilted
+      ),
       corners: null,
       qualityIssues,
       notes,
@@ -191,8 +241,13 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
   if (pTl && pTr && pBr && pBl) {
     const rawArr = [pTl, pTr, pBr, pBl];
     const maxCoord = Math.max(...rawArr.flatMap((p) => [Math.abs(p.x), Math.abs(p.y)]));
-    const scale = maxCoord > 1.05 && maxCoord <= 100.5 ? 0.01 : 1;
-    if (maxCoord <= 100.5) {
+    const scale =
+      maxCoord > 100.5 && maxCoord <= 1005
+        ? 0.001
+        : maxCoord > 1.05 && maxCoord <= 100.5
+          ? 0.01
+          : 1;
+    if (maxCoord <= 1005) {
       const scaled = rawArr.map((p) => ({
         x: clamp01(p.x * scale),
         y: clamp01(p.y * scale),
@@ -212,6 +267,11 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
       detectionStatus: 'detected',
       detected: true,
       confidence,
+      documentOrientation: normalizeDocumentOrientation(
+        obj.documentOrientation,
+        normalizedCorners,
+        qualityIssues.isTilted
+      ),
       corners: normalizedCorners,
       qualityIssues,
       notes,
@@ -222,6 +282,11 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
     detectionStatus: 'uncertain',
     detected: false,
     confidence: normalizedCorners ? confidence : Math.min(confidence, 0.35),
+    documentOrientation: normalizeDocumentOrientation(
+      obj.documentOrientation,
+      normalizedCorners,
+      qualityIssues.isTilted
+    ),
     corners: null,
     qualityIssues,
     notes,

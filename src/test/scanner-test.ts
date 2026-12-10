@@ -9,6 +9,8 @@ import {
   fuseAiAndLocalBoundary,
   preserveAnchorOrderQuad,
   processReceiptScanPixels,
+  refineAiQuadHybrid,
+  rotateRgbaByOrientation,
   validateReceiptQuad,
   warpPerspectiveRgba,
 } from '../services/receiptScannerEnhancer';
@@ -690,6 +692,204 @@ function runScannerQualitySuite() {
     assert.equal(digitalFusion.isAlreadyTightFrame, true);
     assert.equal(digitalFusion.detectedQuad, null);
     console.log('PASS 13. Gemini Vision corner normalizer & AI-local boundary fusion verified');
+  }
+
+  // Condition 14: Yellow/cream restaurant menu with decorative double borders & shadow ("Mie Ayam 99" style)
+  {
+    const mw = 280;
+    const mh = 360;
+    const menuQuad: ReceiptQuad = {
+      tl: { x: 42, y: 34 },
+      tr: { x: 236, y: 42 },
+      br: { x: 248, y: 320 },
+      bl: { x: 30, y: 310 },
+    };
+    const menuRgba = new Uint8ClampedArray(mw * mh * 4);
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        const idx = (y * mw + x) * 4;
+        if (!pointInConvexQuad(x, y, menuQuad)) {
+          // Patterned dark wood & ceramic café table
+          const weave = ((Math.floor(x / 10) + Math.floor(y / 10)) % 2 === 0 ? 12 : -12);
+          menuRgba[idx] = Math.max(0, Math.min(255, 72 + weave));
+          menuRgba[idx + 1] = Math.max(0, Math.min(255, 56 + weave));
+          menuRgba[idx + 2] = Math.max(0, Math.min(255, 44 + weave));
+          menuRgba[idx + 3] = 255;
+          continue;
+        }
+        const uv = inverseBilinear(x, y, menuQuad) || { u: 0.5, v: 0.5 };
+        const { u, v } = uv;
+        // Rich golden-yellow menu card with diagonal cast shadow
+        let r = 244;
+        let g = 218;
+        let b = 114;
+        const shadowMix = 1 / (1 + Math.exp(-(u * 0.8 + v * 1.15 - 1.0) * 14));
+        const shadowScale = 1 - 0.45 * shadowMix;
+        r *= shadowScale;
+        g *= shadowScale;
+        b *= shadowScale;
+
+        // Inner decorative red border frame at u/v ~ 0.08..0.92 (must NOT pull crop inward!)
+        const onDecorFrame =
+          ((Math.abs(u - 0.08) < 0.015 || Math.abs(u - 0.92) < 0.015) && v >= 0.06 && v <= 0.94) ||
+          ((Math.abs(v - 0.06) < 0.014 || Math.abs(v - 0.94) < 0.014) && u >= 0.08 && u <= 0.92);
+        if (onDecorFrame) {
+          r = 178 * shadowScale;
+          g = 38 * shadowScale;
+          b = 28 * shadowScale;
+        } else {
+          // Printed menu rows + prices inside border
+          for (let row = 0; row < 8; row++) {
+            const cy = 0.16 + row * 0.09;
+            if (Math.abs(v - cy) < 0.015 && ((u > 0.13 && u < 0.58) || (u > 0.72 && u < 0.88))) {
+              if (Math.floor(u * 65 + row) % 3 !== 0) {
+                r = 26 * shadowScale;
+                g = 22 * shadowScale;
+                b = 18 * shadowScale;
+              }
+            }
+          }
+        }
+        menuRgba[idx] = Math.round(r);
+        menuRgba[idx + 1] = Math.round(g);
+        menuRgba[idx + 2] = Math.round(b);
+        menuRgba[idx + 3] = 255;
+      }
+    }
+
+    // 1) Local Mask E must find yellow paper without missing it
+    const localMenuDet = detectReceiptBoundaryFromRgba(menuRgba, mw, mh);
+    assert.equal(localMenuDet.isAlreadyTightFrame, false);
+    assert.ok(localMenuDet.quad && localMenuDet.rawQuad, 'Colored yellow menu must be detected by fallback contour');
+
+    // 2) Hybrid AI+CV refinement on perturbed AI corners must NOT collapse inward onto decorative border
+    const perturbedAi = normalizeAiCornerDetectionResult({
+      detectionStatus: 'detected',
+      detected: true,
+      confidence: 0.91,
+      documentOrientation: 'skewed',
+      topLeft: { x: (menuQuad.tl.x - 4) / mw, y: (menuQuad.tl.y - 3) / mh },
+      topRight: { x: (menuQuad.tr.x + 3) / mw, y: (menuQuad.tr.y - 2) / mh },
+      bottomRight: { x: (menuQuad.br.x + 3) / mw, y: (menuQuad.br.y + 4) / mh },
+      bottomLeft: { x: (menuQuad.bl.x - 4) / mw, y: (menuQuad.bl.y + 3) / mh },
+      qualityIssues: {
+        isTilted: true,
+        isFoldedOrWrinkled: false,
+        isBlurry: false,
+        hasUnevenLightingOrShadow: true,
+        hasFingerOutsideEdge: false,
+        hasFingerCoveringText: false,
+      },
+    });
+    assert.equal(perturbedAi.documentOrientation, 'skewed');
+
+    const fusedMenu = fuseAiAndLocalBoundary({
+      aiResult: perturbedAi,
+      localQuad: localMenuDet.quad,
+      localRawQuad: localMenuDet.rawQuad,
+      localBoundary: localMenuDet,
+      workW: mw,
+      workH: mh,
+      srcRgba: menuRgba,
+    });
+    assert.equal(fusedMenu.detectionSource, 'gemini_vision');
+    assert.ok(fusedMenu.rawDetectedQuad && fusedMenu.detectedQuad);
+    const hybridErr = maxQuadCornerError(fusedMenu.rawDetectedQuad!, menuQuad);
+    assert.equal(hybridErr <= 8, true, `Hybrid AI+CV error on colored menu should be <=8px (got ${hybridErr.toFixed(1)}px)`);
+
+    // Direct check on refineAiQuadHybrid anti-border-collapse
+    const directRefined = refineAiQuadHybrid(menuQuad, menuRgba, mw, mh);
+    assert.equal(maxQuadCornerError(directRefined, menuQuad) <= 6, true);
+
+    // 3) Perspective warp + Enhanced Color preserves warm yellow hue & flattens shadow!
+    const warpMenuW = 200;
+    const warpMenuH = 260;
+    const warpedMenuRaw = warpPerspectiveRgba(menuRgba, mw, mh, warpMenuW, warpMenuH, fusedMenu.detectedQuad!);
+    const rawMenuMetrics = computeReceiptQualityMetrics(warpedMenuRaw, warpMenuW, warpMenuH);
+
+    const enhMenu = new Uint8ClampedArray(warpedMenuRaw);
+    assert.equal(enhanceReceiptRgba(enhMenu, warpMenuW, warpMenuH, 'enhanced_color'), true);
+    const enhMenuMetrics = computeReceiptQualityMetrics(enhMenu, warpMenuW, warpMenuH);
+    const paperChroma = meanChromaOnRegion(enhMenu, warpMenuW, warpMenuH, 0.22, 0.78, 0.72, 0.80);
+    assert.equal(
+      paperChroma >= 42,
+      true,
+      `Enhanced Color on yellow menu must preserve golden yellow paper hue (chroma=${paperChroma.toFixed(1)})`
+    );
+    assert.equal(
+      enhMenuMetrics.paperUniformityStd < rawMenuMetrics.paperUniformityStd * 0.65,
+      true,
+      `Enhanced Color must flatten shadow on colored menu (${enhMenuMetrics.paperUniformityStd.toFixed(1)} vs raw ${rawMenuMetrics.paperUniformityStd.toFixed(1)})`
+    );
+
+    // Document mode turns yellow menu neutral crisp white paper + dark ink
+    const docMenu = new Uint8ClampedArray(warpedMenuRaw);
+    assert.equal(enhanceReceiptRgba(docMenu, warpMenuW, warpMenuH, 'document'), true);
+    const docPaperChroma = meanChromaOnRegion(docMenu, warpMenuW, warpMenuH, 0.22, 0.78, 0.72, 0.80);
+    assert.equal(
+      docPaperChroma < 18,
+      true,
+      `Document mode must neutralize yellow paper cleanly (chroma=${docPaperChroma.toFixed(1)})`
+    );
+    console.log(
+      `PASS 14. Yellow decorative menu ("Mie Ayam 99" style): hybridErr=${hybridErr.toFixed(1)}px, yellowChroma=${paperChroma.toFixed(1)}, docChroma=${docPaperChroma.toFixed(1)}`
+    );
+  }
+
+  // Condition 15: documentOrientation rotation & processReceiptScanPixels integration
+  {
+    const wRot = 120;
+    const hRot = 80;
+    const buf = new Uint8ClampedArray(wRot * hRot * 4);
+    // Paint a dark marker near x = wRot - 1 (right edge = top of 90deg CW rotated doc)
+    for (let y = 0; y < hRot; y++) {
+      for (let x = 0; x < wRot; x++) {
+        const idx = (y * wRot + x) * 4;
+        const isMarker = x >= wRot - 10 && y >= 20 && y <= 60;
+        const isPaperInk = y >= 30 && y <= 50 && x >= 25 && x <= 70;
+        const v = isMarker ? 24 : isPaperInk ? 40 : 244;
+        buf[idx] = v;
+        buf[idx + 1] = v;
+        buf[idx + 2] = v;
+        buf[idx + 3] = 255;
+      }
+    }
+    const rot90 = rotateRgbaByOrientation(buf, wRot, hRot, 'rotated_90');
+    assert.equal(rot90.rotated, true);
+    assert.equal(rot90.width, hRot);
+    assert.equal(rot90.height, wRot);
+    // Marker from x = wRot-1 must now reside at top row (y = 0)
+    const topMidIdx = (0 * rot90.width + 40) * 4;
+    assert.equal(rot90.pixels[topMidIdx] < 60, true, 'rotated_90 must restore right-edge top header to ny=0');
+
+    const procOrig = processReceiptScanPixels(buf, wRot, hRot, 'original_color', null, 'rotated_90');
+    assert.equal(procOrig.ok, true);
+    assert.equal(procOrig.outW, wRot, 'Original mode must keep untouched dimensions/orientation');
+    assert.deepEqual(procOrig.workPixels, buf, 'Original mode must preserve pixels untouched');
+
+    console.log('PASS 15. documentOrientation upright rotation & Original immutability verified');
+  }
+
+  // Condition 16: 0..1000 Gemini normalized box coordinates scale accurately to 0..1
+  {
+    const scaledOut = normalizeAiCornerDetectionResult({
+      detectionStatus: 'detected',
+      detected: true,
+      confidence: 96,
+      documentOrientation: 'skewed',
+      topLeft: { x: 164, y: 100 },
+      topRight: { x: 830, y: 131 },
+      bottomRight: { x: 880, y: 877 },
+      bottomLeft: { x: 117, y: 850 },
+      qualityIssues: { isTilted: true },
+    });
+    assert.equal(scaledOut.detectionStatus, 'detected');
+    assert.equal(scaledOut.detected, true);
+    assert.ok(scaledOut.corners);
+    assert.ok(Math.abs(scaledOut.corners!.tl.x - 0.164) < 1e-4);
+    assert.ok(Math.abs(scaledOut.corners!.br.y - 0.877) < 1e-4);
+    assert.equal(scaledOut.documentOrientation, 'skewed');
+    console.log('PASS 16. 0..1000 box coordinate normalization verified');
   }
 
   console.log('ALL RECEIPT SCANNER QUALITY TESTS PASSED.');

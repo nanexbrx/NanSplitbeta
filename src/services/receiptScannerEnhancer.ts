@@ -6,11 +6,17 @@ import {
 import type { ReceiptScanMode } from '../types';
 import type {
   AiReceiptCornerDetectionResult,
+  DocumentOrientation,
   NormalizedReceiptQuad,
   ReceiptQualityIssues,
 } from '../../server/receiptCornerHelper';
 
-export type { AiReceiptCornerDetectionResult, NormalizedReceiptQuad, ReceiptQualityIssues };
+export type {
+  AiReceiptCornerDetectionResult,
+  DocumentOrientation,
+  NormalizedReceiptQuad,
+  ReceiptQualityIssues,
+};
 
 export interface Point2D {
   x: number;
@@ -53,6 +59,7 @@ export interface ReceiptScanProcessResult {
   usedQuad: ReceiptQuad | null;
   detectedQuad: ReceiptQuad | null;
   detectionConfidence: number;
+  documentOrientation?: DocumentOrientation;
   width: number;
   height: number;
   reason?: string;
@@ -71,6 +78,7 @@ export interface ReceiptScanDraft {
   isAlreadyTightFrame: boolean;
   detectionConfidence: number;
   detectionSource: 'gemini_vision' | 'local_contour' | 'tight_frame' | 'full_frame_fallback';
+  documentOrientation?: DocumentOrientation;
   aiQualityIssues?: ReceiptQualityIssues;
   lowConfidenceWarning?: string | null;
   sourcePreviewDataUrl: string;
@@ -1485,6 +1493,61 @@ export function detectReceiptBoundaryFromRgba(
     }
   }
 
+  // Fallback Mask E (only when neutral thermal Masks A-D find no paper — e.g. yellow/cream/pastel menus)
+  if (candidates.length === 0 && !hasDarkBars) {
+    let cRSum = 0;
+    let cGSum = 0;
+    let cBSum = 0;
+    let cCnt = 0;
+    for (let y = cy0; y < cy1; y++) {
+      for (let x = cx0; x < cx1; x++) {
+        const i = y * w + x;
+        if (luma[i] >= 120 && chroma[i] <= 155) {
+          cRSum += sR[i];
+          cGSum += sG[i];
+          cBSum += sB[i];
+          cCnt++;
+        }
+      }
+    }
+    if (cCnt > 40) {
+      const mR = cRSum / cCnt;
+      const mG = cGSum / cCnt;
+      const mB = cBSum / cCnt;
+      const centerVsBg = Math.hypot(mR - bgR, mG - bgG, mB - bgB);
+      if (centerVsBg >= 30) {
+        const maskE = new Uint8Array(total);
+        let maskECount = 0;
+        for (let y = activeYStart; y <= activeYEnd; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            const dCenter = Math.hypot(sR[i] - mR, sG[i] - mG, sB[i] - mB);
+            const dBorder = Math.hypot(sR[i] - bgR, sG[i] - bgG, sB[i] - bgB);
+            if (dCenter < 54 && dBorder > 24 && luma[i] >= 85) {
+              maskE[i] = 1;
+              maskECount++;
+            }
+          }
+        }
+        if (maskECount >= total * 0.12 && maskECount <= total * 0.90) {
+          const closedE = erodeBinary(dilateBinary(maskE, w, h, closeRadius + 1), w, h, closeRadius + 1);
+          const compsE = extractTopComponentsBoundary(closedE, w, h, 2);
+          for (const comp of compsE) {
+            const initQ = fitQuadFromBoundaryPoints(comp.boundaryPts, w, h);
+            if (!initQ) continue;
+            const pts = [initQ.tl, initQ.tr, initQ.br, initQ.bl];
+            const areaRatio = polygonArea(pts) / total;
+            candidates.push({
+              quad: initQ,
+              score: comp.solidity * 48 + Math.min(35, centerVsBg * 0.55) + (areaRatio > 0.14 && areaRatio < 0.88 ? 14 : 0),
+              coverage: areaRatio,
+            });
+          }
+        }
+      }
+    }
+  }
+
   if (candidates.length === 0) {
     return {
       quad: null,
@@ -1808,15 +1871,48 @@ export function enhanceReceiptRgba(
   const bgGridR = new Float32Array(bw * bh);
   const bgGridG = new Float32Array(bw * bh);
   const bgGridB = new Float32Array(bw * bh);
+  const bgGridL = new Float32Array(bw * bh);
   for (let k = 0; k < bw * bh; k++) {
     const wSmall = clamp(followWeight[k], 0, 1);
     const wLarge = 1 - wSmall;
-    bgGridR[k] = largeBgR[k] * wLarge + smallBgR[k] * wSmall;
-    bgGridG[k] = largeBgG[k] * wLarge + smallBgG[k] * wSmall;
-    bgGridB[k] = largeBgB[k] * wLarge + smallBgB[k] * wSmall;
+    const r = largeBgR[k] * wLarge + smallBgR[k] * wSmall;
+    const g = largeBgG[k] * wLarge + smallBgG[k] * wSmall;
+    const b = largeBgB[k] * wLarge + smallBgB[k] * wSmall;
+    bgGridR[k] = r;
+    bgGridG[k] = g;
+    bgGridB[k] = b;
+    bgGridL[k] = 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
-  // Bilinearly upsample RGB illumination field & compute normalized per-channel reflectance ratios
+  // Estimate dominant well-lit base paper color across bright background grid tiles
+  // so Enhanced Color preserves authentic yellow/cream/pastel paper hues instead of bleaching them white.
+  const sortedBgIdx = Array.from({ length: bw * bh }, (_, k) => k).sort((a, b) => bgGridL[a] - bgGridL[b]);
+  const topStart = Math.floor(sortedBgIdx.length * 0.58);
+  const topEnd = Math.max(topStart + 1, Math.floor(sortedBgIdx.length * 0.90));
+  let anchorRSum = 0;
+  let anchorGSum = 0;
+  let anchorBSum = 0;
+  let anchorCount = 0;
+  for (let t = topStart; t < topEnd; t++) {
+    const k = sortedBgIdx[t];
+    anchorRSum += bgGridR[k];
+    anchorGSum += bgGridG[k];
+    anchorBSum += bgGridB[k];
+    anchorCount++;
+  }
+  const anchorR = anchorCount > 0 ? anchorRSum / anchorCount : 240;
+  const anchorG = anchorCount > 0 ? anchorGSum / anchorCount : 240;
+  const anchorB = anchorCount > 0 ? anchorBSum / anchorCount : 240;
+  const anchorLuma = Math.max(40, 0.299 * anchorR + 0.587 * anchorG + 0.114 * anchorB);
+  const anchorChroma = Math.max(anchorR, anchorG, anchorB) - Math.min(anchorR, anchorG, anchorB);
+  // Warm thermal tungsten receipts typically stay <= 28 chroma; yellow/cream/colored menus sit >= 38+
+  const paperTintPreserve = smoothstep(32, 56, anchorChroma);
+  const tintNormR = anchorR / anchorLuma;
+  const tintNormG = anchorG / anchorLuma;
+  const tintNormB = anchorB / anchorLuma;
+  const maxTintScale = Math.max(1, tintNormR, tintNormG, tintNormB);
+
+  // Bilinearly upsample RGB & luminance illumination field + reflectance ratios
   const ratioR = new Float32Array(total);
   const ratioG = new Float32Array(total);
   const ratioB = new Float32Array(total);
@@ -1917,9 +2013,17 @@ export function enhanceReceiptRgba(
     gammaLut[k] = Math.pow(k / 1024, adaptiveGamma);
   }
 
-  // Natural paper white (never clipped 255 blowout) & crisp readable ink floor
-  const paperFloorLuma = mode === 'document' ? 245 : 237;
-  const paperCeilLuma = mode === 'document' ? 252 : 246;
+  // Natural paper target: neutral crisp white on thermal receipts & Document mode,
+  // while colored/yellow/cream menus keep headroom so dominant channel doesn't clip out of hue.
+  const tintedCap = clamp(Math.round(244 / maxTintScale), 205, 244);
+  const paperFloorLuma =
+    mode === 'document'
+      ? 245
+      : Math.round(237 * (1 - paperTintPreserve) + Math.min(234, tintedCap - 8) * paperTintPreserve);
+  const paperCeilLuma =
+    mode === 'document'
+      ? 252
+      : Math.round(246 * (1 - paperTintPreserve) + tintedCap * paperTintPreserve);
   const targetInkFloor = mode === 'document' ? 12 : 20;
   const targetInkShoulder = mode === 'document' ? 185 : 198;
 
@@ -1932,6 +2036,7 @@ export function enhanceReceiptRgba(
     const origR = rArr[i];
     const origG = gArr[i];
     const origB = bArr[i];
+    const origL = Math.max(14, luma[i]);
     const chroma = Math.max(origR, origG, origB) - Math.min(origR, origG, origB);
 
     const rr = ratioR[i];
@@ -1957,7 +2062,7 @@ export function enhanceReceiptRgba(
     const inkMix = smoothstep(noiseGate, edgeFadeTop, inkStrength);
     let enhancedY = paperY * (1 - inkMix) + gammaY * inkMix;
 
-    // Preserve natural bright hue floor on vivid brand logos/stamps in Enhanced Color
+    // Preserve natural bright hue floor on vivid brand logos/stamps/decorative borders in Enhanced Color
     if (mode === 'enhanced_color' && chroma >= 26 && inkMix > 0.25) {
       const colorFloor = clamp(32 + chroma * 0.58, 32, 134);
       if (enhancedY < colorFloor) {
@@ -1976,19 +2081,39 @@ export function enhanceReceiptRgba(
     const wbG = clamp(enhancedY * (rg / ratioLuma), 0, 255);
     const wbB = clamp(enhancedY * (rb / ratioLuma), 0, 255);
 
-    let keepColorFactor: number;
     if (mode === 'document') {
-      // Document: crisp clean neutral white paper + deep ink; only faint tint on heavily saturated stamps
-      keepColorFactor = inkMix > 0.45 && chroma > 48 ? 0.22 * inkMix : 0.02;
+      // Document: crisp clean neutral white paper + deep ink; faint tint only on saturated stamps
+      const keepColorFactor = inkMix > 0.45 && chroma > 48 ? 0.22 * inkMix : 0.02;
+      data[idx] = clamp(Math.round(enhancedY + (wbR - enhancedY) * keepColorFactor), 0, 255);
+      data[idx + 1] = clamp(Math.round(enhancedY + (wbG - enhancedY) * keepColorFactor), 0, 255);
+      data[idx + 2] = clamp(Math.round(enhancedY + (wbB - enhancedY) * keepColorFactor), 0, 255);
     } else {
-      // Enhanced Color: strip warm/cool cast smoothly on low-chroma background, preserve colorful stamps vividly
+      // Enhanced Color:
+      // 1) Neutral/thermal receipts: softly clean warm/cool cast on paper while keeping stamps vivid
+      // 2) Colored/yellow/cream menus: preserve authentic paper hue & borders cleanly while removing shadows
       const bgCastStrip = smoothstep(18, 48, chroma);
-      keepColorFactor = 0.08 + bgCastStrip * (0.48 + 0.40 * smoothstep(24, 72, chroma));
-    }
+      const keepThermalFactor = 0.08 + bgCastStrip * (0.48 + 0.40 * smoothstep(24, 72, chroma));
+      const baseR = enhancedY + (wbR - enhancedY) * keepThermalFactor;
+      const baseG = enhancedY + (wbG - enhancedY) * keepThermalFactor;
+      const baseB = enhancedY + (wbB - enhancedY) * keepThermalFactor;
 
-    data[idx] = clamp(Math.round(enhancedY + (wbR - enhancedY) * keepColorFactor), 0, 255);
-    data[idx + 1] = clamp(Math.round(enhancedY + (wbG - enhancedY) * keepColorFactor), 0, 255);
-    data[idx + 2] = clamp(Math.round(enhancedY + (wbB - enhancedY) * keepColorFactor), 0, 255);
+      // Scalar illumination color restoration preserves yellow paper & decorative borders without bleaching
+      const paperAnchoredR = clamp(enhancedY * tintNormR, 0, 255);
+      const paperAnchoredG = clamp(enhancedY * tintNormG, 0, 255);
+      const paperAnchoredB = clamp(enhancedY * tintNormB, 0, 255);
+      const scalarR = clamp(origR * (enhancedY / origL), 0, 255);
+      const scalarG = clamp(origG * (enhancedY / origL), 0, 255);
+      const scalarB = clamp(origB * (enhancedY / origL), 0, 255);
+      const stampStrength = smoothstep(24, 62, chroma) * smoothstep(0.15, 0.55, inkMix);
+      const colorMenuR = paperAnchoredR * (1 - stampStrength) + scalarR * stampStrength;
+      const colorMenuG = paperAnchoredG * (1 - stampStrength) + scalarG * stampStrength;
+      const colorMenuB = paperAnchoredB * (1 - stampStrength) + scalarB * stampStrength;
+
+      const tintMix = paperTintPreserve * (1 - inkMix * 0.65);
+      data[idx] = clamp(Math.round(baseR * (1 - tintMix) + colorMenuR * tintMix), 0, 255);
+      data[idx + 1] = clamp(Math.round(baseG * (1 - tintMix) + colorMenuG * tintMix), 0, 255);
+      data[idx + 2] = clamp(Math.round(baseB * (1 - tintMix) + colorMenuB * tintMix), 0, 255);
+    }
   }
 
   // Degeneracy sanity guard
@@ -2198,15 +2323,80 @@ function estimateRectifiedDimensions(
   return { outW, outH };
 }
 
+export function rotateRgbaByOrientation(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  orientation?: DocumentOrientation | null
+): { pixels: Uint8ClampedArray; width: number; height: number; rotated: boolean } {
+  if (!orientation || orientation === 'portrait' || orientation === 'landscape' || orientation === 'skewed') {
+    return { pixels: rgba, width: w, height: h, rotated: false };
+  }
+  if (orientation === 'rotated_180') {
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const sy = h - 1 - y;
+      for (let x = 0; x < w; x++) {
+        const sx = w - 1 - x;
+        const sIdx = (sy * w + sx) * 4;
+        const dIdx = (y * w + x) * 4;
+        out[dIdx] = rgba[sIdx];
+        out[dIdx + 1] = rgba[sIdx + 1];
+        out[dIdx + 2] = rgba[sIdx + 2];
+        out[dIdx + 3] = rgba[sIdx + 3];
+      }
+    }
+    return { pixels: out, width: w, height: h, rotated: true };
+  }
+  if (orientation === 'rotated_90') {
+    // Document text rotated 90 deg CW -> rotate 90 deg CCW to restore upright
+    const outW = h;
+    const outH = w;
+    const out = new Uint8ClampedArray(outW * outH * 4);
+    for (let ny = 0; ny < outH; ny++) {
+      const sx = w - 1 - ny;
+      for (let nx = 0; nx < outW; nx++) {
+        const sy = nx;
+        const sIdx = (sy * w + sx) * 4;
+        const dIdx = (ny * outW + nx) * 4;
+        out[dIdx] = rgba[sIdx];
+        out[dIdx + 1] = rgba[sIdx + 1];
+        out[dIdx + 2] = rgba[sIdx + 2];
+        out[dIdx + 3] = rgba[sIdx + 3];
+      }
+    }
+    return { pixels: out, width: outW, height: outH, rotated: true };
+  }
+  // orientation === 'rotated_270' -> text rotated 90 deg CCW -> rotate 90 deg CW to restore upright
+  const outW = h;
+  const outH = w;
+  const out = new Uint8ClampedArray(outW * outH * 4);
+  for (let ny = 0; ny < outH; ny++) {
+    const sx = ny;
+    for (let nx = 0; nx < outW; nx++) {
+      const sy = h - 1 - nx;
+      const sIdx = (sy * w + sx) * 4;
+      const dIdx = (ny * outW + nx) * 4;
+      out[dIdx] = rgba[sIdx];
+      out[dIdx + 1] = rgba[sIdx + 1];
+      out[dIdx + 2] = rgba[sIdx + 2];
+      out[dIdx + 3] = rgba[sIdx + 3];
+    }
+  }
+  return { pixels: out, width: outW, height: outH, rotated: true };
+}
+
 /**
- * Pure pixel-level receipt crop + enhancement (used directly or inside imageProcessor.worker.ts).
+ * Pure pixel-level receipt crop + perspective warp + optional upright orientation + enhancement
+ * (used directly or inside imageProcessor.worker.ts).
  */
 export function processReceiptScanPixels(
   srcRgba: Uint8ClampedArray,
   workW: number,
   workH: number,
   mode: ReceiptScanMode,
-  requestedQuad: ReceiptQuad | null
+  requestedQuad: ReceiptQuad | null,
+  orientation?: DocumentOrientation | null
 ): {
   ok: boolean;
   workPixels?: Uint8ClampedArray;
@@ -2244,6 +2434,16 @@ export function processReceiptScanPixels(
     usedQuad = requestedQuad;
   } else {
     workPixels = new Uint8ClampedArray(srcRgba);
+  }
+
+  if (mode !== 'original_color' && orientation) {
+    const rot = rotateRgbaByOrientation(workPixels, outW, outH, orientation);
+    if (rot.rotated) {
+      workPixels = rot.pixels;
+      outW = rot.width;
+      outH = rot.height;
+      wasDeskewed = true;
+    }
   }
 
   const filterOk = enhanceReceiptRgba(workPixels, outW, outH, mode);
@@ -2486,9 +2686,160 @@ export function applyFingerSafeOuterMargin(
 }
 
 /**
- * Pure fusion of server Gemini Vision corner detection + local worker contour detector.
- * Keeps AI accuracy priority when confident (>= 0.58), respects tight digital screenshots,
- * prevents risky over-crop when uncertain, and surfaces occluded text / manual-crop warnings.
+ * Hybrid AI + Computer Vision edge refiner:
+ * Tightens Gemini Vision's 4 polygon sides within a narrow ±2.2% band using local RGB+luma
+ * boundary contrast (works on both white thermal paper and colored/yellow/cream menus),
+ * while guarding strictly against collapsing inward across decorative menu borders.
+ */
+export function refineAiQuadHybrid(
+  quad: ReceiptQuad,
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number
+): ReceiptQuad {
+  if (!rgba || rgba.length < w * h * 4 || w < 60 || h < 60) return quad;
+  const ordered = orderQuadCorners([quad.tl, quad.tr, quad.br, quad.bl]);
+  const corners = [ordered.tl, ordered.tr, ordered.br, ordered.bl];
+  const cx = (ordered.tl.x + ordered.tr.x + ordered.br.x + ordered.bl.x) * 0.25;
+  const cy = (ordered.tl.y + ordered.tr.y + ordered.br.y + ordered.bl.y) * 0.25;
+  const searchRadius = clamp(Math.round(Math.min(w, h) * 0.022), 3, 18);
+  const inlierTol = Math.max(1.8, Math.min(w, h) * 0.009);
+  const refinedLines: Array<{ a: number; b: number; c: number }> = [];
+
+  const sampleRgb = (px: number, py: number): [number, number, number] => {
+    const ix = clamp(Math.round(px), 0, w - 1);
+    const iy = clamp(Math.round(py), 0, h - 1);
+    const idx = (iy * w + ix) * 4;
+    return [rgba[idx], rgba[idx + 1], rgba[idx + 2]];
+  };
+
+  for (let s = 0; s < 4; s++) {
+    const a = corners[s];
+    const b = corners[(s + 1) % 4];
+    const edgeLen = dist(a, b);
+    if (edgeLen < 24) return ordered;
+
+    const tx = (b.x - a.x) / edgeLen;
+    const ty = (b.y - a.y) / edgeLen;
+    let nx = -ty;
+    let ny = tx;
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+    if (nx * (cx - midX) + ny * (cy - midY) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const snappedPts: Point2D[] = [];
+    const stations = 19;
+    const stepProbe = Math.max(2, Math.round(searchRadius * 0.32));
+
+    for (let st = 0; st < stations; st++) {
+      const frac = 0.12 + (0.76 * st) / (stations - 1);
+      const bx = a.x + (b.x - a.x) * frac;
+      const by = a.y + (b.y - a.y) * frac;
+
+      // Anchor reference inside document ~14px inward so moving inward across a printed border can be detected
+      const deepIn = sampleRgb(bx + nx * (stepProbe * 3.2), by + ny * (stepProbe * 3.2));
+
+      let bestOffset = 0;
+      let bestScore = -Infinity;
+      const offStep = searchRadius > 10 ? 2 : 1;
+
+      for (let off = -searchRadius; off <= searchRadius; off += offStep) {
+        const px = bx + nx * off;
+        const py = by + ny * off;
+        if (px < 1 || px >= w - 1 || py < 1 || py >= h - 1) continue;
+        if (isPointSkinTone(rgba, w, h, px - nx * 3, py - ny * 3)) continue;
+
+        const in1 = sampleRgb(px + nx * stepProbe, py + ny * stepProbe);
+        const in2 = sampleRgb(px + nx * (stepProbe * 1.8), py + ny * (stepProbe * 1.8));
+        const inR = (in1[0] + in2[0]) * 0.5;
+        const inG = (in1[1] + in2[1]) * 0.5;
+        const inB = (in1[2] + in2[2]) * 0.5;
+
+        const out1 = sampleRgb(px - nx * stepProbe, py - ny * stepProbe);
+        const out2 = sampleRgb(px - nx * (stepProbe * 1.8), py - ny * (stepProbe * 1.8));
+        const outR = (out1[0] + out2[0]) * 0.5;
+        const outG = (out1[1] + out2[1]) * 0.5;
+        const outB = (out1[2] + out2[2]) * 0.5;
+
+        const diffRgb = Math.hypot(inR - outR, inG - outG, inB - outB);
+        if (diffRgb < 16) continue;
+
+        // Guard: if moving inward (off > 2) leaves paper-like pixels outside off, reject snapping onto inner border!
+        let innerBorderPenalty = 0;
+        if (off > 2) {
+          const outsidePaperDist = Math.hypot(outR - deepIn[0], outG - deepIn[1], outB - deepIn[2]);
+          if (outsidePaperDist < 24) {
+            innerBorderPenalty = 28;
+          }
+        }
+
+        const score = diffRgb - Math.abs(off) * 1.35 - innerBorderPenalty;
+        if (score > bestScore) {
+          bestScore = score;
+          bestOffset = off;
+        }
+      }
+
+      if (bestScore >= 18) {
+        snappedPts.push({
+          x: clamp(bx + nx * bestOffset, 0, w - 1),
+          y: clamp(by + ny * bestOffset, 0, h - 1),
+        });
+      }
+    }
+
+    const line =
+      snappedPts.length >= 6
+        ? fitLineRobustRansacTLS(snappedPts, inlierTol)
+        : fitLineTLS([a, b, { x: midX, y: midY }]);
+    if (!line) return ordered;
+    refinedLines.push(line);
+  }
+
+  const pts: Point2D[] = [];
+  const padBound = Math.max(w, h) * 0.03;
+  for (let i = 0; i < 4; i++) {
+    const inter = intersectLines(refinedLines[(i + 3) % 4], refinedLines[i]);
+    if (
+      !inter ||
+      inter.x < -padBound ||
+      inter.x > w - 1 + padBound ||
+      inter.y < -padBound ||
+      inter.y > h - 1 + padBound
+    ) {
+      return ordered;
+    }
+    pts.push({
+      x: clamp(inter.x, 0, w - 1),
+      y: clamp(inter.y, 0, h - 1),
+    });
+  }
+
+  const candidate = orderQuadCorners(pts);
+  if (!validateReceiptQuad(candidate, w, h, { allowFullFrame: true }).valid) return ordered;
+
+  const oldArea = polygonArea([ordered.tl, ordered.tr, ordered.br, ordered.bl]);
+  const newArea = polygonArea([candidate.tl, candidate.tr, candidate.br, candidate.bl]);
+  if (newArea < oldArea * 0.92 || newArea > oldArea * 1.07) return ordered;
+
+  const maxShift = Math.max(
+    dist(ordered.tl, candidate.tl),
+    dist(ordered.tr, candidate.tr),
+    dist(ordered.br, candidate.br),
+    dist(ordered.bl, candidate.bl)
+  );
+  if (maxShift > Math.max(6, Math.min(w, h) * 0.032)) return ordered;
+
+  return candidate;
+}
+
+/**
+ * Pure fusion of server Gemini Vision corner detection + hybrid CV edge refinement + local contour fallback.
+ * Keeps AI accuracy priority when confident (>= 0.58), refines borders cleanly onto physical paper edges,
+ * respects tight digital screenshots, prevents risky over-crop when uncertain, and carries documentOrientation.
  */
 export function fuseAiAndLocalBoundary(params: {
   aiResult: AiReceiptCornerDetectionResult | null;
@@ -2504,9 +2855,11 @@ export function fuseAiAndLocalBoundary(params: {
   isAlreadyTightFrame: boolean;
   detectionConfidence: number;
   detectionSource: 'gemini_vision' | 'local_contour' | 'tight_frame' | 'full_frame_fallback';
+  documentOrientation: DocumentOrientation;
   lowConfidenceWarning: string | null;
 } {
   const { aiResult, localQuad, localRawQuad, localBoundary, workW, workH, srcRgba } = params;
+  const fallbackOrientation: DocumentOrientation = workW > workH * 1.15 ? 'landscape' : 'portrait';
 
   if (aiResult) {
     if (aiResult.detectionStatus === 'full_frame_digital' && aiResult.confidence >= 0.55) {
@@ -2516,21 +2869,26 @@ export function fuseAiAndLocalBoundary(params: {
         isAlreadyTightFrame: true,
         detectionConfidence: aiResult.confidence,
         detectionSource: 'tight_frame',
+        documentOrientation: aiResult.documentOrientation || fallbackOrientation,
         lowConfidenceWarning: null,
       };
     }
 
     if (aiResult.detectionStatus === 'detected' && aiResult.corners && aiResult.confidence >= 0.58) {
-      const rawPixelQuad = scaleNormalizedQuadToPixels(aiResult.corners, workW, workH);
-      const val = validateReceiptQuad(rawPixelQuad, workW, workH);
+      const aiPixelQuad = scaleNormalizedQuadToPixels(aiResult.corners, workW, workH);
+      const val = validateReceiptQuad(aiPixelQuad, workW, workH, { allowFullFrame: true });
       if (val.valid) {
-        const safeQuad = applyFingerSafeOuterMargin(rawPixelQuad, workW, workH, srcRgba);
+        const refinedRawQuad = srcRgba
+          ? refineAiQuadHybrid(aiPixelQuad, srcRgba, workW, workH)
+          : aiPixelQuad;
+        const safeQuad = applyFingerSafeOuterMargin(refinedRawQuad, workW, workH, srcRgba);
         return {
           detectedQuad: safeQuad,
-          rawDetectedQuad: rawPixelQuad,
+          rawDetectedQuad: refinedRawQuad,
           isAlreadyTightFrame: false,
           detectionConfidence: aiResult.confidence,
           detectionSource: 'gemini_vision',
+          documentOrientation: aiResult.documentOrientation || fallbackOrientation,
           lowConfidenceWarning: null,
         };
       }
@@ -2545,6 +2903,7 @@ export function fuseAiAndLocalBoundary(params: {
       isAlreadyTightFrame: true,
       detectionConfidence: localBoundary.confidence,
       detectionSource: 'tight_frame',
+      documentOrientation: aiResult?.documentOrientation || fallbackOrientation,
       lowConfidenceWarning: null,
     };
   }
@@ -2557,6 +2916,7 @@ export function fuseAiAndLocalBoundary(params: {
       isAlreadyTightFrame: false,
       detectionConfidence: localBoundary.confidence,
       detectionSource: 'local_contour',
+      documentOrientation: aiResult?.documentOrientation || fallbackOrientation,
       lowConfidenceWarning:
         localBoundary.confidence < 0.70
           ? 'Batas struk terdeteksi dengan keyakinan sedang. Periksa lewat "Atur 4 Sudut" bila tepi perlu disesuaikan.'
@@ -2570,9 +2930,23 @@ export function fuseAiAndLocalBoundary(params: {
     isAlreadyTightFrame: false,
     detectionConfidence: aiResult?.confidence || localBoundary.confidence || 0,
     detectionSource: 'full_frame_fallback',
+    documentOrientation: aiResult?.documentOrientation || fallbackOrientation,
     lowConfidenceWarning:
       'Batas kertas belum terdeteksi meyakinkan; frame penuh dipertahankan agar tulisan tidak terpotong.',
   };
+}
+
+const clientCornerCache = new Map<string, AiReceiptCornerDetectionResult>();
+const clientCornerInFlight = new Map<string, Promise<AiReceiptCornerDetectionResult | null>>();
+
+function fastDataUrlKey(s: string): string {
+  let h = 2166136261;
+  const step = Math.max(1, Math.floor(s.length / 256));
+  for (let i = 0; i < s.length; i += step) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${s.length}_${(h >>> 0).toString(36)}`;
 }
 
 async function requestAiCornerDetection(
@@ -2580,54 +2954,73 @@ async function requestAiCornerDetection(
   signal?: AbortSignal
 ): Promise<AiReceiptCornerDetectionResult | null> {
   if (typeof fetch !== 'function' || !detectJpegDataUrl) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('AI corner timeout')), 9500);
-  const onOuterAbort = () => controller.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timer);
-      return null;
-    }
-    signal.addEventListener('abort', onOuterAbort, { once: true });
-  }
+  if (signal?.aborted) return null;
 
-  try {
-    const resp = await fetch('/api/detect-receipt-corners', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        imageBase64: detectJpegDataUrl,
-        mimeType: 'image/jpeg',
-      }),
-      signal: controller.signal,
-    });
-    if (!resp.ok) return null;
-    const json = (await resp.json().catch(() => null)) as {
-      success?: boolean;
-      data?: AiReceiptCornerDetectionResult | null;
-    } | null;
-    if (json?.success && json.data) {
-      return json.data;
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  const key = fastDataUrlKey(detectJpegDataUrl);
+  const cached = clientCornerCache.get(key);
+  if (cached) return cached;
+
+  const existingFlight = clientCornerInFlight.get(key);
+  if (existingFlight) return existingFlight;
+
+  const runPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('AI corner timeout')), 18000);
+    const onOuterAbort = () => controller.abort(signal?.reason);
     if (signal) {
-      signal.removeEventListener('abort', onOuterAbort);
+      signal.addEventListener('abort', onOuterAbort, { once: true });
     }
-  }
+
+    try {
+      const resp = await fetch('/api/detect-receipt-corners', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: detectJpegDataUrl,
+          mimeType: 'image/jpeg',
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const json = (await resp.json().catch(() => null)) as {
+        success?: boolean;
+        data?: AiReceiptCornerDetectionResult | null;
+      } | null;
+      if (json?.success && json.data) {
+        if (clientCornerCache.size >= 24) {
+          const oldest = clientCornerCache.keys().next().value;
+          if (oldest) clientCornerCache.delete(oldest);
+        }
+        clientCornerCache.set(key, json.data);
+        return json.data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (signal) {
+        signal.removeEventListener('abort', onOuterAbort);
+      }
+      if (clientCornerInFlight.get(key) === runPromise) {
+        clientCornerInFlight.delete(key);
+      }
+    }
+  })();
+
+  clientCornerInFlight.set(key, runPromise);
+  return runPromise;
 }
 
 /**
  * Step 1 of interactive scan: compresses immutable original <= 200 KB JPEG, loads working pixel buffer,
- * and runs single-flight Gemini Vision + local worker 4-corner detection (gracefully falling back to local/full-frame).
+ * and runs single-flight Gemini Vision + hybrid CV 4-corner detection (gracefully falling back to local/full-frame).
  */
 export async function prepareReceiptScanDraft(
   source: File | Blob | string,
   options?: { signal?: AbortSignal; enableAiDetection?: boolean }
 ): Promise<ReceiptScanDraft> {
+  const enableAi = options?.enableAiDetection ?? true;
   const [original, decoded] = await Promise.all([
     compressImageToJpegLimit(source, MAX_STORAGE_IMAGE_BYTES),
     decodeReceiptSourceToDrawable(source),
@@ -2668,9 +3061,9 @@ export async function prepareReceiptScanDraft(
     if (!detectCtx) throw new Error('Canvas 2D detection tidak tersedia.');
     detectCtx.drawImage(srcCanvas, 0, 0, dW, dH);
 
-    // Compact <= 768px JPEG ONLY when explicit AI corner assist is enabled (disabled by default to preserve Gemini OCR quota)
+    // Compact <= 768px JPEG for Gemini Vision document boundary detection
     let aiDetectDataUrl = '';
-    if (options?.enableAiDetection === true) {
+    if (enableAi) {
       const aiMax = 768;
       const aiScale = Math.min(1, aiMax / Math.max(workW, workH));
       const aW = Math.max(120, Math.round(workW * aiScale));
@@ -2700,7 +3093,7 @@ export async function prepareReceiptScanDraft(
     })();
 
     const aiPromise =
-      options?.enableAiDetection === true && aiDetectDataUrl
+      enableAi && aiDetectDataUrl
         ? requestAiCornerDetection(aiDetectDataUrl, options?.signal)
         : Promise.resolve(null);
 
@@ -2742,6 +3135,7 @@ export async function prepareReceiptScanDraft(
       isAlreadyTightFrame: fused.isAlreadyTightFrame,
       detectionConfidence: fused.detectionConfidence,
       detectionSource: fused.detectionSource,
+      documentOrientation: fused.documentOrientation,
       ...(aiResult ? { aiQualityIssues: aiResult.qualityIssues } : {}),
       lowConfidenceWarning: fused.lowConfidenceWarning,
       sourcePreviewDataUrl,
@@ -2752,8 +3146,8 @@ export async function prepareReceiptScanDraft(
 }
 
 /**
- * Step 2 of interactive scan: applies optional 4-point perspective warp (auto or manually adjusted)
- * + selected scan mode enhancement ('enhanced_color' | 'document' | 'original_color'),
+ * Step 2 of interactive scan: applies optional 4-point perspective warp (auto or manually adjusted),
+ * upright orientation normalization, + selected scan mode enhancement ('enhanced_color' | 'document' | 'original_color'),
  * and produces a <= 200 KB JPEG output without ever modifying the immutable original.
  */
 export async function renderReceiptScanDraft(
@@ -2761,10 +3155,15 @@ export async function renderReceiptScanDraft(
   options?: {
     mode?: ReceiptScanMode;
     quad?: ReceiptQuad | null;
+    applyOrientation?: boolean;
   }
 ): Promise<ReceiptScanProcessResult> {
   const mode: ReceiptScanMode = options?.mode ?? 'enhanced_color';
   const requestedQuad = options && 'quad' in options ? options.quad : draft.detectedQuad;
+  const effectiveOrientation =
+    mode !== 'original_color' && options?.applyOrientation !== false
+      ? draft.documentOrientation
+      : null;
 
   // Original mode without crop/warp returns the exact unmodified original buffer without re-encoding
   if (mode === 'original_color' && !requestedQuad) {
@@ -2782,6 +3181,7 @@ export async function renderReceiptScanDraft(
       usedQuad: null,
       detectedQuad: draft.detectedQuad,
       detectionConfidence: draft.detectionConfidence,
+      documentOrientation: draft.documentOrientation,
       width: draft.workW,
       height: draft.workH,
     };
@@ -2806,6 +3206,7 @@ export async function renderReceiptScanDraft(
         workH: draft.workH,
         mode,
         requestedQuad,
+        orientation: effectiveOrientation,
       },
       [srcCopy.buffer]
     );
@@ -2832,7 +3233,8 @@ export async function renderReceiptScanDraft(
         draft.workW,
         draft.workH,
         mode,
-        requestedQuad
+        requestedQuad,
+        effectiveOrientation
       );
       ok = syncResult.ok;
       outPixels = syncResult.workPixels;
@@ -2858,6 +3260,7 @@ export async function renderReceiptScanDraft(
         usedQuad: null,
         detectedQuad: draft.detectedQuad,
         detectionConfidence: draft.detectionConfidence,
+        documentOrientation: draft.documentOrientation,
         width: draft.workW,
         height: draft.workH,
         reason: 'Kontras hasil scan terlalu ekstrem; gambar asli dipertahankan.',
@@ -2889,6 +3292,7 @@ export async function renderReceiptScanDraft(
       usedQuad,
       detectedQuad: draft.detectedQuad,
       detectionConfidence: draft.detectionConfidence,
+      documentOrientation: draft.documentOrientation,
       width: outW,
       height: outH,
     };
