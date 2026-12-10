@@ -5630,7 +5630,9 @@ async function runCrossDeviceHubReceiptBridgeTests() {
   // Ensures HubReceiptGallery probes hub_receipts even when hasImage is stale false,
   // and only triggers loadFailed error banner when expected or manually retried
   assert.equal(gallerySrc.includes('setLoadFailed(Boolean(receipt.hasImage || retryNonce > 0))'), true);
-  assert.equal(gallerySrc.includes('object-contain'), true, 'Thumbnails must use object-contain so receipts never crop');
+  assert.equal(gallerySrc.includes('object-cover object-center'), true, 'Thumbnails must use center-cropped object-cover');
+  assert.equal(gallerySrc.includes('object-contain'), false, 'Thumbnails must not shrink whole document with object-contain');
+  assert.equal(gallerySrc.includes('blur-['), true, 'Thumbnails must apply strong UI blur overlay');
   assert.equal(gallerySrc.includes('grid-cols-2 sm:grid-cols-3'), true);
   assert.equal(gallerySrc.includes('focus-visible:ring-2'), true);
   assert.equal(payerSrc.includes('<HubReceiptGallery'), true);

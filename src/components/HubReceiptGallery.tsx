@@ -105,26 +105,30 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
           : 'cursor-default opacity-90'
       }`}
     >
-      <div className="relative w-full h-36 sm:h-44 bg-slate-100 border-b border-slate-200/80 overflow-hidden flex items-center justify-center p-2 shrink-0">
+      <div className="relative w-full h-36 sm:h-44 bg-slate-200 border-b border-slate-200/80 overflow-hidden flex items-center justify-center shrink-0">
         {thumbUrl ? (
           <>
             <img
               src={thumbUrl}
-              alt={`Struk asli ${title}`}
+              alt={`Pratinjau blur struk ${title}`}
               referrerPolicy="no-referrer"
-              className="max-w-full max-h-full w-auto h-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+              className="w-full h-full object-cover object-center scale-[1.28] group-hover:scale-[1.34] blur-[7px] brightness-[0.96] select-none pointer-events-none transition-transform duration-200"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-slate-900/15 group-hover:bg-slate-900/20 transition-colors pointer-events-none"
             />
             <span
               aria-hidden="true"
-              className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md bg-slate-900/70 text-white flex items-center justify-center shadow-2xs pointer-events-none group-hover:bg-indigo-600 transition-colors"
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/55 border border-white/30 text-white flex items-center justify-center shadow-xs pointer-events-none group-hover:bg-indigo-600 group-hover:scale-105 transition-all"
             >
-              <ZoomIn className="w-3.5 h-3.5" />
+              <ZoomIn className="w-4 h-4" />
             </span>
           </>
         ) : loading ? (
           <div
             role="status"
-            className="flex flex-col items-center gap-1.5 text-slate-500 text-[11px] px-2 text-center"
+            className="flex flex-col items-center gap-1.5 text-slate-600 text-[11px] px-2 text-center"
           >
             <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" aria-hidden="true" />
             <span>Memuat pratinjau...</span>
@@ -135,13 +139,13 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
             <span className="font-semibold leading-snug">Gagal memuat · Ketuk coba lagi</span>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-1 text-slate-400 text-[11px] px-2 text-center">
+          <div className="flex flex-col items-center gap-1 text-slate-500 text-[11px] px-2 text-center">
             <ImageIcon className="w-5 h-5" aria-hidden="true" />
             <span>Tidak ada foto struk</span>
           </div>
         )}
 
-        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold leading-tight pointer-events-none tabular-nums">
+        <span className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold leading-tight pointer-events-none tabular-nums">
           {indexLabel}
         </span>
       </div>
@@ -150,15 +154,15 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
         <div className="text-xs font-extrabold text-slate-900 truncate leading-snug">
           {title}
         </div>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 text-[11px] leading-tight">
+        <div className="space-y-0.5 leading-tight">
           {receipt.date && (
-            <span className="text-slate-500 tabular-nums truncate">
+            <div className="text-[10px] text-slate-500 tabular-nums truncate">
               {receipt.date}
-            </span>
+            </div>
           )}
-          <span className="font-bold text-slate-800 font-mono tabular-nums whitespace-nowrap">
+          <div className="text-xs font-bold text-slate-800 font-mono tabular-nums truncate">
             {formattedTotal}
-          </span>
+          </div>
         </div>
       </div>
     </button>
