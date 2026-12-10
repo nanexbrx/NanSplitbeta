@@ -1591,27 +1591,33 @@ HOW TO HANDLE USER INSTRUCTIONS:
 `
             : '';
 
-        const prompt = `You are an expert financial receipt OCR parser for NanSplit.
+const prompt = `You are an expert financial receipt OCR parser for NanSplit.
 Analyze this receipt image defensively and accurately.
-Extract the merchant name, date, currency, payment method (if printed), all individual line items (name, quantity, unit price, total price), and ALL fee/charge/discount components.
+Extract the merchant name, date, currency, payment method (if printed), all individual line items (name, quantity, unit price, gross price, item-level discounts, net price), and ALL receipt-level fee/charge/discount components.
 ${userInstructionSection}
 
-STRICT ANTI-FABRICATION & CHARGE RULES:
+STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
 1. NEVER invent, guess, or fabricate unreadable item names, numbers, dates, merchant names, payment methods, or totals.
-2. If any field, item name, price, or quantity is blurry, faded, or partially obscured, set item confidence='low', leave unreadable text fields null/empty, and explicitly list what needs verification in 'fieldsToVerify' (in Indonesian).
-3. Identify EVERY charge component printed on the receipt, not just standard tax and service:
+2. If any field, item name, price, quantity, or discount is blurry, faded, or partially obscured, set item confidence='low', leave unreadable text fields null/empty, and explicitly list what needs verification in 'fieldsToVerify' (in Indonesian).
+3. ITEM-LEVEL MULTIPLE DISCOUNTS (CRITICAL FOR AEON / RETAIL / F&B RECEIPTS):
+   - A single item MAY have zero, one, or MULTIPLE separate discount lines printed underneath or beside it (e.g., "Item Promo", "AEON Card Discount", "Member Discount", "Voucher Discount", "Promo Bank", etc.).
+   - Extract each item-specific discount separately inside that item's 'discountEntries' array. NEVER merge multiple item discounts into one entry, and keep each entry's exact printed name, positive numeric 'amount', optional 'percentage' (if printed), 'source' (e.g. 'item_promo', 'aeon_card', 'member_card', 'voucher', 'merchant_promo', 'other'), and 'ocrStatus' ('identified', 'needs_verification', or 'unclear').
+   - Set 'grossTotalPrice' to the item's price BEFORE its item-level discounts (= quantity * unitPrice when printed), and 'totalPrice' to the item's NET price AFTER subtracting all of its identified item-level 'discountEntries'.
+   - DO NOT duplicate item-level discounts inside receipt-level 'charges' — only put receipt-wide / bill-wide discounts (e.g. whole-bill voucher, cashback, global promo) in 'charges'.
+   - ANTI-GUESSING & ASSOCIATION RULE: Do NOT blindly attach a discount line to the preceding item if it is visually ambiguous whether it applies to a single item, multiple items, or the whole receipt! If discount amount or item ownership is uncertain/blurry, do NOT fabricate the amount (set amount=0 if unreadable, or preserve the printed amount with ocrStatus='needs_verification' or 'unclear') and explain clearly in 'fieldsToVerify' and 'unresolvedAmbiguities' (in Indonesian).
+4. Identify EVERY non-item receipt-level charge component printed on the receipt:
    - 'tax': PB1, PPN, Restaurant Tax, VAT, Pajak.
    - 'service_charge': Service Charge, SC, Servis, Layanan.
-   - 'discount': Bill discount, promo, voucher, cashback deduction, voucher potongan (type must be 'discount', amount positive).
+   - 'discount': Receipt-level / bill-wide discount, promo, voucher, cashback deduction (type must be 'discount', amount positive — NEVER re-include discounts already placed in item.discountEntries).
    - 'additional_fee': Packaging fee, Take Away charge, Delivery fee, Platform fee, Admin fee.
    - 'rounding': Pembulatan, Rounding, +/- adjustment.
    - 'other_charge': Any unfamiliar, ambiguous, or custom surcharge. If uncertain, classify as 'other_charge' with explanatory notes. DO NOT drop or ignore charges.
-4. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
-5. Total price for an item = quantity * unitPrice (unless an item-level discount is already deducted).
-6. Subtotal: Sum of ordered items before tax/service/fees.
-7. Grand Total: Final amount payable.
-8. Payment Method ('paymentMethod'): Extract if visibly printed (e.g., "QRIS", "BCA Debit", "Cash / Tunai", "GoPay", "Credit Card"), else return null.
-9. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).`;
+5. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
+6. Printed Totals:
+   - 'subtotal': Extract the printed subtotal if shown (or sum of net item prices before receipt-level tax/service/bill discount).
+   - 'grandTotal': Extract the printed final Grand Total / Total Bayar exactly as printed on the receipt. Do NOT alter printed totals to force reconciliation.
+7. Payment Method ('paymentMethod'): Extract if visibly printed (e.g., "QRIS", "BCA Debit", "Cash / Tunai", "GoPay", "Credit Card"), else return null.
+8. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).`;
 
         const schemaConfig = {
           responseMimeType: 'application/json',
@@ -1636,8 +1642,24 @@ STRICT ANTI-FABRICATION & CHARGE RULES:
                   properties: {
                     name: { type: Type.STRING, description: 'Item name' },
                     quantity: { type: Type.NUMBER, description: 'Quantity purchased' },
-                    unitPrice: { type: Type.NUMBER, description: 'Price per unit' },
-                    totalPrice: { type: Type.NUMBER, description: 'Total price for this line item' },
+                    unitPrice: { type: Type.NUMBER, description: 'Price per unit before item-level discounts' },
+                    grossTotalPrice: { type: Type.NUMBER, description: 'Gross line item price before item-level discounts (quantity * unitPrice)' },
+                    totalPrice: { type: Type.NUMBER, description: 'Net total price for this line item after item-level discounts' },
+                    discountEntries: {
+                      type: Type.ARRAY,
+                      description: 'Separate item-level discount lines directly tied to this item (empty if none)',
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING, description: 'Exact discount label (e.g. Item Promo, AEON Card Discount, Member Discount)' },
+                          amount: { type: Type.NUMBER, description: 'Positive numeric discount amount (0 if unreadable)' },
+                          percentage: { type: Type.NUMBER, description: 'Discount percentage if printed on receipt, else omit/null' },
+                          source: { type: Type.STRING, description: 'Discount source e.g. item_promo, aeon_card, member_card, voucher, merchant_promo, other' },
+                          ocrStatus: { type: Type.STRING, description: 'identified, needs_verification, or unclear' },
+                        },
+                        required: ['name', 'amount', 'ocrStatus'],
+                      },
+                    },
                     confidence: {
                       type: Type.STRING,
                       description: 'high, medium, or low based on clarity',
@@ -1777,7 +1799,7 @@ STRICT ANTI-FABRICATION & CHARGE RULES:
 
             const targetPrompt = target.useSchema
               ? prompt
-              : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "paymentMethod": "string or null", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "totalPrice": 0, "confidence": "high|medium|low"}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0, "fieldsToVerify": []}. Do not include markdown explanation outside the JSON.`;
+              : `${prompt}\n\nIMPORTANT: Return ONLY a valid JSON object matching this structure: {"merchantName": "string", "date": "YYYY-MM-DD", "currency": "IDR", "paymentMethod": "string or null", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "grossTotalPrice": 0, "totalPrice": 0, "discountEntries": [{"name": "string", "amount": 0, "percentage": null, "source": "item_promo|aeon_card|member_card|voucher|merchant_promo|other", "ocrStatus": "identified|needs_verification|unclear"}], "confidence": "high|medium|low"}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0, "fieldsToVerify": [], "unresolvedAmbiguities": []}. Do not include markdown explanation outside the JSON.`;
 
             const response: any = await Promise.race([
               ai.models.generateContent({

@@ -34,6 +34,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const resolvedItemDiscount = memberBills.reduce((s, m) => s + (m.totalItemDiscount || 0), 0);
   const resolvedGlobalDiscount =
     globalDiscount !== undefined
       ? globalDiscount
@@ -44,7 +45,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
       ? receiptDiscountTotal
       : memberBills.reduce((s, m) => s + (m.receiptDiscountTotal || 0), 0);
   const resolvedTotalDiscount =
-    totalDiscount !== undefined ? totalDiscount : resolvedReceiptDiscount + resolvedGlobalDiscount;
+    totalDiscount !== undefined ? totalDiscount : resolvedItemDiscount + resolvedReceiptDiscount + resolvedGlobalDiscount;
 
   const generateFullSummaryText = (): string => {
     const payerMember = memberBills.find((m) => m.isPayer || session.payerMemberId === m.memberId);
@@ -56,9 +57,12 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
       text += `👑 *Payer*: ${payerMember.memberName}\n`;
     }
     text += `──────────────────\n`;
-    if (resolvedTotalDiscount > 0 || resolvedGlobalDiscount > 0) {
+    if (resolvedTotalDiscount > 0 || resolvedGlobalDiscount > 0 || resolvedItemDiscount > 0) {
       if (preGlobalGrandTotal && preGlobalGrandTotal > grandTotal) {
         text += `Subtotal Sebelum Diskon Total: ${formatCurrency(preGlobalGrandTotal, currency)}\n`;
+      }
+      if (resolvedItemDiscount > 0) {
+        text += `🏷️ Diskon Item: -${formatCurrency(resolvedItemDiscount, currency)}\n`;
       }
       if (resolvedReceiptDiscount > 0) {
         text += `🏷️ Diskon Per Struk: -${formatCurrency(resolvedReceiptDiscount, currency)}\n`;

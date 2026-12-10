@@ -271,6 +271,84 @@ async function runTests() {
     assert.equal(cached?.items.length, 1);
   }
 
+  // 7. Multiple Item-Level Discounts OCR Normalization (0, 1, 2 AEON, >2, Ambiguous & Deduplication)
+  {
+    const aeonNormalized = normalizeScannedReceiptPayload({
+      merchantName: 'AEON BSD',
+      date: '2026-12-09',
+      printedSubtotal: 177900,
+      printedGrandTotal: 177900,
+      items: [
+        {
+          name: 'Air Mineral',
+          quantity: 1,
+          unitPrice: 10000,
+          totalPrice: 10000,
+        },
+        {
+          name: 'MH PL LP HB 10',
+          quantity: 2,
+          unitPrice: 55000,
+          grossTotalPrice: 110000,
+          totalPrice: 77900,
+          discountEntries: [
+            { name: 'Item Promo', amount: 28000, source: 'promo', ocrStatus: 'identified' },
+            { name: 'AEON Card Discount', amount: 4100, percentage: 5, source: 'card', ocrStatus: 'identified' },
+          ],
+        },
+        {
+          name: 'Salmon Fillet',
+          quantity: 1,
+          unitPrice: 120000,
+          grossTotalPrice: 120000,
+          totalPrice: 90000,
+          discountEntries: [
+            { name: 'Fresh Promo', amount: 15000, source: 'promo', ocrStatus: 'identified' },
+            { name: 'Member Tier', amount: 10000, source: 'member', ocrStatus: 'identified' },
+            { name: 'Bank Voucher', amount: 5000, source: 'voucher', ocrStatus: 'identified' },
+          ],
+        },
+      ],
+      // Duplicate receipt-level discount charge mirroring total item discounts (62.100) must be stripped so it is NOT double-subtracted
+      discount: 62100,
+      charges: [
+        { name: 'Total Potongan Item', category: 'discount', type: 'discount', amount: 62100 },
+      ],
+    });
+
+    assert.equal(aeonNormalized.items[0].discountEntries, undefined);
+    assert.equal(aeonNormalized.items[1].grossTotalPrice, 110000);
+    assert.equal(aeonNormalized.items[1].totalPrice, 77900);
+    assert.equal(aeonNormalized.items[1].discountEntries?.length, 2);
+    assert.equal(aeonNormalized.items[2].discountEntries?.length, 3);
+    assert.equal(aeonNormalized.subtotal, 177900);
+    assert.equal(aeonNormalized.discount, 0, 'Duplicate receipt-level discount matching item discounts must not double-subtract');
+    assert.equal(aeonNormalized.grandTotal, 177900);
+
+    // Ambiguous / zero-amount discount must be flagged for manual verification without fabricating numbers
+    const ambiguousNormalized = normalizeScannedReceiptPayload({
+      merchantName: 'AEON Mall',
+      printedGrandTotal: 95000,
+      items: [
+        {
+          name: 'Produk Ambigu',
+          quantity: 1,
+          unitPrice: 100000,
+          grossTotalPrice: 100000,
+          totalPrice: 100000,
+          discountEntries: [
+            { name: 'Diskon Member Ambigu', amount: 0, source: 'member', ocrStatus: 'unclear' },
+          ],
+        },
+      ],
+    });
+    assert.equal(ambiguousNormalized.items[0].discountEntries?.[0].ocrStatus, 'unclear');
+    assert.equal(ambiguousNormalized.items[0].discountEntries?.[0].amount, 0);
+    assert.equal(ambiguousNormalized.printedGrandTotal, 95000, 'Printed grand total must remain intact');
+    assert.ok(ambiguousNormalized.fieldsToVerify.some((msg: string) => /Produk Ambigu|Diskon/i.test(msg)));
+    assert.ok(ambiguousNormalized.validationWarnings.some((msg: string) => /Selisih total/i.test(msg)));
+  }
+
   console.log('✅ All ocr-reliability-test assertions passed!');
 }
 

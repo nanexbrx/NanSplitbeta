@@ -178,6 +178,13 @@ function runStaticRulesAudit(
         String(databaseRules.rules?.owner_receipts?.$ownerUid?.$sessionId?.['.write'] || '').includes("auth.uid === $ownerUid") &&
         String(databaseRules.rules?.owner_receipts?.$ownerUid?.$sessionId?.$receiptId?.['.validate'] || '').includes('204800'),
     ],
+    [
+      'firestore.rules supports optional multi-discount item fields on payment_hubs & member_details',
+      firestoreRules.includes("'itemDiscountTotal'") &&
+        firestoreRules.includes("'totalItemDiscount'") &&
+        firestoreRules.includes("'discountEntries'") &&
+        firestoreRules.includes("'grossAmount'"),
+    ],
   ];
 
   let failed = 0;
@@ -237,7 +244,7 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
   const allowed = [
     ...required,
     'location', 'payerMemberId', 'payerName', 'qrisMerchantName', 'qrisOptions',
-    'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
+    'preGlobalGrandTotal', 'itemDiscountTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
   ];
   if (
     !hasExactKeys(data, required, allowed) ||
@@ -250,6 +257,7 @@ function isValidPaymentHubPayload(data: Record<string, any>, shareToken: string)
     typeof data.date !== 'string' || data.date.length > 40 ||
     typeof data.currency !== 'string' || data.currency.length < 1 || data.currency.length > 12 ||
     !isOptNonNegNum(data, 'preGlobalGrandTotal') ||
+    !isOptNonNegNum(data, 'itemDiscountTotal') ||
     !isOptNonNegNum(data, 'receiptDiscountTotal') ||
     !isOptNonNegNum(data, 'globalDiscount') ||
     !isOptNonNegNum(data, 'totalDiscount') ||
@@ -336,7 +344,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
   const allowed = [
     ...required,
     'qrisPayload', 'qrisOptions', 'preGlobalTotal', 'globalDiscountShare',
-    'totalItemSubtotal', 'totalTax', 'totalService', 'totalDiscount', 'totalFees',
+    'totalItemSubtotal', 'totalTax', 'totalService', 'totalItemDiscount', 'totalDiscount', 'totalFees',
   ];
   if (
     !hasExactKeys(data, required, allowed) ||
@@ -358,6 +366,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
     !isOptNum(data, 'totalItemSubtotal') ||
     !isOptNum(data, 'totalTax') ||
     !isOptNum(data, 'totalService') ||
+    !isOptNonNegNum(data, 'totalItemDiscount') ||
     !isOptNum(data, 'totalDiscount') ||
     !isOptNum(data, 'totalFees') ||
     typeof data.updatedAt !== 'number' ||
@@ -371,7 +380,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
       'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
       'totalDiscount', 'feeShare', 'netTotal',
     ];
-    const rbAllowed = [...rbReq, 'personalDiscount', 'chargeShares'];
+    const rbAllowed = [...rbReq, 'itemDiscountTotal', 'personalDiscount', 'chargeShares'];
     if (
       !rb || typeof rb !== 'object' ||
       !hasExactKeys(rb, rbReq, rbAllowed) ||
@@ -382,6 +391,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
       typeof rb.taxShare !== 'number' || rb.taxShare < 0 ||
       typeof rb.serviceShare !== 'number' || rb.serviceShare < 0 ||
       typeof rb.discountShare !== 'number' || rb.discountShare < 0 ||
+      !isOptNonNegNum(rb, 'itemDiscountTotal') ||
       !isOptNum(rb, 'personalDiscount') ||
       typeof rb.totalDiscount !== 'number' || rb.totalDiscount < 0 ||
       typeof rb.feeShare !== 'number' ||
@@ -398,7 +408,7 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
       const biKeys = ['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared'];
       if (
         !it0 || typeof it0 !== 'object' ||
-        !hasExactKeys(it0, biKeys, [...biKeys, 'memberQuantity']) ||
+        !hasExactKeys(it0, biKeys, [...biKeys, 'memberQuantity', 'grossAmount', 'itemDiscountTotal', 'discountEntries']) ||
         typeof it0.itemId !== 'string' || it0.itemId.length < 1 || it0.itemId.length > 80 ||
         typeof it0.itemName !== 'string' || it0.itemName.length < 1 || it0.itemName.length > 200 ||
         typeof it0.quantity !== 'number' ||
@@ -407,7 +417,10 @@ function isValidMemberDetailPayload(data: Record<string, any>, shareToken: strin
         typeof it0.totalPortions !== 'number' ||
         typeof it0.amount !== 'number' || it0.amount < 0 ||
         typeof it0.isShared !== 'boolean' ||
-        ('memberQuantity' in it0 && it0.memberQuantity != null && typeof it0.memberQuantity !== 'number')
+        ('memberQuantity' in it0 && it0.memberQuantity != null && typeof it0.memberQuantity !== 'number') ||
+        !isOptNonNegNum(it0, 'grossAmount') ||
+        !isOptNonNegNum(it0, 'itemDiscountTotal') ||
+        ('discountEntries' in it0 && it0.discountEntries != null && (!Array.isArray(it0.discountEntries) || it0.discountEntries.length > 10))
       ) {
         return false;
       }
@@ -2041,6 +2054,91 @@ async function runPayloadReproductionTests() {
     false
   );
   console.log('PASS: Regression 21 - Multi-QRIS qrisOptions & full Payer catalog config pass for Payer while Member escalation is denied');
+
+  // Scenario 22: Multiple discounts per item (AEON style) pass hub + member_details rules & reject negative values
+  const sessionMultiItemDisc: any = {
+    id: 'sess_multi_item_disc_rules',
+    name: 'Belanja AEON BSD',
+    date: '2026-12-09',
+    currency: 'IDR',
+    userId: realUid,
+    members: [
+      { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+    ],
+    receipts: [
+      {
+        id: 'rec_aeon',
+        name: 'Struk AEON',
+        merchantName: 'AEON BSD',
+        date: '2026-12-09',
+        grandTotal: 77900,
+        items: [
+          {
+            id: 'itm_aeon_1',
+            name: 'MH PL LP HB 10',
+            quantity: 2,
+            unitPrice: 55000,
+            grossTotalPrice: 110000,
+            totalPrice: 77900,
+            discountEntries: [
+              { id: 'de_1', name: 'Item Promo', amount: 28000, source: 'promo', ocrStatus: 'identified' },
+              { id: 'de_2', name: 'AEON Card Discount', amount: 4100, percentage: 5, source: 'card', ocrStatus: 'identified' },
+            ],
+            allocations: [
+              { memberId: 'mem_1', portions: 1 },
+              { memberId: 'mem_2', portions: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+    paymentStatuses: {},
+    createdAt: 1795775950000,
+    updatedAt: 1795775950000,
+  };
+  const builtAeon = buildHubAndDetailPayloads(sessionMultiItemDisc, realUid, realToken, true, new Map([['rec_aeon', false]]));
+  assert.equal(builtAeon.hubSummary.itemDiscountTotal, 32100);
+  assert.equal(builtAeon.hubSummary.totalDiscount, 0);
+  assert.equal(builtAeon.hubSummary.grandTotal, 77900);
+  assert.equal(builtAeon.memberDetails[0].totalItemDiscount, 16050);
+  assert.equal(builtAeon.memberDetails[0].receiptBreakdowns[0].items[0].grossAmount, 55000);
+  assert.equal(builtAeon.memberDetails[0].receiptBreakdowns[0].items[0].itemDiscountTotal, 16050);
+  assert.equal(builtAeon.memberDetails[0].receiptBreakdowns[0].items[0].discountEntries?.length, 2);
+  assert.deepEqual(validateHubPayloadsLocally(builtAeon.hubSummary, builtAeon.memberDetails), []);
+
+  const resAeonCreate = evaluateBatchCommit(preDbEmpty, ownerAuth, [
+    { type: 'create', path: `payment_hubs/${realToken}`, data: builtAeon.hubSummary },
+    ...builtAeon.memberDetails.map((d) => ({
+      type: 'create' as const,
+      path: `payment_hubs/${realToken}/member_details/${d.memberId}`,
+      data: d,
+    })),
+  ]);
+  assert.equal(resAeonCreate.allowed, true, `Scenario 22 CREATE failed: ${resAeonCreate.reason}`);
+
+  // Reject negative itemDiscountTotal / totalItemDiscount
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, ownerAuth, [
+      { type: 'create', path: `payment_hubs/${realToken}`, data: { ...builtAeon.hubSummary, itemDiscountTotal: -500 } },
+    ]).allowed,
+    false
+  );
+  assert.equal(
+    evaluateBatchCommit(
+      new Map<string, Record<string, any>>([[`payment_hubs/${realToken}`, builtAeon.hubSummary]]),
+      ownerAuth,
+      [
+        {
+          type: 'create',
+          path: `payment_hubs/${realToken}/member_details/${builtAeon.memberDetails[0].memberId}`,
+          data: { ...builtAeon.memberDetails[0], totalItemDiscount: -100 },
+        },
+      ]
+    ).allowed,
+    false
+  );
+  console.log('PASS: Regression 22 - Multiple discounts per item (AEON style) pass hub & member_details rules while negative item discounts are rejected');
 }
 
 async function runExpressionBudgetAudit(firestoreRules: string) {

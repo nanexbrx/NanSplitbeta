@@ -204,6 +204,10 @@ service cloud.firestore {
 
     function isValidBreakdownItem(item) {
       return item is map &&
+        item.keys().hasOnly([
+          'itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared',
+          'memberQuantity', 'grossAmount', 'itemDiscountTotal', 'discountEntries'
+        ]) &&
         item.itemId is string && item.itemId != '' && item.itemId.size() <= 80 &&
         item.itemName is string && item.itemName != '' && item.itemName.size() <= 200 &&
         item.quantity is number &&
@@ -212,7 +216,10 @@ service cloud.firestore {
         item.totalPortions is number &&
         item.amount >= 0 &&
         item.isShared is bool &&
-        (item.keys().size() == 8 || (item.keys().size() == 9 && (item.memberQuantity == null || item.memberQuantity is number)));
+        (item.get('memberQuantity', null) == null || item.memberQuantity is number) &&
+        (item.get('grossAmount', null) == null || item.grossAmount >= 0) &&
+        (item.get('itemDiscountTotal', null) == null || item.itemDiscountTotal >= 0) &&
+        (item.get('discountEntries', null) == null || (item.discountEntries is list && item.discountEntries.size() <= 10));
     }
 
     function isValidBreakdownItemsList(arr) {
@@ -224,7 +231,7 @@ service cloud.firestore {
       return item is map &&
         item.keys().hasOnly([
           'receiptId', 'receiptName', 'merchantName', 'items',
-          'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
+          'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare', 'itemDiscountTotal',
           'personalDiscount', 'totalDiscount', 'feeShare', 'chargeShares', 'netTotal'
         ]) &&
         item.receiptId is string && item.receiptId != '' && item.receiptId.size() <= 80 &&
@@ -235,15 +242,16 @@ service cloud.firestore {
         item.taxShare >= 0 &&
         item.serviceShare >= 0 &&
         item.discountShare >= 0 &&
-        (!('personalDiscount' in item) || item.personalDiscount == null || item.personalDiscount is number) &&
+        (item.get('itemDiscountTotal', null) == null || item.itemDiscountTotal >= 0) &&
+        (item.get('personalDiscount', null) == null || item.personalDiscount is number) &&
         item.totalDiscount >= 0 &&
         item.feeShare is number &&
-        (!('chargeShares' in item) || item.chargeShares == null || (item.chargeShares is list && item.chargeShares.size() <= 20)) &&
+        (item.get('chargeShares', null) == null || (item.chargeShares is list && item.chargeShares.size() <= 20)) &&
         item.netTotal >= 0;
     }
 
     function isValidReceiptBreakdownTail(item) {
-      return item.keys().size() <= 13 &&
+      return item.keys().size() <= 14 &&
         item.receiptId is string && item.receiptId != '' &&
         item.items is list && item.items.size() <= 20 &&
         item.netTotal >= 0;
@@ -331,7 +339,7 @@ service cloud.firestore {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'location', 'date', 'currency',
-          'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
+          'preGlobalGrandTotal', 'itemDiscountTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
           'grandTotal', 'isActive', 'payerMemberId', 'payerName',
           'membersSummary', 'receiptsMeta', 'bankAccounts', 'eWallets',
           'hasQris', 'qrisMerchantName', 'qrisOptions', 'createdAt', 'updatedAt'
@@ -344,10 +352,11 @@ service cloud.firestore {
         (!('location' in data) || data.location == null || data.location is string) &&
         data.date is string && data.date.size() <= 40 &&
         data.currency is string && data.currency != '' &&
-        (!('preGlobalGrandTotal' in data) || data.preGlobalGrandTotal == null || data.preGlobalGrandTotal >= 0) &&
-        (!('receiptDiscountTotal' in data) || data.receiptDiscountTotal == null || data.receiptDiscountTotal >= 0) &&
-        (!('globalDiscount' in data) || data.globalDiscount == null || data.globalDiscount >= 0) &&
-        (!('totalDiscount' in data) || data.totalDiscount == null || data.totalDiscount >= 0) &&
+        (data.get('preGlobalGrandTotal', null) == null || data.preGlobalGrandTotal >= 0) &&
+        (data.get('itemDiscountTotal', null) == null || data.itemDiscountTotal >= 0) &&
+        (data.get('receiptDiscountTotal', null) == null || data.receiptDiscountTotal >= 0) &&
+        (data.get('globalDiscount', null) == null || data.globalDiscount >= 0) &&
+        (data.get('totalDiscount', null) == null || data.totalDiscount >= 0) &&
         data.grandTotal >= 0 &&
         data.isActive is bool &&
         (!('payerMemberId' in data) || data.payerMemberId == null || data.payerMemberId is string) &&
@@ -373,7 +382,7 @@ service cloud.firestore {
           'shareToken', 'sessionId', 'ownerUid', 'memberId', 'memberName',
           'color', 'isPayer', 'preGlobalTotal', 'globalDiscountShare', 'finalTotal', 'paymentStatus', 'qrisPayload', 'qrisOptions',
           'receiptBreakdowns', 'totalItemSubtotal', 'totalTax', 'totalService',
-          'totalDiscount', 'totalFees', 'updatedAt'
+          'totalItemDiscount', 'totalDiscount', 'totalFees', 'updatedAt'
         ]) &&
         data.shareToken == shareToken &&
         isValidShareToken(shareToken) &&
@@ -383,18 +392,19 @@ service cloud.firestore {
         data.memberName is string && data.memberName != '' && data.memberName.size() <= 100 &&
         data.color is string && data.color != '' && data.color.size() <= 32 &&
         data.isPayer is bool &&
-        (!('preGlobalTotal' in data) || data.preGlobalTotal == null || data.preGlobalTotal >= 0) &&
-        (!('globalDiscountShare' in data) || data.globalDiscountShare == null || data.globalDiscountShare >= 0) &&
+        (data.get('preGlobalTotal', null) == null || data.preGlobalTotal >= 0) &&
+        (data.get('globalDiscountShare', null) == null || data.globalDiscountShare >= 0) &&
         data.finalTotal >= 0 &&
         data.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
-        (!('qrisPayload' in data) || data.qrisPayload == null || (data.qrisPayload is string && data.qrisPayload.size() <= 1024)) &&
-        (!('qrisOptions' in data) || data.qrisOptions == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
+        (data.get('qrisPayload', null) == null || (data.qrisPayload is string && data.qrisPayload.size() <= 1024)) &&
+        (data.get('qrisOptions', null) == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
         isValidReceiptBreakdownsList(data.receiptBreakdowns) &&
-        (!('totalItemSubtotal' in data) || data.totalItemSubtotal == null || data.totalItemSubtotal is number) &&
-        (!('totalTax' in data) || data.totalTax == null || data.totalTax is number) &&
-        (!('totalService' in data) || data.totalService == null || data.totalService is number) &&
-        (!('totalDiscount' in data) || data.totalDiscount == null || data.totalDiscount is number) &&
-        (!('totalFees' in data) || data.totalFees == null || data.totalFees is number) &&
+        (data.get('totalItemSubtotal', null) == null || data.totalItemSubtotal is number) &&
+        (data.get('totalTax', null) == null || data.totalTax is number) &&
+        (data.get('totalService', null) == null || data.totalService is number) &&
+        (data.get('totalItemDiscount', null) == null || data.totalItemDiscount >= 0) &&
+        (data.get('totalDiscount', null) == null || data.totalDiscount is number) &&
+        (data.get('totalFees', null) == null || data.totalFees is number) &&
         data.updatedAt is number;
     }
 
@@ -488,7 +498,7 @@ service cloud.firestore {
             isOwner(resource.data.ownerUid) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'sessionName', 'location', 'date', 'currency',
-              'preGlobalGrandTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
+              'preGlobalGrandTotal', 'itemDiscountTotal', 'receiptDiscountTotal', 'globalDiscount', 'totalDiscount',
               'grandTotal', 'isActive',
               'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
               'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'qrisOptions', 'updatedAt'

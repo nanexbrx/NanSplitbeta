@@ -1,14 +1,275 @@
 import {
   BillSession,
+  ItemDiscountEntry,
+  ItemDiscountOcrStatus,
   Member,
   MemberConsolidatedBill,
+  MemberItemDiscountShare,
   MemberReceiptBreakdown,
   Receipt,
   ReceiptCalculationResult,
   ReceiptCharge,
+  ReceiptItem,
   SessionCalculationResult,
 } from '../types';
 import { generateMemberPaymentQris } from './qrisEngine';
+
+const VALID_ITEM_DISCOUNT_OCR_STATUSES = new Set<ItemDiscountOcrStatus>([
+  'identified',
+  'needs_verification',
+  'unclear',
+]);
+
+export function normalizeItemDiscountOcrStatus(raw: unknown): ItemDiscountOcrStatus {
+  if (typeof raw === 'string' && VALID_ITEM_DISCOUNT_OCR_STATUSES.has(raw as ItemDiscountOcrStatus)) {
+    return raw as ItemDiscountOcrStatus;
+  }
+  return 'identified';
+}
+
+export function getItemDiscountEntries(item: Pick<ReceiptItem, 'discountEntries'>): ItemDiscountEntry[] {
+  if (!item || !Array.isArray(item.discountEntries) || item.discountEntries.length === 0) {
+    return [];
+  }
+  return item.discountEntries
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry, idx) => {
+      const amount = Math.max(0, Number(entry.amount) || 0);
+      const rawPct = entry.percentage;
+      const percentage =
+        rawPct !== null && rawPct !== undefined && Number.isFinite(Number(rawPct)) && Number(rawPct) >= 0
+          ? Number(rawPct)
+          : undefined;
+      const source =
+        typeof entry.source === 'string' && entry.source.trim()
+          ? entry.source.trim()
+          : undefined;
+      return {
+        id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `disc_${idx + 1}`,
+        name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : 'Diskon Item',
+        amount,
+        ...(percentage !== undefined ? { percentage } : {}),
+        ...(source ? { source } : {}),
+        ocrStatus: normalizeItemDiscountOcrStatus(entry.ocrStatus),
+      };
+    });
+}
+
+export function getItemDiscountTotal(item: Pick<ReceiptItem, 'discountEntries'>): number {
+  return getItemDiscountEntries(item).reduce((sum, entry) => sum + entry.amount, 0);
+}
+
+export function getItemGrossTotal(
+  item: Pick<ReceiptItem, 'quantity' | 'unitPrice' | 'grossTotalPrice' | 'totalPrice' | 'discountEntries'>
+): number {
+  const entries = getItemDiscountEntries(item);
+  if (
+    typeof item.grossTotalPrice === 'number' &&
+    Number.isFinite(item.grossTotalPrice) &&
+    item.grossTotalPrice >= 0
+  ) {
+    return item.grossTotalPrice;
+  }
+  const discTotal = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  if (discTotal > 0) {
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const unit = Math.max(0, Number(item.unitPrice) || 0);
+    const fromUnit = Math.round(qty * unit);
+    const netPlusDisc = Math.max(0, Number(item.totalPrice) || 0) + discTotal;
+    return fromUnit >= netPlusDisc ? fromUnit : netPlusDisc;
+  }
+  return Math.max(0, Number(item.totalPrice) || 0);
+}
+
+export function getItemNetTotal(
+  item: Pick<ReceiptItem, 'quantity' | 'unitPrice' | 'grossTotalPrice' | 'totalPrice' | 'discountEntries'>
+): number {
+  const entries = getItemDiscountEntries(item);
+  if (entries.length === 0) {
+    return Math.max(0, Number(item.totalPrice) || 0);
+  }
+  const gross = getItemGrossTotal(item);
+  const discTotal = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  return Math.max(0, gross - discTotal);
+}
+
+export function normalizeReceiptItemDiscounts(item: ReceiptItem): ReceiptItem {
+  const entries = getItemDiscountEntries(item);
+  if (entries.length === 0) {
+    const { discountEntries: _removedEntries, grossTotalPrice: _removedGross, ...rest } = item;
+    const qty = Math.max(1, Number(rest.quantity) || 1);
+    const total = Math.max(0, Number(rest.totalPrice) || 0);
+    const unit = Number.isFinite(Number(rest.unitPrice)) && Number(rest.unitPrice) >= 0
+      ? Number(rest.unitPrice)
+      : Math.round(total / qty);
+    return {
+      ...rest,
+      quantity: qty,
+      unitPrice: unit,
+      totalPrice: total,
+    };
+  }
+  const gross = getItemGrossTotal(item);
+  const discTotal = entries.reduce((sum, e) => sum + e.amount, 0);
+  const net = Math.max(0, gross - discTotal);
+  const qty = Math.max(1, Number(item.quantity) || 1);
+  const unit =
+    Number.isFinite(Number(item.unitPrice)) && Number(item.unitPrice) > 0
+      ? Number(item.unitPrice)
+      : Math.round(gross / qty);
+  return {
+    ...item,
+    quantity: qty,
+    unitPrice: unit,
+    grossTotalPrice: gross,
+    totalPrice: net,
+    discountEntries: entries,
+  };
+}
+
+export function moveReceiptItemDiscount(
+  items: ReceiptItem[],
+  sourceItemId: string,
+  discountId: string,
+  targetItemId: string
+): ReceiptItem[] {
+  if (!sourceItemId || !targetItemId || sourceItemId === targetItemId) {
+    return items;
+  }
+  const sourceItem = items.find((i) => i.id === sourceItemId);
+  const targetExists = items.some((i) => i.id === targetItemId);
+  if (!sourceItem || !targetExists) return items;
+
+  const sourceEntries = getItemDiscountEntries(sourceItem);
+  const entryToMove = sourceEntries.find((e) => e.id === discountId);
+  if (!entryToMove) return items;
+
+  const sourceGross = getItemGrossTotal(sourceItem);
+
+  return items.map((itm) => {
+    if (itm.id === sourceItemId) {
+      const remaining = getItemDiscountEntries(itm).filter((e) => e.id !== discountId);
+      if (remaining.length === 0) {
+        return normalizeReceiptItemDiscounts({
+          ...itm,
+          grossTotalPrice: undefined,
+          discountEntries: undefined,
+          totalPrice: sourceGross,
+        });
+      }
+      return normalizeReceiptItemDiscounts({
+        ...itm,
+        grossTotalPrice: sourceGross,
+        discountEntries: remaining,
+      });
+    }
+    if (itm.id === targetItemId) {
+      const targetGross = getItemGrossTotal(itm);
+      const nextEntries = [...getItemDiscountEntries(itm), entryToMove];
+      return normalizeReceiptItemDiscounts({
+        ...itm,
+        grossTotalPrice: targetGross,
+        discountEntries: nextEntries,
+      });
+    }
+    return itm;
+  });
+}
+
+export function getReceiptItemsGrossSubtotal(receipt: Pick<Receipt, 'items'>): number {
+  return (receipt.items || []).reduce((sum, item) => sum + getItemGrossTotal(item), 0);
+}
+
+export function getReceiptItemsDiscountTotal(receipt: Pick<Receipt, 'items'>): number {
+  return (receipt.items || []).reduce((sum, item) => sum + getItemDiscountTotal(item), 0);
+}
+
+export interface ReceiptDiscountReconciliation {
+  itemsGrossSubtotal: number;
+  itemsDiscountTotal: number;
+  itemsNetSubtotal: number;
+  receiptChargesTotal: number;
+  receiptLevelDiscountTotal: number;
+  personalDiscountTotal: number;
+  totalAllDiscounts: number;
+  computedGrandTotal: number;
+  printedSubtotal?: number;
+  printedGrandTotal?: number;
+  subtotalDiff: number | null;
+  grandTotalDiff: number | null;
+  hasMismatch: boolean;
+}
+
+export function reconcileReceiptDiscounts(receipt: Receipt): ReceiptDiscountReconciliation {
+  const itemsGrossSubtotal = getReceiptItemsGrossSubtotal(receipt);
+  const itemsDiscountTotal = getReceiptItemsDiscountTotal(receipt);
+  const itemsNetSubtotal = (receipt.items || []).reduce(
+    (sum, item) => sum + getItemNetTotal(item),
+    0
+  );
+
+  const effectiveCharges = getReceiptEffectiveCharges(receipt);
+  const receiptChargesTotal = effectiveCharges
+    .filter((c) => !c.isInclusive && c.type === 'charge')
+    .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+  const receiptLevelDiscountTotal = effectiveCharges
+    .filter((c) => c.type === 'discount' || c.category === 'discount')
+    .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+  const personalDiscountTotal = Object.values(receipt.memberDiscounts || {}).reduce<number>(
+    (sum, v) => sum + Math.max(0, Number(v) || 0),
+    0
+  );
+
+  const computedGrandTotal = Math.max(
+    0,
+    itemsNetSubtotal + receiptChargesTotal - receiptLevelDiscountTotal - personalDiscountTotal
+  );
+
+  const printedSubtotal =
+    typeof receipt.printedSubtotal === 'number' &&
+    Number.isFinite(receipt.printedSubtotal) &&
+    receipt.printedSubtotal > 0
+      ? receipt.printedSubtotal
+      : undefined;
+  const printedGrandTotal =
+    typeof receipt.printedGrandTotal === 'number' &&
+    Number.isFinite(receipt.printedGrandTotal) &&
+    receipt.printedGrandTotal > 0
+      ? receipt.printedGrandTotal
+      : undefined;
+
+  let subtotalDiff: number | null = null;
+  if (printedSubtotal !== undefined) {
+    // Retail receipts (like AEON) may print either pre-discount gross subtotal or post-discount net subtotal
+    const diffVsNet = itemsNetSubtotal - printedSubtotal;
+    const diffVsGross = itemsGrossSubtotal - printedSubtotal;
+    subtotalDiff =
+      Math.abs(diffVsNet) <= Math.abs(diffVsGross) ? diffVsNet : diffVsGross;
+  }
+
+  const grandTotalDiff =
+    printedGrandTotal !== undefined ? computedGrandTotal - printedGrandTotal : null;
+
+  const hasMismatch =
+    (subtotalDiff !== null && Math.abs(subtotalDiff) > 5) ||
+    (grandTotalDiff !== null && Math.abs(grandTotalDiff) > 5);
+
+  return {
+    itemsGrossSubtotal,
+    itemsDiscountTotal,
+    itemsNetSubtotal,
+    receiptChargesTotal,
+    receiptLevelDiscountTotal,
+    personalDiscountTotal,
+    totalAllDiscounts: itemsDiscountTotal + receiptLevelDiscountTotal + personalDiscountTotal,
+    computedGrandTotal,
+    printedSubtotal,
+    printedGrandTotal,
+    subtotalDiff,
+    grandTotalDiff,
+    hasMismatch,
+  };
+}
 
 /**
  * Deterministically rounds an array of float numbers such that:
@@ -162,10 +423,14 @@ export function calculateReceiptBill(
     );
 
     const totalPortions = activeAllocations.reduce((sum, a) => sum + a.portions, 0);
+    const netItemTotal = getItemNetTotal(item);
+    const itemEntries = getItemDiscountEntries(item);
+    const hasItemDiscounts = itemEntries.length > 0;
+    const grossItemTotal = hasItemDiscounts ? getItemGrossTotal(item) : netItemTotal;
 
     if (totalPortions === 0) {
       unallocatedItemsCount++;
-      unallocatedAmount += item.totalPrice;
+      unallocatedAmount += netItemTotal;
       continue;
     }
 
@@ -173,9 +438,26 @@ export function calculateReceiptBill(
 
     for (const alloc of activeAllocations) {
       const portionRatio = alloc.portions / totalPortions;
-      const memberItemCost = item.totalPrice * portionRatio;
+      const memberItemCost = netItemTotal * portionRatio;
       const rawQty = portionRatio * (item.quantity || 1);
       const memberQuantity = Math.round(rawQty * 100) / 100;
+
+      let memberDiscountShares: MemberItemDiscountShare[] | undefined;
+      let memberItemDiscountSum = 0;
+      let memberGrossAmount: number | undefined;
+
+      if (hasItemDiscounts) {
+        memberGrossAmount = grossItemTotal * portionRatio;
+        memberDiscountShares = itemEntries.map((e) => ({
+          id: e.id,
+          name: e.name,
+          amount: e.amount * portionRatio,
+          ...(e.percentage != null ? { percentage: e.percentage } : {}),
+          ...(e.source ? { source: e.source } : {}),
+          ocrStatus: e.ocrStatus,
+        }));
+        memberItemDiscountSum = memberDiscountShares.reduce((s, e) => s + e.amount, 0);
+      }
 
       const memberBreakdown = breakdowns.get(alloc.memberId);
       if (memberBreakdown) {
@@ -184,6 +466,13 @@ export function calculateReceiptBill(
           itemName: item.name,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
+          ...(hasItemDiscounts
+            ? {
+                grossAmount: memberGrossAmount,
+                itemDiscountTotal: memberItemDiscountSum,
+                discountEntries: memberDiscountShares,
+              }
+            : {}),
           portions: alloc.portions,
           totalPortions,
           amount: memberItemCost,
@@ -191,6 +480,10 @@ export function calculateReceiptBill(
           memberQuantity,
         });
         memberBreakdown.itemSubtotal += memberItemCost;
+        if (hasItemDiscounts && memberItemDiscountSum > 0) {
+          memberBreakdown.itemDiscountTotal =
+            (memberBreakdown.itemDiscountTotal || 0) + memberItemDiscountSum;
+        }
       }
     }
   }
@@ -336,6 +629,7 @@ export function calculateSessionBill(
       isPayer,
       receiptBreakdowns: [],
       totalItemSubtotal: 0,
+      totalItemDiscount: 0,
       totalTax: 0,
       totalService: 0,
       totalDiscount: 0,
@@ -351,10 +645,12 @@ export function calculateSessionBill(
 
   let preGlobalGrandTotal = 0;
   let unallocatedItemsTotal = 0;
+  let sessionItemDiscountTotal = 0;
 
   // Process each receipt independently (preserving per-receipt calculations untouched)
   for (const receipt of receipts) {
     preGlobalGrandTotal += receipt.grandTotal || 0;
+    sessionItemDiscountTotal += getReceiptItemsDiscountTotal(receipt);
 
     const receiptResult = calculateReceiptBill(receipt, members);
     unallocatedItemsTotal += receiptResult.unallocatedItemsCount;
@@ -382,6 +678,8 @@ export function calculateSessionBill(
           consolidated.receiptBreakdowns.push(breakdown);
         }
         consolidated.totalItemSubtotal += breakdown.itemSubtotal;
+        consolidated.totalItemDiscount =
+          (consolidated.totalItemDiscount || 0) + (breakdown.itemDiscountTotal || 0);
         consolidated.totalTax += breakdown.taxShare;
         consolidated.totalService += breakdown.serviceShare;
         consolidated.receiptDiscountTotal =
@@ -499,6 +797,7 @@ export function calculateSessionBill(
   return {
     totalReceipts: receipts.length,
     preGlobalGrandTotal,
+    itemDiscountTotal: sessionItemDiscountTotal,
     receiptDiscountTotal,
     globalDiscount: appliedGlobalDiscountSession,
     totalDiscount,

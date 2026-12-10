@@ -340,6 +340,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     discount?: number;
     additionalFees?: number;
     grandTotal?: number;
+    printedSubtotal?: number;
+    printedGrandTotal?: number;
     fieldsToVerify?: string[];
     appliedInterpretations?: string[];
     unresolvedAmbiguities?: string[];
@@ -397,6 +399,12 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       discount,
       additionalFees,
       charges: payload.charges || [],
+      ...(typeof payload.printedSubtotal === 'number' && payload.printedSubtotal > 0
+        ? { printedSubtotal: payload.printedSubtotal }
+        : {}),
+      ...(typeof payload.printedGrandTotal === 'number' && payload.printedGrandTotal > 0
+        ? { printedGrandTotal: payload.printedGrandTotal }
+        : {}),
       userContext: userInstructions.trim() || undefined,
       ...(hasAiInterpretationData
         ? {
@@ -713,15 +721,38 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
         if (result.ok && result.data) {
           const data = result.data;
-          const items: ReceiptItem[] = (data.items || []).map((itm: any, index: number) => ({
-            id: `item_${Date.now()}_${index}`,
-            name: itm.name || `Item #${index + 1}`,
-            quantity: itm.quantity || 1,
-            unitPrice: itm.unitPrice || Math.round((itm.totalPrice || 0) / (itm.quantity || 1)),
-            totalPrice: itm.totalPrice || (itm.quantity || 1) * (itm.unitPrice || 0),
-            allocations: [],
-            confidence: itm.confidence || 'medium',
-          }));
+          const items: ReceiptItem[] = (data.items || []).map((itm: any, index: number) => {
+            const discountEntries = Array.isArray(itm.discountEntries) && itm.discountEntries.length > 0
+              ? itm.discountEntries.map((d: any, dIdx: number) => ({
+                  id: d.id || `disc_${Date.now()}_${index}_${dIdx}`,
+                  name: String(d.name || `Diskon #${dIdx + 1}`).trim(),
+                  amount: Math.max(0, Number(d.amount) || 0),
+                  ...(d.percentage !== undefined && d.percentage !== null ? { percentage: Number(d.percentage) } : {}),
+                  ...(d.source ? { source: String(d.source) } : {}),
+                  ocrStatus:
+                    d.ocrStatus === 'needs_verification' || d.ocrStatus === 'unclear'
+                      ? d.ocrStatus
+                      : 'identified',
+                }))
+              : undefined;
+            const qty = itm.quantity || 1;
+            const totalNet = Number(itm.totalPrice ?? (qty * (itm.unitPrice || 0))) || 0;
+            const grossVal =
+              typeof itm.grossTotalPrice === 'number' && itm.grossTotalPrice > 0
+                ? itm.grossTotalPrice
+                : undefined;
+            return {
+              id: `item_${Date.now()}_${index}`,
+              name: itm.name || `Item #${index + 1}`,
+              quantity: qty,
+              unitPrice: itm.unitPrice || Math.round((grossVal || totalNet) / qty),
+              ...(grossVal !== undefined ? { grossTotalPrice: grossVal } : {}),
+              ...(discountEntries ? { discountEntries } : {}),
+              totalPrice: totalNet,
+              allocations: [],
+              confidence: itm.confidence || 'medium',
+            };
+          });
 
           if (
             items.length === 0 &&
@@ -753,6 +784,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               discount: data.discount,
               additionalFees: data.additionalFees,
               grandTotal: data.grandTotal,
+              printedSubtotal: data.printedSubtotal,
+              printedGrandTotal: data.printedGrandTotal,
               fieldsToVerify: data.fieldsToVerify,
               appliedInterpretations: data.appliedInterpretations,
               unresolvedAmbiguities: data.unresolvedAmbiguities,

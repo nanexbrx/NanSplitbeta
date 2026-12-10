@@ -129,15 +129,43 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
                 const qtyText = formatMemberQuantity(
                   i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
                 );
+                const hasItemDiscounts = Array.isArray(i.discountEntries) && i.discountEntries.length > 0;
+                if (!hasItemDiscounts) {
+                  return (
+                    <div key={i.itemId} className="flex justify-between items-start text-slate-700 pl-2">
+                      <span className="pr-2">
+                        <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                        {i.itemName}
+                      </span>
+                      <span className="font-semibold text-slate-800 shrink-0">
+                        {formatCurrency(i.amount, currency)}
+                      </span>
+                    </div>
+                  );
+                }
                 return (
-                  <div key={i.itemId} className="flex justify-between items-start text-slate-700 pl-2">
-                    <span className="pr-2">
-                      <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                      {i.itemName}
-                    </span>
-                    <span className="font-semibold text-slate-800 shrink-0">
-                      {formatCurrency(i.amount, currency)}
-                    </span>
+                  <div key={i.itemId} className="space-y-0.5 pl-2">
+                    <div className="flex justify-between items-start text-slate-700">
+                      <span className="pr-2">
+                        <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                        {i.itemName}
+                      </span>
+                      <span className="font-medium text-slate-500 shrink-0">
+                        {formatCurrency(i.grossAmount ?? i.amount, currency)}
+                      </span>
+                    </div>
+                    <div className="pl-3 space-y-0.5 text-[11px]">
+                      {i.discountEntries!.map((de, dIdx) => (
+                        <div key={`${i.itemId}_disc_${dIdx}`} className="flex justify-between text-emerald-700">
+                          <span>{de.name}</span>
+                          <span>−{formatCurrency(de.amount, currency)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between font-semibold text-slate-900">
+                        <span>Harga setelah diskon</span>
+                        <span>{formatCurrency(i.amount, currency)}</span>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
@@ -459,15 +487,43 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
                 const qtyText = formatMemberQuantity(
                   i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
                 );
-                return (
-                  <div key={iIdx} className="flex justify-between items-start text-xs gap-2">
-                    <div className="min-w-0">
-                      <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                      <span className="font-medium text-slate-800">{i.itemName}</span>
+                const hasItemDiscounts = Array.isArray(i.discountEntries) && i.discountEntries.length > 0;
+                if (!hasItemDiscounts) {
+                  return (
+                    <div key={iIdx} className="flex justify-between items-start text-xs gap-2">
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                        <span className="font-medium text-slate-800">{i.itemName}</span>
+                      </div>
+                      <span className="font-semibold text-slate-900 shrink-0">
+                        {formatCurrency(i.amount, currency)}
+                      </span>
                     </div>
-                    <span className="font-semibold text-slate-900 shrink-0">
-                      {formatCurrency(i.amount, currency)}
-                    </span>
+                  );
+                }
+                return (
+                  <div key={iIdx} className="space-y-0.5 text-xs">
+                    <div className="flex justify-between items-start gap-2">
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                        <span className="font-medium text-slate-800">{i.itemName}</span>
+                      </div>
+                      <span className="font-medium text-slate-500 shrink-0">
+                        {formatCurrency(i.grossAmount ?? i.amount, currency)}
+                      </span>
+                    </div>
+                    <div className="pl-3 space-y-0.5 text-[11px]">
+                      {i.discountEntries!.map((de, dIdx) => (
+                        <div key={`${iIdx}_disc_${dIdx}`} className="flex justify-between text-emerald-700">
+                          <span>{de.name}</span>
+                          <span>−{formatCurrency(de.amount, currency)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between font-semibold text-slate-900">
+                        <span>Harga setelah diskon</span>
+                        <span>{formatCurrency(i.amount, currency)}</span>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
@@ -575,6 +631,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
   const hostQrisPayload = includeQris
     ? (session.merchantQrisPayload || StorageService.getDefaultQris())
     : undefined;
+  const resolvedItemDisc = memberBills.reduce((s, m) => s + (m.totalItemDiscount || 0), 0);
   const resolvedGlobalDisc =
     globalDiscount !== undefined
       ? globalDiscount
@@ -585,7 +642,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
       ? receiptDiscountTotal
       : memberBills.reduce((s, m) => s + (m.receiptDiscountTotal || 0), 0);
   const resolvedTotalDisc =
-    totalDiscount !== undefined ? totalDiscount : resolvedReceiptDisc + resolvedGlobalDisc;
+    totalDiscount !== undefined ? totalDiscount : resolvedItemDisc + resolvedReceiptDisc + resolvedGlobalDisc;
 
   return (
     <div
@@ -648,8 +705,13 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
             </div>
           </div>
         </div>
-        {(resolvedGlobalDisc > 0 || resolvedTotalDisc > 0) && (
+        {(resolvedGlobalDisc > 0 || resolvedTotalDisc > 0 || resolvedItemDisc > 0) && (
           <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3 flex-wrap text-[11px] text-slate-300">
+            {resolvedItemDisc > 0 && (
+              <span>
+                Diskon Item: <strong className="text-emerald-300">-{formatCurrency(resolvedItemDisc, currency)}</strong>
+              </span>
+            )}
             <span>
               Diskon Struk: <strong className="text-emerald-300">-{formatCurrency(resolvedReceiptDisc, currency)}</strong>
             </span>

@@ -1,4 +1,12 @@
-import { calculateReceiptBill, calculateSessionBill, getReceiptEffectiveCharges } from '../services/calculationEngine';
+import {
+  calculateReceiptBill,
+  calculateSessionBill,
+  getItemDiscountEntries,
+  getItemDiscountTotal,
+  getItemGrossTotal,
+  moveReceiptItemDiscount,
+  reconcileReceiptDiscounts,
+} from '../services/calculationEngine';
 import { findTag, parseTLV, SAMPLE_MERCHANT_QRIS } from '../services/qrisEngine';
 import { BillSession, Member, Receipt, ReceiptCharge } from '../types';
 
@@ -879,6 +887,155 @@ assert(tc17Calc.globalDiscount === 40000, 'TC17: Sum of clamped per-person disco
 assert(tc17Calc.grandTotal === 50000 && tc17Calc.allocatedGrandTotal === 50000, 'TC17: grandTotal equals allocated sum 50.000');
 assert(tc17Calc.isReconciled === true && tc17Calc.discrepancy === 0, 'TC17: Reconciled cleanly with 0 discrepancy');
 
+// TEST CASE 18: 0, 1, 2 (AEON), and >2 item discounts on receipt calculation
+console.log('\n--- Test Case 18: 0, 1, 2 (AEON) & 3 Item Discounts ---');
+const tc18Receipt: Receipt = {
+  id: 'tc18_aeon',
+  name: 'AEON Mall',
+  merchantName: 'AEON BSD',
+  date: '2026-12-09',
+  currency: 'IDR',
+  subtotal: 212900, // 65.000 (0 disc) + 77.900 (2 disc) + 70.000 (3 disc)
+  tax: 0,
+  serviceCharge: 0,
+  discount: 0,
+  additionalFees: 0,
+  charges: [],
+  grandTotal: 212900,
+  feeDistribution: 'proportional',
+  discountDistribution: 'proportional',
+  items: [
+    {
+      id: 'i18_zero',
+      name: 'Beras Japonica 2kg',
+      quantity: 1,
+      unitPrice: 65000,
+      totalPrice: 65000,
+      allocations: [{ memberId: 'm1', portions: 1 }],
+    },
+    {
+      id: 'i18_aeon',
+      name: 'MH PL LP HB 10',
+      quantity: 2,
+      unitPrice: 55000,
+      grossTotalPrice: 110000,
+      totalPrice: 77900,
+      discountEntries: [
+        { id: 'd_promo', name: 'Item Promo', amount: 28000, source: 'promo', ocrStatus: 'identified' },
+        { id: 'd_card', name: 'AEON Card Discount', amount: 4100, percentage: 5, source: 'card', ocrStatus: 'identified' },
+      ],
+      allocations: [{ memberId: 'm2', portions: 1 }],
+    },
+    {
+      id: 'i18_triple',
+      name: 'Wagyu Slice 500g',
+      quantity: 1,
+      unitPrice: 100000,
+      grossTotalPrice: 100000,
+      totalPrice: 70000,
+      discountEntries: [
+        { id: 'd_1', name: 'Item Promo', amount: 15000, source: 'promo', ocrStatus: 'identified' },
+        { id: 'd_2', name: 'Member Discount', amount: 10000, source: 'member', ocrStatus: 'identified' },
+        { id: 'd_3', name: 'Voucher Discount', amount: 5000, source: 'voucher', ocrStatus: 'identified' },
+      ],
+      allocations: [{ memberId: 'm3', portions: 1 }],
+    },
+  ],
+};
+
+assert(getItemDiscountEntries(tc18Receipt.items[0]).length === 0, 'TC18: 0-discount item has empty discountEntries');
+assert(getItemDiscountTotal(tc18Receipt.items[0]) === 0, 'TC18: 0-discount item total is 0');
+assert(getItemGrossTotal(tc18Receipt.items[1]) === 110000, 'TC18: AEON item gross is 110.000');
+assert(getItemDiscountTotal(tc18Receipt.items[1]) === 32100, 'TC18: AEON item discount sum is 32.100');
+assert(getItemDiscountTotal(tc18Receipt.items[2]) === 30000, 'TC18: 3-discount item discount sum is 30.000');
+
+const tc18Calc = calculateReceiptBill(tc18Receipt, [members[0], members[1], members[2]]);
+assert(tc18Calc.breakdowns.get('m1')!.items[0].discountEntries === undefined, 'TC18: 0-discount breakdown omits discountEntries');
+assert(tc18Calc.breakdowns.get('m1')!.netTotal === 65000, 'TC18: Adnan net is 65.000');
+assert(tc18Calc.breakdowns.get('m2')!.netTotal === 77900, 'TC18: Budi AEON net is 77.900');
+assert(tc18Calc.breakdowns.get('m2')!.itemDiscountTotal === 32100, 'TC18: Budi itemDiscountTotal is 32.100');
+assert(tc18Calc.breakdowns.get('m3')!.netTotal === 70000, 'TC18: Citra 3-discount net is 70.000');
+assert(tc18Calc.breakdowns.get('m3')!.items[0].discountEntries?.length === 3, 'TC18: Citra breakdown keeps all 3 discount entries');
+assert(tc18Calc.membersAllocatedSum === 212900, 'TC18: Total allocated matches 212.900');
+
+// TEST CASE 19: Shared multi-discount item + Hamilton-Hare + receipt & global discount (zero double-subtraction)
+console.log('\n--- Test Case 19: Shared Multi-Discount Item + Combined Receipt/Member/Global Discounts ---');
+const tc19Receipt: Receipt = {
+  id: 'tc19_shared',
+  name: 'AEON Shared',
+  merchantName: 'AEON',
+  date: '2026-12-09',
+  currency: 'IDR',
+  subtotal: 77900,
+  tax: 0,
+  serviceCharge: 0,
+  discount: 7900, // Additional receipt-level voucher discount
+  additionalFees: 0,
+  charges: [
+    { id: 'c19_d', name: 'Bank Cashback Struk', category: 'discount', type: 'discount', amount: 7900, distributionMethod: 'proportional' },
+  ],
+  memberDiscounts: { m1: 2000 }, // Personal discount for Adnan
+  grandTotal: 68000, // 77.900 - 7.900 - 2.000
+  feeDistribution: 'proportional',
+  discountDistribution: 'proportional',
+  items: [
+    {
+      id: 'i19_shared',
+      name: 'MH PL LP HB 10 (Patungan 1:2:1)',
+      quantity: 2,
+      unitPrice: 55000,
+      grossTotalPrice: 110000,
+      totalPrice: 77900,
+      discountEntries: [
+        { id: 'd19_1', name: 'Item Promo', amount: 28000, source: 'promo', ocrStatus: 'identified' },
+        { id: 'd19_2', name: 'AEON Card Discount', amount: 4100, source: 'card', ocrStatus: 'identified' },
+      ],
+      allocations: [
+        { memberId: 'm1', portions: 1 },
+        { memberId: 'm2', portions: 2 },
+        { memberId: 'm3', portions: 1 },
+      ],
+    },
+  ],
+};
+const tc19Session: BillSession = {
+  id: 'sess_tc19',
+  name: 'Combined Discounts Session',
+  currency: 'IDR',
+  date: '2026-12-09',
+  members: [members[0], members[1], members[2]],
+  receipts: [tc19Receipt],
+  globalDiscount: 8000,
+  paymentStatuses: {},
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+const tc19Calc = calculateSessionBill(tc19Session, { skipQris: true });
+assert(tc19Calc.itemDiscountTotal === 32100, 'TC19: Session itemDiscountTotal is 32.100');
+assert(tc19Calc.receiptDiscountTotal === 9900, 'TC19: Receipt + personal discount stays 9.900 (no double-count of item discount)');
+assert(tc19Calc.globalDiscount === 8000, 'TC19: Global discount is 8.000');
+assert(tc19Calc.grandTotal === 60000, 'TC19: Final grandTotal is exact 60.000');
+assert(tc19Calc.allocatedGrandTotal === 60000 && tc19Calc.discrepancy === 0, 'TC19: Zero discrepancy after shared split + all discount tiers');
+const sumProratedItemDisc = tc19Calc.members.reduce((s, m) => s + (m.totalItemDiscount || 0), 0);
+assert(sumProratedItemDisc === 32100, `TC19: Prorated member itemDiscountTotal sums to exact 32.100, got ${sumProratedItemDisc}`);
+
+// TEST CASE 20: Move discount entry between items & printed-total mismatch detection without auto-mutating printed values
+console.log('\n--- Test Case 20: Move Discount Entry & Reconciliation Mismatch ---');
+const movedItems = moveReceiptItemDiscount(tc18Receipt.items, 'i18_aeon', 'd_card', 'i18_zero');
+assert(getItemDiscountTotal(movedItems[1]) === 28000 && movedItems[1].totalPrice === 82000, 'TC20: Source item after moving card discount has net 82.000');
+assert(getItemDiscountTotal(movedItems[0]) === 4100 && movedItems[0].totalPrice === 60900, 'TC20: Target item after receiving card discount has net 60.900');
+
+const mismatchedReceipt: Receipt = {
+  ...tc18Receipt,
+  printedSubtotal: 250000,
+  printedGrandTotal: 225000,
+};
+const recon = reconcileReceiptDiscounts(mismatchedReceipt);
+assert(recon.hasMismatch === true, 'TC20: Reconciliation detects printed vs computed mismatch');
+assert(recon.itemsNetSubtotal === 212900, 'TC20: Reconciliation computes exact net subtotal 212.900');
+assert(recon.printedGrandTotal === 225000, 'TC20: Printed grand total preserved untouched');
+assert(mismatchedReceipt.printedGrandTotal === 225000 && mismatchedReceipt.printedSubtotal === 250000, 'TC20: Source printed totals never silently overwritten');
+
 console.log('\n======================================================');
-console.log('✅ ALL 17 TEST CASES PASSED WITH 100% SUCCESS!');
+console.log('✅ ALL 20 TEST CASES PASSED WITH 100% SUCCESS!');
 console.log('======================================================\n');

@@ -41,7 +41,15 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
         const qtyText = formatMemberQuantity(
           item.memberQuantity ?? ((item.portions / (item.totalPortions || 1)) * (item.quantity || 1))
         );
-        text += `• ${qtyText} ${item.itemName}: ${formatCurrency(item.amount, currency)}\n`;
+        if (Array.isArray(item.discountEntries) && item.discountEntries.length > 0) {
+          text += `• ${qtyText} ${item.itemName} — ${formatCurrency(item.grossAmount ?? item.amount, currency)}\n`;
+          for (const de of item.discountEntries) {
+            text += `  ${de.name} −${formatCurrency(de.amount, currency)}\n`;
+          }
+          text += `  Harga setelah diskon ${formatCurrency(item.amount, currency)}\n`;
+        } else {
+          text += `• ${qtyText} ${item.itemName}: ${formatCurrency(item.amount, currency)}\n`;
+        }
       }
       if (breakdown.taxShare > 0) {
         text += `• Pajak: ${formatCurrency(breakdown.taxShare, currency)}\n`;
@@ -294,13 +302,41 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
                     const qtyText = formatMemberQuantity(
                       i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
                     );
+                    const hasItemDiscounts = Array.isArray(i.discountEntries) && i.discountEntries.length > 0;
+                    if (!hasItemDiscounts) {
+                      return (
+                        <div key={i.itemId} className="flex justify-between gap-2">
+                          <span className="truncate text-slate-700">
+                            <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                            {i.itemName}
+                          </span>
+                          <span className="font-bold shrink-0">{formatCurrency(i.amount, currency)}</span>
+                        </div>
+                      );
+                    }
                     return (
-                      <div key={i.itemId} className="flex justify-between gap-2">
-                        <span className="truncate text-slate-700">
-                          <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                          {i.itemName}
-                        </span>
-                        <span className="font-bold shrink-0">{formatCurrency(i.amount, currency)}</span>
+                      <div key={i.itemId} className="space-y-0.5">
+                        <div className="flex justify-between gap-2">
+                          <span className="truncate text-slate-700">
+                            <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                            {i.itemName}
+                          </span>
+                          <span className="text-slate-500 shrink-0">
+                            {formatCurrency(i.grossAmount ?? i.amount, currency)}
+                          </span>
+                        </div>
+                        <div className="pl-3 space-y-0.5 text-[11px]">
+                          {i.discountEntries!.map((de, dIdx) => (
+                            <div key={`${i.itemId}_disc_${dIdx}`} className="flex justify-between text-emerald-700">
+                              <span>{de.name}</span>
+                              <span>−{formatCurrency(de.amount, currency)}</span>
+                            </div>
+                          ))}
+                          <div className="flex justify-between font-bold text-slate-900">
+                            <span>Harga setelah diskon</span>
+                            <span>{formatCurrency(i.amount, currency)}</span>
+                          </div>
+                        </div>
                       </div>
                     );
                   })}

@@ -1827,8 +1827,16 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                   </div>
 
-                  {((hub.globalDiscount || 0) > 0 || (hub.totalDiscount || 0) > 0) && (
+                  {((hub.globalDiscount || 0) > 0 || (hub.totalDiscount || 0) > 0 || (hub.itemDiscountTotal || 0) > 0) && (
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4 flex-wrap text-xs text-slate-600">
+                      {(hub.itemDiscountTotal || 0) > 0 && (
+                        <span>
+                          Diskon Item:{' '}
+                          <strong className="font-mono tabular-nums text-emerald-700">
+                            -{formatCurrency(hub.itemDiscountTotal || 0, hub.currency || 'IDR')}
+                          </strong>
+                        </span>
+                      )}
                       <span>
                         Diskon Struk:{' '}
                         <strong className="font-mono tabular-nums text-emerald-700">
@@ -1894,27 +1902,71 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                     </span>
                                   </div>
                                   <div className="space-y-1">
-                                    {safeItems.map((it) => (
-                                      <div
-                                        key={it.itemId}
-                                        className="flex justify-between gap-2 text-slate-700"
-                                      >
-                                        <span>
-                                          <strong className="text-slate-900 mr-1">
-                                            {it.memberQuantity ?? it.quantity ?? 1}x
-                                          </strong>
-                                          {it.itemName}
-                                          {it.isShared ? (
-                                            <span className="text-[10px] text-indigo-600 ml-1">
-                                              (patungan)
+                                    {safeItems.map((it) => {
+                                      const hasItemDiscounts = Array.isArray(it.discountEntries) && it.discountEntries.length > 0;
+                                      if (!hasItemDiscounts) {
+                                        return (
+                                          <div
+                                            key={it.itemId}
+                                            className="flex justify-between gap-2 text-slate-700"
+                                          >
+                                            <span>
+                                              <strong className="text-slate-900 mr-1">
+                                                {it.memberQuantity ?? it.quantity ?? 1}x
+                                              </strong>
+                                              {it.itemName}
+                                              {it.isShared ? (
+                                                <span className="text-[10px] text-indigo-600 ml-1">
+                                                  (patungan)
+                                                </span>
+                                              ) : null}
                                             </span>
-                                          ) : null}
-                                        </span>
-                                        <span className="font-mono font-semibold tabular-nums shrink-0">
-                                          {formatCurrency(it.amount ?? 0, hub.currency || 'IDR')}
-                                        </span>
-                                      </div>
-                                    ))}
+                                            <span className="font-mono font-semibold tabular-nums shrink-0">
+                                              {formatCurrency(it.amount ?? 0, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                        );
+                                      }
+                                      return (
+                                        <div key={it.itemId} className="space-y-0.5 py-0.5 text-slate-700">
+                                          <div className="flex justify-between gap-2">
+                                            <span>
+                                              <strong className="text-slate-900 mr-1">
+                                                {it.memberQuantity ?? it.quantity ?? 1}x
+                                              </strong>
+                                              {it.itemName}
+                                              {it.isShared ? (
+                                                <span className="text-[10px] text-indigo-600 ml-1">
+                                                  (patungan)
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                            <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                                              {formatCurrency(it.grossAmount ?? it.amount ?? 0, hub.currency || 'IDR')}
+                                            </span>
+                                          </div>
+                                          <div className="pl-3 space-y-0.5 text-[11px]">
+                                            {it.discountEntries!.map((de, dIdx) => (
+                                              <div
+                                                key={`${it.itemId}_disc_${dIdx}`}
+                                                className="flex justify-between gap-2 text-emerald-700"
+                                              >
+                                                <span>{de.name}</span>
+                                                <span className="font-mono tabular-nums shrink-0">
+                                                  −{formatCurrency(de.amount ?? 0, hub.currency || 'IDR')}
+                                                </span>
+                                              </div>
+                                            ))}
+                                            <div className="flex justify-between gap-2 font-semibold text-slate-900">
+                                              <span>Harga setelah diskon</span>
+                                              <span className="font-mono tabular-nums shrink-0">
+                                                {formatCurrency(it.amount ?? 0, hub.currency || 'IDR')}
+                                              </span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
                                     {(b.taxShare ?? 0) > 0 && (
                                       <div className="flex justify-between text-slate-500">
                                         <span>Pajak</span>
@@ -1941,7 +1993,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                     )}
                                     {(b.totalDiscount ?? 0) > 0 && (
                                       <div className="flex justify-between text-emerald-700 font-semibold">
-                                        <span>Diskon</span>
+                                        <span>Diskon Struk / Pribadi</span>
                                         <span className="font-mono tabular-nums">
                                           -{formatCurrency(b.totalDiscount, hub.currency || 'IDR')}
                                         </span>

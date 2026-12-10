@@ -1,6 +1,7 @@
 import React, { useState, Suspense, lazy } from 'react';
 import { Check, Users, UserCheck, AlertTriangle, ArrowRight, ArrowLeft, Plus, Sparkles, Sliders, FileText } from 'lucide-react';
 import { BillSession, Member, Receipt, ReceiptItem, ItemAllocation } from '../types';
+import { getItemDiscountEntries, getItemGrossTotal } from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
 
 const ReceiptPhotoModal = lazy(() =>
@@ -201,6 +202,9 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
           const isAssigned = totalPortions > 0;
           const isShared = allocs.length > 1;
           const isCustom = customModeItems[item.id] || allocs.some((a) => a.portions > 1);
+          const itemDiscounts = getItemDiscountEntries(item);
+          const hasItemDiscounts = itemDiscounts.length > 0;
+          const itemGross = hasItemDiscounts ? getItemGrossTotal(item) : item.totalPrice;
 
           return (
             <div
@@ -225,8 +229,8 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                 </div>
 
                 <div className="text-right shrink-0">
-                  <div className="text-base font-extrabold text-slate-900">
-                    {formatCurrency(item.totalPrice, receipt.currency)}
+                  <div className={`font-extrabold text-slate-900 ${hasItemDiscounts ? 'text-sm text-slate-500 line-through' : 'text-base'}`}>
+                    {formatCurrency(itemGross, receipt.currency)}
                   </div>
                   {isAssigned ? (
                     <span className="text-[11px] font-semibold text-emerald-600">
@@ -243,6 +247,33 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                   )}
                 </div>
               </div>
+
+              {hasItemDiscounts && (
+                <div className="bg-emerald-50/60 border border-emerald-200/70 rounded-lg px-3 py-2 space-y-1 text-xs">
+                  {itemDiscounts.map((de) => (
+                    <div key={de.id} className="flex items-center justify-between gap-2 text-emerald-800">
+                      <span className="truncate flex items-center gap-1.5">
+                        <span>{de.name}</span>
+                        {de.percentage !== undefined && de.percentage !== null && (
+                          <span className="text-[10px] text-emerald-700 font-semibold">({de.percentage}%)</span>
+                        )}
+                        {de.ocrStatus !== 'identified' && (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold">
+                            {de.ocrStatus === 'unclear' ? 'Belum Jelas' : 'Verifikasi'}
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-semibold text-rose-700 shrink-0">
+                        −{formatCurrency(de.amount, receipt.currency)}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-emerald-200/70 font-bold text-slate-900">
+                    <span>Harga setelah diskon</span>
+                    <span className="text-indigo-700">{formatCurrency(item.totalPrice, receipt.currency)}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Members Selection Bar - FAST 1-TAP */}
               <div className="pt-1">

@@ -1553,19 +1553,55 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                       {formatCurrency(b.netTotal ?? 0, currency)}
                                     </span>
                                   </div>
-                                  {(b.items || []).map((it) => (
-                                    <div key={it.itemId} className="flex justify-between gap-2 text-slate-600">
-                                      <span>
-                                        <strong className="text-slate-800 mr-1">
-                                          {it.memberQuantity ?? it.quantity ?? 1}x
-                                        </strong>
-                                        {it.itemName}
-                                      </span>
-                                      <span className="font-mono font-semibold tabular-nums shrink-0">
-                                        {formatCurrency(it.amount ?? 0, currency)}
-                                      </span>
-                                    </div>
-                                  ))}
+                                  {(b.items || []).map((it) => {
+                                    const hasItemDiscounts = Array.isArray(it.discountEntries) && it.discountEntries.length > 0;
+                                    if (!hasItemDiscounts) {
+                                      return (
+                                        <div key={it.itemId} className="flex justify-between gap-2 text-slate-600">
+                                          <span>
+                                            <strong className="text-slate-800 mr-1">
+                                              {it.memberQuantity ?? it.quantity ?? 1}x
+                                            </strong>
+                                            {it.itemName}
+                                          </span>
+                                          <span className="font-mono font-semibold tabular-nums shrink-0">
+                                            {formatCurrency(it.amount ?? 0, currency)}
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+                                    return (
+                                      <div key={it.itemId} className="space-y-0.5 py-0.5 text-slate-600">
+                                        <div className="flex justify-between gap-2">
+                                          <span>
+                                            <strong className="text-slate-800 mr-1">
+                                              {it.memberQuantity ?? it.quantity ?? 1}x
+                                            </strong>
+                                            {it.itemName}
+                                          </span>
+                                          <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                                            {formatCurrency(it.grossAmount ?? it.amount ?? 0, currency)}
+                                          </span>
+                                        </div>
+                                        <div className="pl-3 space-y-0.5 text-[11px]">
+                                          {it.discountEntries!.map((de, dIdx) => (
+                                            <div key={`${it.itemId}_disc_${dIdx}`} className="flex justify-between gap-2 text-emerald-700">
+                                              <span>{de.name}</span>
+                                              <span className="font-mono tabular-nums shrink-0">
+                                                −{formatCurrency(de.amount ?? 0, currency)}
+                                              </span>
+                                            </div>
+                                          ))}
+                                          <div className="flex justify-between gap-2 font-semibold text-slate-900">
+                                            <span>Harga setelah diskon</span>
+                                            <span className="font-mono tabular-nums shrink-0">
+                                              {formatCurrency(it.amount ?? 0, currency)}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
                                   {(b.taxShare ?? 0) > 0 && (
                                     <div className="flex justify-between text-slate-500">
                                       <span>Pajak</span>

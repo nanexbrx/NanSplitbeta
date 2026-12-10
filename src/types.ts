@@ -12,12 +12,35 @@ export interface ItemAllocation {
   portions: number; // For equal split, portions = 1; for custom split, e.g. 2, 3, etc.
 }
 
+export type ItemDiscountOcrStatus = 'identified' | 'needs_verification' | 'unclear';
+
+export type ItemDiscountSource =
+  | 'item_promo'
+  | 'aeon_card'
+  | 'member_card'
+  | 'bank_promo'
+  | 'voucher'
+  | 'merchant_promo'
+  | 'other'
+  | string;
+
+export interface ItemDiscountEntry {
+  id: string;
+  name: string;
+  amount: number; // Positive discount nominal deducted from this line item
+  percentage?: number | null;
+  source?: ItemDiscountSource | null;
+  ocrStatus: ItemDiscountOcrStatus;
+}
+
 export interface ReceiptItem {
   id: string;
   name: string;
   quantity: number;
   unitPrice: number;
-  totalPrice: number;
+  grossTotalPrice?: number; // Line item subtotal before item-level discounts
+  totalPrice: number; // Net item subtotal after item-level discounts
+  discountEntries?: ItemDiscountEntry[];
   allocations: ItemAllocation[];
   confidence?: 'high' | 'medium' | 'low';
 }
@@ -74,6 +97,8 @@ export interface Receipt {
   // Contextual OCR processing info
   userContext?: string;
   aiInterpretations?: ReceiptAiInterpretations;
+  printedSubtotal?: number;
+  printedGrandTotal?: number;
   grandTotal: number;
   feeDistribution: FeeDistributionMethod;
   discountDistribution: FeeDistributionMethod;
@@ -186,6 +211,7 @@ export interface PublicPaymentHubSummary {
   date: string;
   currency: string;
   preGlobalGrandTotal?: number;
+  itemDiscountTotal?: number;
   receiptDiscountTotal?: number;
   globalDiscount?: number;
   totalDiscount?: number;
@@ -220,6 +246,7 @@ export interface PublicMemberPaymentDetail {
   qrisOptions?: PublicMemberQrisOption[];
   receiptBreakdowns: MemberReceiptBreakdown[];
   totalItemSubtotal: number;
+  totalItemDiscount?: number;
   totalTax: number;
   totalService: number;
   totalDiscount: number;
@@ -516,6 +543,15 @@ export interface MemberChargeShare {
   isInclusive?: boolean;
 }
 
+export interface MemberItemDiscountShare {
+  id?: string;
+  name: string;
+  amount: number;
+  percentage?: number | null;
+  source?: ItemDiscountSource | null;
+  ocrStatus?: ItemDiscountOcrStatus;
+}
+
 export interface MemberReceiptBreakdown {
   receiptId: string;
   receiptName: string;
@@ -525,6 +561,9 @@ export interface MemberReceiptBreakdown {
     itemName: string;
     quantity: number;
     unitPrice: number;
+    grossAmount?: number;
+    itemDiscountTotal?: number;
+    discountEntries?: MemberItemDiscountShare[];
     portions: number;
     totalPortions: number;
     amount: number;
@@ -532,6 +571,7 @@ export interface MemberReceiptBreakdown {
     memberQuantity?: number;
   }[];
   itemSubtotal: number;
+  itemDiscountTotal?: number;
   taxShare: number;
   serviceShare: number;
   discountShare: number;
@@ -550,6 +590,7 @@ export interface MemberConsolidatedBill {
   isPayer?: boolean;
   receiptBreakdowns: MemberReceiptBreakdown[];
   totalItemSubtotal: number;
+  totalItemDiscount?: number;
   totalTax: number;
   totalService: number;
   totalDiscount: number;
@@ -577,6 +618,7 @@ export interface ReceiptCalculationResult {
 export interface SessionCalculationResult {
   totalReceipts: number;
   preGlobalGrandTotal?: number;
+  itemDiscountTotal?: number;
   receiptDiscountTotal?: number;
   globalDiscount?: number;
   totalDiscount?: number;

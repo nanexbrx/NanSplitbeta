@@ -1141,6 +1141,11 @@ export function parsePublicHubSummaryFromRestFields(
     raw.preGlobalGrandTotal >= 0
       ? { preGlobalGrandTotal: raw.preGlobalGrandTotal }
       : {}),
+    ...(typeof raw.itemDiscountTotal === 'number' &&
+    Number.isFinite(raw.itemDiscountTotal) &&
+    raw.itemDiscountTotal >= 0
+      ? { itemDiscountTotal: raw.itemDiscountTotal }
+      : {}),
     ...(typeof raw.receiptDiscountTotal === 'number' &&
     Number.isFinite(raw.receiptDiscountTotal) &&
     raw.receiptDiscountTotal >= 0
@@ -1241,6 +1246,11 @@ export function parseMemberDetailFromRestFields(
         : 0,
     totalTax: typeof raw.totalTax === 'number' && Number.isFinite(raw.totalTax) ? raw.totalTax : 0,
     totalService: typeof raw.totalService === 'number' && Number.isFinite(raw.totalService) ? raw.totalService : 0,
+    ...(typeof raw.totalItemDiscount === 'number' &&
+    Number.isFinite(raw.totalItemDiscount) &&
+    raw.totalItemDiscount >= 0
+      ? { totalItemDiscount: raw.totalItemDiscount }
+      : {}),
     totalDiscount:
       typeof raw.totalDiscount === 'number' && Number.isFinite(raw.totalDiscount) ? raw.totalDiscount : 0,
     totalFees: typeof raw.totalFees === 'number' && Number.isFinite(raw.totalFees) ? raw.totalFees : 0,
@@ -3105,6 +3115,7 @@ export function diagnosePaymentHubCreateRules(
     'qrisMerchantName',
     'qrisOptions',
     'preGlobalGrandTotal',
+    'itemDiscountTotal',
     'receiptDiscountTotal',
     'globalDiscount',
     'totalDiscount',
@@ -3216,6 +3227,14 @@ export function diagnosePaymentHubCreateRules(
       validator: 'isValidPaymentHub.preGlobalGrandTotal',
       path: 'hubSummary.preGlobalGrandTotal',
       reason: `preGlobalGrandTotal harus number >= 0 (${String(hubSummary?.preGlobalGrandTotal)})`,
+    });
+  }
+  if (!isOptNonNegNum(hubSummary?.itemDiscountTotal)) {
+    push({
+      target: 'hubSummary',
+      validator: 'isValidPaymentHub.itemDiscountTotal',
+      path: 'hubSummary.itemDiscountTotal',
+      reason: `itemDiscountTotal harus number >= 0 (${String(hubSummary?.itemDiscountTotal)})`,
     });
   }
   if (!isOptNonNegNum(hubSummary?.receiptDiscountTotal)) {
@@ -3651,6 +3670,7 @@ export function diagnosePaymentHubCreateRules(
     'totalItemSubtotal',
     'totalTax',
     'totalService',
+    'totalItemDiscount',
     'totalDiscount',
     'totalFees',
     'preGlobalTotal',
@@ -3661,9 +3681,9 @@ export function diagnosePaymentHubCreateRules(
     'itemSubtotal', 'taxShare', 'serviceShare', 'discountShare',
     'totalDiscount', 'feeShare', 'netTotal',
   ];
-  const rbAllowed = [...rbReq, 'personalDiscount', 'chargeShares'];
+  const rbAllowed = [...rbReq, 'personalDiscount', 'itemDiscountTotal', 'chargeShares'];
   const biReq = ['itemId', 'itemName', 'quantity', 'unitPrice', 'portions', 'totalPortions', 'amount', 'isShared'];
-  const biAllowed = [...biReq, 'memberQuantity'];
+  const biAllowed = [...biReq, 'memberQuantity', 'grossAmount', 'itemDiscountTotal', 'discountEntries'];
 
   for (let i = 0; i < (memberDetails || []).length; i++) {
     const d = memberDetails[i];
@@ -3728,6 +3748,7 @@ export function diagnosePaymentHubCreateRules(
       !isOptNum(d.totalItemSubtotal) ||
       !isOptNum(d.totalTax) ||
       !isOptNum(d.totalService) ||
+      !isOptNonNegNum(d.totalItemDiscount) ||
       !isOptNum(d.totalDiscount) ||
       !isOptNum(d.totalFees) ||
       !isOptNonNegNum(d.preGlobalTotal) ||
@@ -3774,6 +3795,7 @@ export function diagnosePaymentHubCreateRules(
         typeof rb.serviceShare !== 'number' || !Number.isFinite(rb.serviceShare) || rb.serviceShare < 0 ||
         typeof rb.discountShare !== 'number' || !Number.isFinite(rb.discountShare) || rb.discountShare < 0 ||
         !isOptNum(rb.personalDiscount) ||
+        !isOptNonNegNum(rb.itemDiscountTotal) ||
         typeof rb.totalDiscount !== 'number' || !Number.isFinite(rb.totalDiscount) || rb.totalDiscount < 0 ||
         typeof rb.feeShare !== 'number' || !Number.isFinite(rb.feeShare) ||
         typeof rb.netTotal !== 'number' || !Number.isFinite(rb.netTotal) || rb.netTotal < 0
@@ -3816,9 +3838,14 @@ export function diagnosePaymentHubCreateRules(
           typeof it.totalPortions !== 'number' || !Number.isFinite(it.totalPortions) ||
           typeof it.amount !== 'number' || !Number.isFinite(it.amount) || it.amount < 0 ||
           typeof it.isShared !== 'boolean' ||
-          !isOptNum(it.memberQuantity)
+          !isOptNum(it.memberQuantity) ||
+          !isOptNonNegNum(it.grossAmount) ||
+          !isOptNonNegNum(it.itemDiscountTotal)
         ) {
           push({ target, validator: 'isValidBreakdownItem.types', path: `${target}.receiptBreakdowns[${j}].items[${k}]`, index: k, reason: 'tipe/nilai item tidak valid' });
+        }
+        if (it.discountEntries !== undefined && it.discountEntries !== null && (!Array.isArray(it.discountEntries) || it.discountEntries.length > 10)) {
+          push({ target, validator: 'isValidBreakdownItem.discountEntries', path: `${target}.receiptBreakdowns[${j}].items[${k}].discountEntries`, index: k, reason: 'discountEntries bukan array atau > 10' });
         }
       }
     }
@@ -4048,6 +4075,9 @@ export function buildHubAndDetailPayloads(
     date: boundedStr(session.date, new Date(now).toISOString().slice(0, 10), 40),
     currency: nonEmptyBounded(session.currency, 'IDR', 12),
     preGlobalGrandTotal: finiteRoundedNonNeg(calc.preGlobalGrandTotal),
+    ...(calc.itemDiscountTotal && calc.itemDiscountTotal > 0
+      ? { itemDiscountTotal: finiteRoundedNonNeg(calc.itemDiscountTotal) }
+      : {}),
     receiptDiscountTotal: finiteRoundedNonNeg(calc.receiptDiscountTotal),
     globalDiscount: finiteRoundedNonNeg(calc.globalDiscount),
     totalDiscount: finiteRoundedNonNeg(calc.totalDiscount),
@@ -4106,25 +4136,54 @@ export function buildHubAndDetailPayloads(
         receiptId: safeReceiptId,
         receiptName: boundedStr(b.receiptName || b.merchantName, 'Struk', 160),
         merchantName: boundedStr(b.merchantName, 'Merchant', 160),
-        items: cappedItems.map((it, itIdx) => ({
-          itemId: sanitizeDocId(it.itemId, `itm_${itIdx + 1}`, 80),
-          itemName: nonEmptyBounded(it.itemName, 'Item', 200),
-          quantity: finiteNum(it.quantity) || 1,
-          unitPrice: finiteNum(it.unitPrice),
-          portions: finiteNum(it.portions) || 1,
-          totalPortions: finiteNum(it.totalPortions) || 1,
-          amount: finiteNonNeg(it.amount),
-          isShared: Boolean(it.isShared),
-          ...(it.memberQuantity !== undefined && it.memberQuantity !== null
-            ? { memberQuantity: finiteNum(it.memberQuantity) }
-            : {}),
-        })),
+        items: cappedItems.map((it, itIdx) => {
+          const cleanDiscountEntries =
+            Array.isArray(it.discountEntries) && it.discountEntries.length > 0
+              ? it.discountEntries.slice(0, 10).map((de) => ({
+                  name: nonEmptyBounded(de.name, 'Diskon Item', 120),
+                  amount: finiteNonNeg(de.amount),
+                  ...(de.percentage !== undefined && de.percentage !== null
+                    ? { percentage: finiteNonNeg(de.percentage) }
+                    : {}),
+                  ...(typeof de.source === 'string' && de.source.trim()
+                    ? { source: boundUtf8(de.source.trim(), 40) }
+                    : {}),
+                  ...(de.ocrStatus ? { ocrStatus: de.ocrStatus } : {}),
+                }))
+              : undefined;
+          return {
+            itemId: sanitizeDocId(it.itemId, `itm_${itIdx + 1}`, 80),
+            itemName: nonEmptyBounded(it.itemName, 'Item', 200),
+            quantity: finiteNum(it.quantity) || 1,
+            unitPrice: finiteNum(it.unitPrice),
+            portions: finiteNum(it.portions) || 1,
+            totalPortions: finiteNum(it.totalPortions) || 1,
+            amount: finiteNonNeg(it.amount),
+            isShared: Boolean(it.isShared),
+            ...(it.memberQuantity !== undefined && it.memberQuantity !== null
+              ? { memberQuantity: finiteNum(it.memberQuantity) }
+              : {}),
+            ...(cleanDiscountEntries
+              ? {
+                  grossAmount: finiteNonNeg(it.grossAmount ?? it.amount),
+                  itemDiscountTotal: finiteNonNeg(
+                    it.itemDiscountTotal ??
+                      cleanDiscountEntries.reduce((sum, de) => sum + de.amount, 0)
+                  ),
+                  discountEntries: cleanDiscountEntries,
+                }
+              : {}),
+          };
+        }),
         itemSubtotal: finiteNonNeg(b.itemSubtotal),
         taxShare: finiteNonNeg(b.taxShare),
         serviceShare: finiteNonNeg(b.serviceShare),
         discountShare: finiteNonNeg(b.discountShare),
         ...(b.personalDiscount !== undefined && b.personalDiscount !== null
           ? { personalDiscount: finiteNonNeg(b.personalDiscount) }
+          : {}),
+        ...(b.itemDiscountTotal && b.itemDiscountTotal > 0
+          ? { itemDiscountTotal: finiteNonNeg(b.itemDiscountTotal) }
           : {}),
         totalDiscount: finiteNonNeg(b.totalDiscount),
         feeShare: finiteNum(b.feeShare),
@@ -4161,6 +4220,9 @@ export function buildHubAndDetailPayloads(
       totalItemSubtotal: finiteNonNeg(m.totalItemSubtotal),
       totalTax: finiteNonNeg(m.totalTax),
       totalService: finiteNonNeg(m.totalService),
+      ...(m.totalItemDiscount && m.totalItemDiscount > 0
+        ? { totalItemDiscount: finiteNonNeg(m.totalItemDiscount) }
+        : {}),
       totalDiscount: finiteNonNeg(m.totalDiscount),
       totalFees: finiteNum(m.totalFees),
       updatedAt: now,
@@ -8327,6 +8389,7 @@ export const PaymentHubService = {
               'date',
               'currency',
               'preGlobalGrandTotal',
+              'itemDiscountTotal',
               'receiptDiscountTotal',
               'globalDiscount',
               'totalDiscount',

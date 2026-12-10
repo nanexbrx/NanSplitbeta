@@ -1,7 +1,25 @@
 import React, { useState, useEffect, Suspense, lazy } from 'react';
-import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText, Calendar } from 'lucide-react';
-import { Receipt, ReceiptItem, FeeDistributionMethod, Member, ReceiptCharge, ChargeCategory, ChargeType } from '../types';
-import { getReceiptEffectiveCharges } from '../services/calculationEngine';
+import { Plus, Trash2, ArrowRight, ArrowLeft, Percent, Calculator, Store, AlertCircle, Check, Tag, ChevronDown, Users, Sparkles, HelpCircle, Info, ShieldAlert, FileText, Calendar, ArrowRightLeft } from 'lucide-react';
+import {
+  Receipt,
+  ReceiptItem,
+  FeeDistributionMethod,
+  Member,
+  ReceiptCharge,
+  ChargeCategory,
+  ChargeType,
+  ItemDiscountEntry,
+  ItemDiscountOcrStatus,
+} from '../types';
+import {
+  getItemDiscountEntries,
+  getItemDiscountTotal,
+  getItemGrossTotal,
+  getReceiptEffectiveCharges,
+  moveReceiptItemDiscount,
+  normalizeReceiptItemDiscounts,
+  reconcileReceiptDiscounts,
+} from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 
 const ReceiptPhotoModal = lazy(() =>
@@ -143,7 +161,9 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
     0
   );
 
-  // Auto calculate subtotal whenever items change
+  // Auto calculate subtotal whenever items change (net of item-level discounts)
+  const itemsGrossSubtotal = items.reduce((acc, item) => acc + getItemGrossTotal(item), 0);
+  const itemsDiscountTotal = items.reduce((acc, item) => acc + getItemDiscountTotal(item), 0);
   const computedSubtotal = items.reduce((acc, item) => acc + (Number(item.totalPrice) || 0), 0);
 
   // Compute total non-inclusive charges and discounts
@@ -155,24 +175,56 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
     .filter((c) => c.type === 'discount' || c.category === 'discount')
     .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
 
+  const totalAllDiscounts = itemsDiscountTotal + totalDiscounts + totalMemberDiscounts;
+
   const computedGrandTotal = Math.max(
     0,
     computedSubtotal + netAddedCharges - totalDiscounts - totalMemberDiscounts
   );
 
+  const reconciliation = reconcileReceiptDiscounts({
+    ...initialReceipt,
+    items,
+    charges,
+    memberDiscounts,
+    subtotal: computedSubtotal,
+    grandTotal: computedGrandTotal,
+  });
+
   const handleUpdateItem = (id: string, field: keyof ReceiptItem, value: any) => {
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const updated = { ...item, [field]: value };
+        const entries = getItemDiscountEntries(item);
+        const hasItemDiscounts = entries.length > 0;
+        const updated: ReceiptItem = { ...item, [field]: value };
+
         if (field === 'quantity') {
           const q = Math.max(1, Number(value) || 1);
           updated.quantity = q;
-          updated.totalPrice = Math.round(q * (item.unitPrice || 0));
+          const gross = Math.round(q * (item.unitPrice || 0));
+          if (hasItemDiscounts) {
+            updated.grossTotalPrice = gross;
+            return normalizeReceiptItemDiscounts(updated);
+          }
+          updated.totalPrice = gross;
         } else if (field === 'unitPrice') {
           const u = Math.max(0, Number(value) || 0);
           updated.unitPrice = u;
-          updated.totalPrice = Math.round((item.quantity || 1) * u);
+          const gross = Math.round((item.quantity || 1) * u);
+          if (hasItemDiscounts) {
+            updated.grossTotalPrice = gross;
+            return normalizeReceiptItemDiscounts(updated);
+          }
+          updated.totalPrice = gross;
+        } else if (field === 'grossTotalPrice') {
+          const g = Math.max(0, Number(value) || 0);
+          updated.grossTotalPrice = g;
+          updated.unitPrice = Math.round(g / Math.max(1, item.quantity || 1));
+          if (hasItemDiscounts) {
+            return normalizeReceiptItemDiscounts(updated);
+          }
+          updated.totalPrice = g;
         } else if (field === 'totalPrice') {
           const tot = Math.max(0, Number(value) || 0);
           updated.totalPrice = tot;
@@ -181,6 +233,92 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         return updated;
       })
     );
+  };
+
+  const handleAddItemDiscount = (itemId: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const currentGross = getItemGrossTotal(item);
+        const existingEntries = getItemDiscountEntries(item);
+        const newEntry: ItemDiscountEntry = {
+          id: `disc_${Date.now()}_${existingEntries.length + 1}`,
+          name: '',
+          amount: 0,
+          source: 'item_promo',
+          ocrStatus: 'identified',
+        };
+        return normalizeReceiptItemDiscounts({
+          ...item,
+          grossTotalPrice: currentGross,
+          discountEntries: [...existingEntries, newEntry],
+        });
+      })
+    );
+  };
+
+  const handleUpdateItemDiscount = (
+    itemId: string,
+    discountId: string,
+    patch: Partial<ItemDiscountEntry>
+  ) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const currentGross = getItemGrossTotal(item);
+        const updatedEntries = getItemDiscountEntries(item).map((entry) => {
+          if (entry.id !== discountId) return entry;
+          const nextEntry: ItemDiscountEntry = { ...entry, ...patch };
+          if (
+            patch.percentage !== undefined &&
+            patch.percentage !== null &&
+            patch.amount === undefined &&
+            currentGross > 0 &&
+            (!entry.amount || entry.amount === 0)
+          ) {
+            nextEntry.amount = Math.round((currentGross * Number(patch.percentage)) / 100);
+          }
+          return nextEntry;
+        });
+        return normalizeReceiptItemDiscounts({
+          ...item,
+          grossTotalPrice: currentGross,
+          discountEntries: updatedEntries,
+        });
+      })
+    );
+  };
+
+  const handleDeleteItemDiscount = (itemId: string, discountId: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const currentGross = getItemGrossTotal(item);
+        const remaining = getItemDiscountEntries(item).filter((e) => e.id !== discountId);
+        if (remaining.length === 0) {
+          return normalizeReceiptItemDiscounts({
+            ...item,
+            grossTotalPrice: undefined,
+            discountEntries: undefined,
+            totalPrice: currentGross,
+          });
+        }
+        return normalizeReceiptItemDiscounts({
+          ...item,
+          grossTotalPrice: currentGross,
+          discountEntries: remaining,
+        });
+      })
+    );
+  };
+
+  const handleMoveItemDiscount = (
+    sourceItemId: string,
+    discountId: string,
+    targetItemId: string
+  ) => {
+    if (!targetItemId || sourceItemId === targetItemId) return;
+    setItems((prev) => moveReceiptItemDiscount(prev, sourceItemId, discountId, targetItemId));
   };
 
   const handleAddItem = () => {
@@ -297,11 +435,20 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
     e.preventDefault();
 
     const cleanedItems = items
-      .filter((i) => i.name.trim() || i.totalPrice > 0)
-      .map((i) => ({
-        ...i,
-        name: i.name.trim() || 'Untitled Item',
-      }));
+      .filter((i) => i.name.trim() || i.totalPrice > 0 || getItemDiscountTotal(i) > 0)
+      .map((i) => {
+        const cleanedEntries = getItemDiscountEntries(i).filter(
+          (e) => e.name.trim() || e.amount > 0 || e.ocrStatus !== 'identified'
+        );
+        const baseGross = getItemGrossTotal(i);
+        return normalizeReceiptItemDiscounts({
+          ...i,
+          name: i.name.trim() || 'Untitled Item',
+          ...(cleanedEntries.length > 0
+            ? { grossTotalPrice: baseGross, discountEntries: cleanedEntries }
+            : { discountEntries: undefined, grossTotalPrice: undefined, totalPrice: baseGross }),
+        });
+      });
 
     if (cleanedItems.length === 0) {
       setFormError('Mohon tambahkan minimal 1 item belanjaan untuk struk ini.');
@@ -573,7 +720,18 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           <div className="space-y-2">
             {items.map((item, index) => {
-              const needsReview = item.confidence === 'low' || Number(item.totalPrice) <= 0;
+              const itemDiscounts = getItemDiscountEntries(item);
+              const hasItemDiscounts = itemDiscounts.length > 0;
+              const itemGross = getItemGrossTotal(item);
+              const itemDiscTotal = getItemDiscountTotal(item);
+              const hasUnverifiedDiscount = itemDiscounts.some((d) => d.ocrStatus !== 'identified' || d.amount <= 0);
+              const needsReview =
+                item.confidence === 'low' ||
+                hasUnverifiedDiscount ||
+                (Number(item.totalPrice) <= 0 && itemDiscTotal === 0) ||
+                itemDiscTotal > itemGross;
+              const otherItems = items.filter((other) => other.id !== item.id);
+
               return (
                 <div
                   key={item.id}
@@ -612,7 +770,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                     </button>
                   </div>
 
-                  {/* Quantity, Unit Price, and Line Total */}
+                  {/* Quantity, Unit Price, and Line Total (or Gross when item discounts exist) */}
                   <div className="grid grid-cols-12 gap-2 pt-1.5 border-t border-slate-100 items-center">
                     {/* Quantity */}
                     <div className="col-span-3 flex items-center gap-1">
@@ -643,21 +801,205 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       />
                     </div>
 
-                    {/* Total Price */}
+                    {/* Gross (when item discounts exist) or Total Price */}
                     <div className="col-span-5 flex items-center justify-end gap-1">
-                      <label className="text-[11px] text-slate-500 font-medium">=</label>
+                      <label className="text-[11px] text-slate-500 font-medium">
+                        {hasItemDiscounts ? 'Awal:' : '='}
+                      </label>
                       <input
                         type="text"
                         inputMode="numeric"
-                        value={item.totalPrice ? item.totalPrice.toLocaleString('id-ID') : ''}
+                        value={
+                          hasItemDiscounts
+                            ? itemGross
+                              ? itemGross.toLocaleString('id-ID')
+                              : ''
+                            : item.totalPrice
+                              ? item.totalPrice.toLocaleString('id-ID')
+                              : ''
+                        }
                         onChange={(e) =>
-                          handleUpdateItem(item.id, 'totalPrice', parseCurrencyInput(e.target.value, initialReceipt.currency))
+                          handleUpdateItem(
+                            item.id,
+                            hasItemDiscounts ? 'grossTotalPrice' : 'totalPrice',
+                            parseCurrencyInput(e.target.value, initialReceipt.currency)
+                          )
                         }
                         placeholder="0"
                         className="w-24 px-2 py-1 bg-slate-50 border border-slate-200 rounded-md text-right text-xs font-bold text-indigo-950 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                       />
                     </div>
                   </div>
+
+                  {/* Per-item Multi-Discount Editor (only expanded when item has >= 1 discounts; clean subtle "+ Diskon Item" button otherwise) */}
+                  {hasItemDiscounts ? (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-1">
+                          <Tag className="w-3 h-3 text-emerald-600" />
+                          <span>Diskon Khusus Item ({itemDiscounts.length})</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddItemDiscount(item.id)}
+                          className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Tambah Diskon</span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {itemDiscounts.map((entry) => {
+                          const statusColor =
+                            entry.ocrStatus === 'unclear'
+                              ? 'border-rose-300 bg-rose-50/70'
+                              : entry.ocrStatus === 'needs_verification'
+                                ? 'border-amber-300 bg-amber-50/70'
+                                : 'border-emerald-200/80 bg-emerald-50/50';
+                          return (
+                            <div
+                              key={entry.id}
+                              className={`p-2 rounded-lg border space-y-1.5 ${statusColor}`}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={entry.name}
+                                  onChange={(e) =>
+                                    handleUpdateItemDiscount(item.id, entry.id, { name: e.target.value })
+                                  }
+                                  placeholder="Nama diskon (contoh: Item Promo, AEON Card Discount)"
+                                  className="flex-1 min-w-0 px-2 py-1 bg-white border border-slate-200 rounded text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                />
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="text-[11px] font-bold text-rose-600">-Rp</span>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={entry.amount ? entry.amount.toLocaleString('id-ID') : ''}
+                                    onChange={(e) =>
+                                      handleUpdateItemDiscount(item.id, entry.id, {
+                                        amount: parseCurrencyInput(e.target.value, initialReceipt.currency),
+                                      })
+                                    }
+                                    placeholder="0"
+                                    className="w-20 sm:w-24 px-2 py-1 bg-white border border-rose-200 rounded text-right text-xs font-bold text-rose-700 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteItemDiscount(item.id, entry.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                                  title="Hapus diskon item"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <div className="flex items-center gap-1">
+                                  <span className="text-slate-500 font-semibold">%</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.1"
+                                    value={entry.percentage ?? ''}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      handleUpdateItemDiscount(item.id, entry.id, {
+                                        percentage: raw === '' ? null : Math.max(0, Math.min(100, Number(raw) || 0)),
+                                      });
+                                    }}
+                                    placeholder="-"
+                                    className="w-12 px-1.5 py-0.5 bg-white border border-slate-200 rounded text-center text-[11px] font-semibold text-slate-800"
+                                  />
+                                </div>
+
+                                <select
+                                  value={entry.source || 'item_promo'}
+                                  onChange={(e) =>
+                                    handleUpdateItemDiscount(item.id, entry.id, {
+                                      source: e.target.value,
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
+                                  title="Sumber diskon"
+                                >
+                                  <option value="item_promo">Item Promo</option>
+                                  <option value="aeon_card">AEON Card</option>
+                                  <option value="member_card">Member Discount</option>
+                                  <option value="voucher">Voucher</option>
+                                  <option value="merchant_promo">Promo Merchant</option>
+                                  <option value="other">Lainnya</option>
+                                </select>
+
+                                <select
+                                  value={entry.ocrStatus || 'identified'}
+                                  onChange={(e) =>
+                                    handleUpdateItemDiscount(item.id, entry.id, {
+                                      ocrStatus: e.target.value as ItemDiscountOcrStatus,
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
+                                  title="Status hasil OCR"
+                                >
+                                  <option value="identified">Teridentifikasi</option>
+                                  <option value="needs_verification">Perlu Verifikasi</option>
+                                  <option value="unclear">Belum Jelas</option>
+                                </select>
+
+                                {otherItems.length > 0 && (
+                                  <select
+                                    value=""
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        handleMoveItemDiscount(item.id, entry.id, e.target.value);
+                                      }
+                                    }}
+                                    className="px-1.5 py-0.5 bg-white border border-indigo-200 text-indigo-700 rounded text-[11px] font-semibold cursor-pointer ml-auto"
+                                    title="Pindahkan diskon ini ke item lain"
+                                  >
+                                    <option value="">Pindah ke item...</option>
+                                    {otherItems.map((other, oIdx) => (
+                                      <option key={other.id} value={other.id}>
+                                        #{items.findIndex((x) => x.id === other.id) + 1 || oIdx + 1}{' '}
+                                        {(other.name || 'Item').slice(0, 24)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-xs">
+                        <span className="text-rose-700 font-semibold">
+                          Total Diskon Item: -{formatCurrency(itemDiscTotal, initialReceipt.currency)}
+                        </span>
+                        <span className="font-bold text-slate-900">
+                          Harga setelah diskon{' '}
+                          <span className="text-indigo-700">
+                            {formatCurrency(item.totalPrice, initialReceipt.currency)}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-end pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleAddItemDiscount(item.id)}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-emerald-700 flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Tag className="w-3 h-3" />
+                        <span>+ Diskon Item</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -981,12 +1323,35 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           {/* Subtotal & Fee Breakdown Summary */}
           <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
-            <div className="flex items-center justify-between text-slate-600">
-              <span>Subtotal Menu:</span>
-              <span className="font-semibold text-slate-800">
-                {formatCurrency(computedSubtotal, initialReceipt.currency)}
-              </span>
-            </div>
+            {itemsDiscountTotal > 0 ? (
+              <>
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>Subtotal Sebelum Diskon Item:</span>
+                  <span className="font-semibold text-slate-800">
+                    {formatCurrency(itemsGrossSubtotal, initialReceipt.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-700 font-medium">
+                  <span>Total Diskon Item:</span>
+                  <span className="font-bold">
+                    -{formatCurrency(itemsDiscountTotal, initialReceipt.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-700 font-semibold">
+                  <span>Subtotal Setelah Diskon Item:</span>
+                  <span className="font-bold text-slate-900">
+                    {formatCurrency(computedSubtotal, initialReceipt.currency)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Subtotal Menu:</span>
+                <span className="font-semibold text-slate-800">
+                  {formatCurrency(computedSubtotal, initialReceipt.currency)}
+                </span>
+              </div>
+            )}
 
             {netAddedCharges > 0 && (
               <div className="flex items-center justify-between text-slate-600">
@@ -1026,6 +1391,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                 </span>
               </div>
             )}
+
+            {totalAllDiscounts > 0 && (itemsDiscountTotal > 0 || totalDiscounts > 0 || totalMemberDiscounts > 0) && (
+              <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-rose-700 font-bold">
+                <span>Total Seluruh Diskon Struk Ini:</span>
+                <span>-{formatCurrency(totalAllDiscounts, initialReceipt.currency)}</span>
+              </div>
+            )}
           </div>
 
           {/* GRAND TOTAL ROW */}
@@ -1035,6 +1407,22 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               {formatCurrency(computedGrandTotal, initialReceipt.currency)}
             </span>
           </div>
+
+          {reconciliation.hasMismatch && (
+            <div className="mt-3 p-3 bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-xl space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Total Tercetak Struk Berbeda dengan Total Hitung Sistem</span>
+              </div>
+              <p className="text-[11px] text-amber-800">
+                {reconciliation.printedGrandTotal !== undefined &&
+                  `Total tercetak pada struk: ${formatCurrency(reconciliation.printedGrandTotal, initialReceipt.currency)} • `}
+                {reconciliation.printedSubtotal !== undefined &&
+                  `Subtotal tercetak: ${formatCurrency(reconciliation.printedSubtotal, initialReceipt.currency)} • `}
+                Total hitung sistem: {formatCurrency(computedGrandTotal, initialReceipt.currency)}. Angka tercetak tidak diubah otomatis — harap periksa nominal item atau diskon di atas.
+              </p>
+            </div>
+          )}
 
           {formError && (
             <div className="mt-3 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium rounded-xl flex items-center gap-2">

@@ -556,6 +556,19 @@ export function selectAvailableReceiptAiModels(
   return filtered.length > 0 ? filtered : DEFAULT_RECEIPT_AI_CHAIN.slice(0, 3);
 }
 
+const VALID_DISCOUNT_OCR_STATUSES = new Set(['identified', 'needs_verification', 'unclear']);
+
+function normalizeOcrDiscountStatus(status: any, amount: number): 'identified' | 'needs_verification' | 'unclear' {
+  const s = String(status || '').trim().toLowerCase();
+  if (amount <= 0) {
+    return s === 'needs_verification' ? 'needs_verification' : 'unclear';
+  }
+  if (VALID_DISCOUNT_OCR_STATUSES.has(s)) {
+    return s as 'identified' | 'needs_verification' | 'unclear';
+  }
+  return 'identified';
+}
+
 export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions = ''): any {
   const parsedData = rawParsed && typeof rawParsed === 'object' ? { ...rawParsed } : {};
   if (!parsedData.items || !Array.isArray(parsedData.items)) {
@@ -564,6 +577,20 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
   const fieldsToVerify: string[] = Array.isArray(parsedData.fieldsToVerify)
     ? parsedData.fieldsToVerify.map((s: any) => String(s || '').trim()).filter(Boolean)
     : [];
+  const unresolvedAmbiguities: string[] = Array.isArray(parsedData.unresolvedAmbiguities)
+    ? parsedData.unresolvedAmbiguities.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const validationWarnings: string[] = Array.isArray(parsedData.validationWarnings)
+    ? parsedData.validationWarnings.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+
+  // Capture printed subtotal / grandTotal BEFORE normalization overwrites them
+  const rawPrintedSubtotal = Number(rawParsed?.printedSubtotal ?? rawParsed?.subtotal);
+  const rawPrintedGrandTotal = Number(rawParsed?.printedGrandTotal ?? rawParsed?.grandTotal);
+  const printedSubtotal =
+    Number.isFinite(rawPrintedSubtotal) && rawPrintedSubtotal > 0 ? Math.round(rawPrintedSubtotal * 100) / 100 : undefined;
+  const printedGrandTotal =
+    Number.isFinite(rawPrintedGrandTotal) && rawPrintedGrandTotal > 0 ? Math.round(rawPrintedGrandTotal * 100) / 100 : undefined;
 
   if (!parsedData.merchantName || !String(parsedData.merchantName).trim()) {
     parsedData.merchantName = 'Resto / Merchant';
@@ -573,6 +600,9 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
   } else {
     parsedData.merchantName = String(parsedData.merchantName).trim();
   }
+
+  let totalItemDiscountSum = 0;
+  const itemDiscountSignatures = new Set<string>();
 
   if (parsedData.items.length === 0 && (parsedData.grandTotal > 0 || parsedData.subtotal > 0)) {
     const totalAmount = parsedData.grandTotal || parsedData.subtotal;
@@ -588,20 +618,116 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
     parsedData.items = parsedData.items.map((itm: any, idx: number) => {
       const name = String(itm?.name || '').trim() || `Item #${idx + 1}`;
       const qty = Math.max(1, Number(itm?.quantity) || 1);
-      const total = Math.max(0, Number(itm?.totalPrice) || 0);
-      const unit = Math.max(0, Number(itm?.unitPrice) || (qty > 0 ? Math.round(total / qty) : 0));
+      const rawTotal = Math.max(0, Number(itm?.totalPrice) || 0);
+      const rawUnit = Math.max(0, Number(itm?.unitPrice) || 0);
+      const rawGross = Math.max(0, Number(itm?.grossTotalPrice) || 0);
+
+      const rawEntries = Array.isArray(itm?.discountEntries) ? itm.discountEntries : [];
+      const discountEntries = rawEntries
+        .filter((e: any) => e && (String(e.name || '').trim() || Number(e.amount) > 0 || e.ocrStatus))
+        .map((e: any, dIdx: number) => {
+          const entryName = String(e.name || '').trim() || `Diskon Item #${dIdx + 1}`;
+          const rawAmt = Number(e.amount);
+          const amount = Number.isFinite(rawAmt) ? Math.max(0, Math.round(Math.abs(rawAmt) * 100) / 100) : 0;
+          const pctRaw = e.percentage === null || e.percentage === undefined ? undefined : Number(e.percentage);
+          const percentage =
+            pctRaw !== undefined && Number.isFinite(pctRaw) && pctRaw >= 0 && pctRaw <= 100
+              ? Math.round(pctRaw * 100) / 100
+              : undefined;
+          const source = typeof e.source === 'string' && e.source.trim() ? e.source.trim() : undefined;
+          const ocrStatus = normalizeOcrDiscountStatus(e.ocrStatus, amount);
+
+          if (ocrStatus !== 'identified' || amount <= 0) {
+            fieldsToVerify.push(
+              `Periksa diskon "${entryName}" pada item "${name}" (${
+                amount <= 0 ? 'nominal belum terbaca jelas' : 'perlu verifikasi alokasi/nominal'
+              }).`
+            );
+            unresolvedAmbiguities.push(
+              `Diskon "${entryName}" pada "${name}" berstatus ${ocrStatus === 'unclear' ? 'belum jelas' : 'perlu verifikasi'}.`
+            );
+          }
+
+          if (amount > 0) {
+            itemDiscountSignatures.add(`${entryName.toLowerCase()}::${Math.round(amount)}`);
+          }
+
+          return {
+            id: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : `disc_${idx}_${dIdx}_${Date.now()}`,
+            name: entryName,
+            amount,
+            ...(percentage !== undefined ? { percentage } : {}),
+            ...(source ? { source } : {}),
+            ocrStatus,
+          };
+        });
+
+      const discountSum = discountEntries.reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
+      totalItemDiscountSum += discountSum;
+
+      let unit = rawUnit;
+      let grossTotalPrice = rawGross;
+      let netTotalPrice = rawTotal;
+
+      if (discountEntries.length > 0) {
+        const qtyTimesUnit = qty > 0 && rawUnit > 0 ? Math.round(qty * rawUnit * 100) / 100 : 0;
+        if (rawGross > 0) {
+          grossTotalPrice = rawGross;
+        } else if (qtyTimesUnit > 0) {
+          // If unitPrice was already gross (qty * unit - discountSum matches rawTotal, or rawTotal <= 0, or qtyTimesUnit >= rawTotal + discountSum - 5)
+          if (
+            rawTotal <= 0 ||
+            Math.abs(qtyTimesUnit - discountSum - rawTotal) <= Math.abs(qtyTimesUnit - rawTotal)
+          ) {
+            grossTotalPrice = qtyTimesUnit;
+          } else {
+            grossTotalPrice = rawTotal + discountSum;
+          }
+        } else if (rawTotal > 0) {
+          grossTotalPrice = rawTotal + discountSum;
+        }
+
+        if (unit <= 0 && grossTotalPrice > 0 && qty > 0) {
+          unit = Math.round((grossTotalPrice / qty) * 100) / 100;
+        }
+        netTotalPrice = Math.max(0, Math.round((grossTotalPrice - discountSum) * 100) / 100);
+
+        if (grossTotalPrice < discountSum) {
+          validationWarnings.push(
+            `Total diskon item "${name}" (${discountSum}) melebihi harga awal item (${grossTotalPrice}). Harap verifikasi.`
+          );
+          fieldsToVerify.push(`Periksa diskon item "${name}" karena melebihi harga awal.`);
+        }
+      } else {
+        unit = unit || (qty > 0 ? Math.round(rawTotal / qty) : 0);
+        netTotalPrice = rawTotal;
+      }
+
       const conf = itm?.confidence === 'high' || itm?.confidence === 'low' ? itm.confidence : 'medium';
-      if (conf === 'low' || total <= 0) {
+      if (conf === 'low' || (netTotalPrice <= 0 && discountSum === 0)) {
         fieldsToVerify.push(`Periksa item "${name}" (harga atau kuantitas kurang jelas).`);
       }
-      return {
+
+      const normalizedItem: any = {
         ...itm,
         name,
         quantity: qty,
         unitPrice: unit,
-        totalPrice: total,
+        totalPrice: netTotalPrice,
         confidence: conf,
       };
+      if (discountEntries.length > 0) {
+        normalizedItem.grossTotalPrice = grossTotalPrice;
+        normalizedItem.discountEntries = discountEntries;
+      } else {
+        delete normalizedItem.discountEntries;
+        if (rawGross > 0) {
+          normalizedItem.grossTotalPrice = rawGross;
+        } else {
+          delete normalizedItem.grossTotalPrice;
+        }
+      }
+      return normalizedItem;
     });
   }
 
@@ -622,21 +748,18 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
   } else {
     delete parsedData.date;
   }
-  if (!parsedData.subtotal && parsedData.items.length > 0) {
-    parsedData.subtotal = parsedData.items.reduce((acc: number, itm: any) => acc + (Number(itm.totalPrice) || 0), 0);
-  }
 
-  parsedData.fieldsToVerify = Array.from(new Set(fieldsToVerify)).slice(0, 12);
-  if (parsedData.fieldsToVerify.length > 0) {
-    const existingWarnings = Array.isArray(parsedData.validationWarnings)
-      ? parsedData.validationWarnings.map((w: any) => String(w || '').trim()).filter(Boolean)
-      : [];
-    for (const f of parsedData.fieldsToVerify) {
-      if (!existingWarnings.includes(f)) {
-        existingWarnings.push(f);
-      }
-    }
-    parsedData.validationWarnings = existingWarnings.slice(0, 12);
+  const computedNetSubtotal =
+    parsedData.items.length > 0
+      ? Math.round(parsedData.items.reduce((acc: number, itm: any) => acc + (Number(itm.totalPrice) || 0), 0) * 100) / 100
+      : 0;
+  parsedData.subtotal = parsedData.items.length > 0 ? computedNetSubtotal : printedSubtotal || 0;
+
+  if (printedSubtotal !== undefined) {
+    parsedData.printedSubtotal = printedSubtotal;
+  }
+  if (printedGrandTotal !== undefined) {
+    parsedData.printedGrandTotal = printedGrandTotal;
   }
 
   const VALID_CATEGORIES = new Set(['tax', 'service_charge', 'discount', 'additional_fee', 'rounding', 'other_charge']);
@@ -711,6 +834,33 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
     }
   }
 
+  // Prevent double-subtraction when AI places item-level discounts in BOTH item.discountEntries and charges[]
+  if (totalItemDiscountSum > 0 && normalizedCharges.length > 0) {
+    const filteredCharges: any[] = [];
+    let removedDuplicateItemDiscount = false;
+    for (const c of normalizedCharges) {
+      const isDisc = c.type === 'discount' || c.category === 'discount';
+      if (isDisc) {
+        const sig = `${String(c.name || '').trim().toLowerCase()}::${Math.round(c.amount)}`;
+        const matchesItemSum = Math.abs(c.amount - totalItemDiscountSum) <= 5;
+        if (itemDiscountSignatures.has(sig) || matchesItemSum) {
+          removedDuplicateItemDiscount = true;
+          continue;
+        }
+      }
+      filteredCharges.push(c);
+    }
+    if (removedDuplicateItemDiscount) {
+      normalizedCharges = filteredCharges;
+      if (!Array.isArray(parsedData.appliedInterpretations)) {
+        parsedData.appliedInterpretations = [];
+      }
+      parsedData.appliedInterpretations.push(
+        'Diskon khusus per item dipisahkan dari diskon tingkat struk agar tidak terhitung dua kali.'
+      );
+    }
+  }
+
   const instrLower = typeof userInstructions === 'string' ? userInstructions.toLowerCase() : '';
   const isExplicitEqualDiscount = instrLower.includes('diskon bagi rata') || instrLower.includes('diskon rata');
   const isExplicitProportionalDiscount =
@@ -758,6 +908,30 @@ export function normalizeScannedReceiptPayload(rawParsed: any, userInstructions 
     .filter((c) => c.type === 'discount')
     .reduce((sum, c) => sum + c.amount, 0);
 
-  parsedData.grandTotal = Math.max(0, (parsedData.subtotal || 0) + nonInclusiveChargesSum - discountsSum);
+  const computedGrandTotal = Math.max(0, (parsedData.subtotal || 0) + nonInclusiveChargesSum - discountsSum);
+  parsedData.grandTotal = computedGrandTotal;
+
+  // Detect reconciliation mismatch with printed subtotal/grandTotal WITHOUT altering printed values
+  if (printedGrandTotal !== undefined && Math.abs(printedGrandTotal - computedGrandTotal) > 5) {
+    const warn = `Selisih total terdeteksi: Total tercetak pada struk (${printedGrandTotal}) berbeda dari total hitung sistem (${computedGrandTotal}). Harap periksa rincian item & diskon.`;
+    validationWarnings.push(warn);
+    fieldsToVerify.push(warn);
+  }
+
+  parsedData.fieldsToVerify = Array.from(new Set(fieldsToVerify)).slice(0, 12);
+  if (unresolvedAmbiguities.length > 0) {
+    parsedData.unresolvedAmbiguities = Array.from(new Set(unresolvedAmbiguities)).slice(0, 12);
+  }
+  const combinedWarnings = [...validationWarnings];
+  for (const f of parsedData.fieldsToVerify) {
+    if (!combinedWarnings.includes(f)) {
+      combinedWarnings.push(f);
+    }
+  }
+  if (combinedWarnings.length > 0) {
+    parsedData.validationWarnings = combinedWarnings.slice(0, 12);
+  }
+
   return parsedData;
 }
+

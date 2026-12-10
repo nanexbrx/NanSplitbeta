@@ -276,6 +276,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     members: memberBills,
     grandTotal,
     preGlobalGrandTotal,
+    itemDiscountTotal,
     receiptDiscountTotal,
     globalDiscount,
     totalDiscount,
@@ -897,6 +898,14 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
 
         {(totalDiscount > 0 || globalDiscount > 0) && (
           <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3 space-y-1 text-xs">
+            {(itemDiscountTotal || 0) > 0 && (
+              <div className="flex items-center justify-between text-slate-300">
+                <span>Diskon Item</span>
+                <span className="font-semibold text-emerald-300">
+                  -{formatCurrency(itemDiscountTotal || 0, session.currency)}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between text-slate-300">
               <span>Diskon Per Struk</span>
               <span className="font-semibold text-emerald-300">
@@ -1299,15 +1308,44 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                           const qtyText = formatMemberQuantity(
                             i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
                           );
+                          const hasItemDiscounts = Boolean(i.discountEntries && i.discountEntries.length > 0);
+                          if (!hasItemDiscounts) {
+                            return (
+                              <div key={i.itemId} className="flex justify-between text-slate-700">
+                                <span>
+                                  <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                                  {i.itemName}
+                                </span>
+                                <span className="font-semibold">
+                                  {formatCurrency(i.amount, session.currency)}
+                                </span>
+                              </div>
+                            );
+                          }
+                          const grossDisp = i.grossAmount ?? i.amount;
                           return (
-                            <div key={i.itemId} className="flex justify-between text-slate-700">
-                              <span>
-                                <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                                {i.itemName}
-                              </span>
-                              <span className="font-semibold">
-                                {formatCurrency(i.amount, session.currency)}
-                              </span>
+                            <div key={i.itemId} className="space-y-0.5 py-0.5 text-slate-700">
+                              <div className="flex justify-between">
+                                <span>
+                                  <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
+                                  {i.itemName}
+                                </span>
+                                <span className="font-medium text-slate-500">
+                                  {formatCurrency(grossDisp, session.currency)}
+                                </span>
+                              </div>
+                              <div className="pl-3 space-y-0.5 text-[11px]">
+                                {i.discountEntries!.map((de, dIdx) => (
+                                  <div key={`${i.itemId}_disc_${dIdx}`} className="flex justify-between text-emerald-700">
+                                    <span>{de.name}</span>
+                                    <span className="font-medium">−{formatCurrency(de.amount, session.currency)}</span>
+                                  </div>
+                                ))}
+                                <div className="flex justify-between text-slate-900 font-semibold">
+                                  <span>Harga setelah diskon</span>
+                                  <span>{formatCurrency(i.amount, session.currency)}</span>
+                                </div>
+                              </div>
                             </div>
                           );
                         })}

@@ -5641,6 +5641,109 @@ async function runCrossDeviceHubReceiptBridgeTests() {
   console.log('CROSS-DEVICE HUB RECEIPT BRIDGE TESTS PASSED.');
 }
 
+async function runMultipleItemDiscountsSyncAndRestTests() {
+  const {
+    buildHubAndDetailPayloads,
+    validateHubPayloadsLocally,
+  } = await import('../services/paymentHubService');
+
+  const shareToken = 'Tok3n_MultiDisc_' + 'X'.repeat(24);
+  const ownerUid = 'owner_multi_disc_1';
+  const session: any = {
+    id: 'sess_aeon_hub_test',
+    name: 'Belanja AEON BSD',
+    date: '2026-12-09',
+    currency: 'IDR',
+    userId: ownerUid,
+    members: [
+      { id: 'mem_1', name: 'Adnan', color: '#4F46E5' },
+      { id: 'mem_2', name: 'Budi', color: '#10B981' },
+    ],
+    receipts: [
+      {
+        id: 'rec_aeon_1',
+        name: 'Struk AEON',
+        merchantName: 'AEON BSD',
+        date: '2026-12-09',
+        grandTotal: 97900,
+        items: [
+          {
+            id: 'itm_legacy_zero',
+            name: 'Air Mineral',
+            quantity: 1,
+            unitPrice: 20000,
+            totalPrice: 20000,
+            allocations: [{ memberId: 'mem_1', portions: 1 }],
+          },
+          {
+            id: 'itm_aeon_two',
+            name: 'MH PL LP HB 10',
+            quantity: 2,
+            unitPrice: 55000,
+            grossTotalPrice: 110000,
+            totalPrice: 77900,
+            discountEntries: [
+              { id: 'de_1', name: 'Item Promo', amount: 28000, source: 'promo', ocrStatus: 'identified' },
+              { id: 'de_2', name: 'AEON Card Discount', amount: 4100, percentage: 5, source: 'card', ocrStatus: 'identified' },
+            ],
+            allocations: [
+              { memberId: 'mem_1', portions: 1 },
+              { memberId: 'mem_2', portions: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+    paymentStatuses: {},
+    createdAt: 1795775950000,
+    updatedAt: 1795775950000,
+  };
+
+  const built = buildHubAndDetailPayloads(session, ownerUid, shareToken, true, new Map([['rec_aeon_1', false]]));
+  assert.deepEqual(validateHubPayloadsLocally(built.hubSummary, built.memberDetails), []);
+  assert.equal(built.hubSummary.itemDiscountTotal, 32100);
+  assert.equal(built.hubSummary.grandTotal, 97900);
+
+  // Legacy 0-discount item on mem_1 MUST omit discountEntries / itemDiscountTotal
+  const m1Items = built.memberDetails[0].receiptBreakdowns[0].items;
+  assert.equal(m1Items[0].discountEntries, undefined);
+  assert.equal(m1Items[0].itemDiscountTotal, undefined);
+  // Multi-discount item on mem_1 & mem_2 preserves grossAmount, itemDiscountTotal, discountEntries
+  assert.equal(m1Items[1].grossAmount, 55000);
+  assert.equal(m1Items[1].itemDiscountTotal, 16050);
+  assert.equal(m1Items[1].discountEntries?.length, 2);
+  assert.equal(built.memberDetails[0].totalItemDiscount, 16050);
+  assert.equal(built.memberDetails[1].totalItemDiscount, 16050);
+
+  // REST field parser round-trip check
+  const toRestValue = (v: any): any => {
+    if (v === null) return { nullValue: null };
+    if (typeof v === 'boolean') return { booleanValue: v };
+    if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (typeof v === 'string') return { stringValue: v };
+    if (Array.isArray(v)) return { arrayValue: { values: v.map(toRestValue) } };
+    if (typeof v === 'object') {
+      const fields: Record<string, any> = {};
+      for (const [k, val] of Object.entries(v)) {
+        if (val !== undefined) fields[k] = toRestValue(val);
+      }
+      return { mapValue: { fields } };
+    }
+    return { nullValue: null };
+  };
+  const restHubFields = toRestValue(built.hubSummary).mapValue.fields;
+  const parsedHub = parsePublicHubSummaryFromRestFields(restHubFields, shareToken);
+  assert.equal(parsedHub?.itemDiscountTotal, 32100);
+
+  const restMemberFields = toRestValue(built.memberDetails[0]).mapValue.fields;
+  const parsedMember = parseMemberDetailFromRestFields(restMemberFields, shareToken, 'mem_1');
+  assert.equal(parsedMember?.totalItemDiscount, 16050);
+  assert.equal(parsedMember?.receiptBreakdowns[0].itemDiscountTotal, 16050);
+  assert.equal(parsedMember?.receiptBreakdowns[0].items[1].discountEntries?.length, 2);
+
+  console.log('MULTIPLE ITEM DISCOUNTS HUB SYNC & REST TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -5663,6 +5766,7 @@ Promise.all([
   runAuditAndFix14ScenariosTests(),
   runCrossDeviceReceiptSyncTests(),
   runCrossDeviceHubReceiptBridgeTests(),
+  runMultipleItemDiscountsSyncAndRestTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);
