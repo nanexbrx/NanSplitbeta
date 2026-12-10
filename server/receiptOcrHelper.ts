@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseIndonesianDateTime } from './paymentHubHelpers.js';
 
 export type ReceiptOcrErrorCode =
+  | 'ok'
   | 'missing_key'
   | 'auth'
   | 'invalid_request'
@@ -49,6 +50,7 @@ export interface ReceiptOcrAttemptDiagnostic {
   skippedByCircuitBreaker?: boolean;
   quotaMetric?: string;
   retryAfterMs?: number;
+  detail?: string;
 }
 
 export function sanitizePublicErrorText(text: string): string {
@@ -180,6 +182,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     lower.includes('limit: 0') ||
     lower.includes('perday') ||
     lower.includes('per_day') ||
+    lower.includes('per day limit') ||
     lower.includes('requestsperday') ||
     lower.includes('daily quota') ||
     lower.includes('insufficient quota') ||
@@ -207,7 +210,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'daily_or_project',
       ...quotaMeta,
       userMessage:
-        'Kuota harian / batas kuota AI pada layanan ini telah habis. Sistem mencoba provider lain jika tersedia, atau coba lagi nanti.',
+        'Kuota harian / batas kuota Free Tier (HTTP 429) pada model AI terkait telah habis. Sistem akan beralih ke model lain jika tersedia, atau gunakan Tempel Teks / Isi Manual.',
     };
   }
 
@@ -221,7 +224,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'per_minute',
       retryAfterMs: retryAfterMs ?? 5000,
       ...quotaMeta,
-      userMessage: `Batas permintaan per menit (HTTP 429) AI Gemini tercapai di seluruh model aktif. Tunggu ±${waitSec} detik lalu tekan Coba Lagi.`,
+      userMessage: `Batas permintaan per menit (HTTP 429 Rate Limit) tercapai pada model AI. Foto struk tetap aman — tunggu ±${waitSec} detik lalu tekan Coba Lagi Sekarang.`,
     };
   }
 
@@ -239,7 +242,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'none',
       retryAfterMs: 1200,
       userMessage:
-        'Permintaan AI pembacaan struk melewati batas waktu tunggu (Timeout). Foto struk tetap tersimpan — tekan Coba Lagi atau gunakan Input Manual.',
+        'Permintaan AI pembacaan struk melewati batas waktu tunggu (Timeout). Foto struk Anda tetap tersimpan — tekan Coba Lagi Sekarang atau gunakan Tempel Teks / Isi Manual.',
     };
   }
 
@@ -259,7 +262,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
       quotaScope: 'none',
       retryAfterMs: retryAfterMs ?? 2000,
       userMessage:
-        'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+        'Model AI mengembalikan HTTP 503 (beban permintaan tinggi sementara). Foto struk Anda tetap aman — tekan Coba Lagi Sekarang atau gunakan Tempel Teks / Isi Manual.',
     };
   }
 
@@ -668,38 +671,39 @@ const PAID_OR_DEPRECATED_BLOCKLIST = new Set([
 
 export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
-    name: 'gemini-4-hydrogen',
-    tier: 'primary',
-    timeoutMs: 14000,
-    thinkingLevel: 'LOW',
-    useSchema: true,
-    maxAttempts: 2, // Initial try + 1 exponential backoff with jitter retry on transient errors
-  },
-  {
     name: 'gemini-3.5-flash-lite',
-    tier: 'alternative',
-    timeoutMs: 12000,
+    tier: 'primary',
+    timeoutMs: 18000,
     useSchema: true,
-    maxAttempts: 1,
+    maxAttempts: 2, // Fast 4-5s vision+JSON extraction with higher Free Tier quota
   },
   {
     name: 'gemini-3.6-flash',
     tier: 'alternative',
-    timeoutMs: 12000,
+    timeoutMs: 18000,
+    thinkingLevel: 'MINIMAL',
     useSchema: true,
     maxAttempts: 1,
   },
   {
     name: 'gemini-3.5-flash',
     tier: 'alternative',
-    timeoutMs: 12000,
+    timeoutMs: 18000,
     useSchema: true,
     maxAttempts: 1,
   },
   {
+    name: 'gemini-4-hydrogen',
+    tier: 'alternative',
+    timeoutMs: 12000,
+    thinkingLevel: 'LOW',
+    useSchema: true,
+    maxAttempts: 1, // Keep in fallback chain; Free Tier daily quota is 20 RPD so avoid burning it as Layer 1 primary
+  },
+  {
     name: 'gemini-3.1-flash-lite',
     tier: 'alternative',
-    timeoutMs: 11000,
+    timeoutMs: 15000,
     thinkingLevel: 'MINIMAL',
     useSchema: true,
     maxAttempts: 1,
@@ -707,14 +711,14 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-3.7-flash',
     tier: 'alternative',
-    timeoutMs: 11000,
+    timeoutMs: 15000,
     useSchema: true,
     maxAttempts: 1,
   },
   {
     name: 'gemini-3.8-flash',
     tier: 'alternative',
-    timeoutMs: 11000,
+    timeoutMs: 15000,
     useSchema: true,
     maxAttempts: 1,
   },
@@ -731,6 +735,75 @@ export function selectAvailableReceiptAiModels(
     return true;
   });
   return filtered.length > 0 ? filtered : DEFAULT_RECEIPT_AI_CHAIN.slice(0, 4);
+}
+
+export function buildDetailedOcrFailureSummary(
+  diagnostics: ReceiptOcrAttemptDiagnostic[],
+  finalClassified: ClassifiedReceiptOcrError
+): {
+  errorCode: ReceiptOcrErrorCode;
+  upstreamStatus: number | null;
+  errorMessage: string;
+} {
+  const realAttempts = diagnostics.filter(
+    (d) => !d.skippedByCooldown && !d.skippedByCircuitBreaker && d.code !== 'ok'
+  );
+  const relevant = realAttempts.length > 0 ? realAttempts : diagnostics;
+  const modelsCount = new Set(relevant.map((d) => d.model)).size;
+
+  const hasOverloaded503 = relevant.some((d) => d.code === 'overloaded');
+  const hasTimeout = relevant.some((d) => d.code === 'timeout');
+  const hasRateLimit = relevant.some((d) => d.code === 'rate_limited');
+  const hasDailyQuota = relevant.some((d) => d.code === 'quota_exhausted');
+  const hasInvalidJson = relevant.some((d) => d.code === 'invalid_json');
+  const hasServerError = relevant.some((d) => d.code === 'server_error');
+  const hasModelUnavailable = relevant.some((d) => d.code === 'model_unavailable');
+  const hasNetworkError = relevant.some((d) => d.code === 'network_error');
+
+  if (relevant.length > 0 && relevant.every((d) => d.code === 'auth')) {
+    return {
+      errorCode: 'auth',
+      upstreamStatus: finalClassified.upstreamStatus ?? 401,
+      errorMessage: finalClassified.userMessage,
+    };
+  }
+  if (relevant.length > 0 && relevant.every((d) => d.code === 'quota_exhausted')) {
+    return {
+      errorCode: 'quota_exhausted',
+      upstreamStatus: 429,
+      errorMessage: `Kuota harian / batas proyek (HTTP 429) habis pada ${modelsCount} model AI yang dicoba. Foto struk tetap aman — gunakan Tempel Teks / Isi Manual atau coba lagi setelah kuota reset.`,
+    };
+  }
+  if (finalClassified.code === 'invalid_request') {
+    return {
+      errorCode: 'invalid_request',
+      upstreamStatus: finalClassified.upstreamStatus ?? 400,
+      errorMessage: finalClassified.userMessage,
+    };
+  }
+
+  const lastReal = realAttempts[realAttempts.length - 1] || relevant[relevant.length - 1];
+  const dominantCode = lastReal?.code && lastReal.code !== 'ok' ? lastReal.code : finalClassified.code;
+  const dominantStatus = lastReal?.upstreamStatus ?? finalClassified.upstreamStatus ?? null;
+
+  const causes: string[] = [];
+  if (hasOverloaded503) causes.push('HTTP 503 beban tinggi');
+  if (hasTimeout) causes.push('Timeout batas waktu');
+  if (hasRateLimit) causes.push('HTTP 429 batas per menit');
+  if (hasDailyQuota) causes.push('HTTP 429 kuota harian model habis');
+  if (hasServerError) causes.push(`HTTP ${relevant.find((d) => d.code === 'server_error')?.upstreamStatus || 500} gangguan server`);
+  if (hasModelUnavailable) causes.push('HTTP 404 model tidak tersedia');
+  if (hasInvalidJson) causes.push('respons JSON tidak lengkap');
+  if (hasNetworkError) causes.push('koneksi jaringan terputus');
+
+  const causeText = causes.length > 0 ? causes.join(' / ') : finalClassified.userMessage;
+  const modelLabel = lastReal?.model ? ` (terakhir: ${lastReal.model})` : '';
+
+  return {
+    errorCode: dominantCode,
+    upstreamStatus: dominantStatus,
+    errorMessage: `Pembacaan struk gagal setelah mencoba ${modelsCount || 1} model AI${modelLabel}: ${causeText}. Foto struk Anda tetap aman.`,
+  };
 }
 
 const VALID_DISCOUNT_OCR_STATUSES = new Set(['identified', 'needs_verification', 'unclear']);

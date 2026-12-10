@@ -108,9 +108,9 @@ async function runTests() {
       envConfig: { geminiApiKey: 'AIzaTest' },
       coordinator: coord,
       onProgress: (ev) => events.push(ev),
-      listGeminiModelsFn: async () => ['gemini-4-hydrogen', 'gemini-3.6-flash'],
+      listGeminiModelsFn: async () => ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-4-hydrogen'],
       callGeminiFn: async ({ model }) => {
-        assert.equal(model, 'gemini-4-hydrogen');
+        assert.equal(model, 'gemini-3.5-flash-lite');
         return makeSampleReceiptPayload('Ramen Ichiran');
       },
       randomFn: () => 0,
@@ -119,7 +119,7 @@ async function runTests() {
     assert.equal(outcome.body.success, true);
     assert.equal(outcome.body.providerUsed, 'gemini');
     assert.equal(outcome.body.fallbackLayer, 1);
-    assert.equal(outcome.body.model, 'gemini-4-hydrogen');
+    assert.equal(outcome.body.model, 'gemini-3.5-flash-lite');
     assert.equal(outcome.body.data.merchantName, 'Ramen Ichiran');
     assert.ok(events.some((e) => e.phase === 'primary'));
     assert.ok(events.some((e) => e.phase === 'validating'));
@@ -139,13 +139,13 @@ async function runTests() {
       envConfig: { geminiApiKey: 'AIzaTest' },
       coordinator: coord,
       onProgress: (ev) => events.push(ev),
-      listGeminiModelsFn: async () => ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+      listGeminiModelsFn: async () => ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-4-hydrogen'],
       callGeminiFn: async ({ model }) => {
         calledModels.push(model);
-        if (model === 'gemini-4-hydrogen') {
+        if (model === 'gemini-3.5-flash-lite') {
           throw Object.assign(new Error('This model is currently experiencing high demand'), { status: 503 });
         }
-        if (model === 'gemini-3.5-flash-lite') {
+        if (model === 'gemini-3.6-flash') {
           throw Object.assign(new Error('Service unavailable'), { status: 503 });
         }
         return makeSampleReceiptPayload('AEON Mall', true);
@@ -156,10 +156,10 @@ async function runTests() {
     assert.equal(outcome.body.success, true);
     assert.equal(outcome.body.providerUsed, 'gemini');
     assert.equal(outcome.body.fallbackLayer, 2);
-    assert.equal(outcome.body.model, 'gemini-3.6-flash');
+    assert.equal(outcome.body.model, 'gemini-4-hydrogen');
     assert.equal(outcome.body.data.items[0].discountEntries?.length, 2);
+    assert.ok(calledModels.includes('gemini-3.5-flash-lite'));
     assert.ok(calledModels.includes('gemini-4-hydrogen'));
-    assert.ok(calledModels.includes('gemini-3.6-flash'));
     assert.ok(events.some((e) => e.phase === 'retrying_primary'));
     assert.ok(events.some((e) => e.phase === 'alternative_model'));
   }
@@ -345,11 +345,12 @@ async function runTests() {
   }
 
   // =========================================================================
-  // SCENARIO 5: All providers fail temporarily + persistent photo/job + auto-recovery
+  // SCENARIO 5: All providers fail temporarily -> sole provider circuit NOT locked out + distinct error diagnostics
   // =========================================================================
   {
     const coord = new ReceiptQuotaCoordinator();
     let recovered = false;
+    let callAttempts = 0;
 
     const failOutcome = await routeReceiptOcrRequest({
       cleanBase64: 'AAA_TEST_RECEIPT_5',
@@ -357,8 +358,9 @@ async function runTests() {
       userInstructions: '',
       envConfig: { geminiApiKey: 'AIzaTest' },
       coordinator: coord,
-      listGeminiModelsFn: async () => ['gemini-4-hydrogen', 'gemini-3.6-flash'],
+      listGeminiModelsFn: async () => ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.5-flash'],
       callGeminiFn: async () => {
+        callAttempts += 1;
         if (!recovered) {
           throw Object.assign(new Error('Temporary 503 outage'), { status: 503 });
         }
@@ -368,7 +370,33 @@ async function runTests() {
     });
     assert.equal(failOutcome.body.success, false);
     assert.equal(failOutcome.body.retryable, true);
+    assert.equal(failOutcome.body.errorCode, 'overloaded');
+    assert.equal(failOutcome.body.upstreamStatus, 503);
+    assert.ok(failOutcome.body.error?.includes('HTTP 503'));
     assert.ok(failOutcome.body.error?.includes('Foto struk Anda tetap aman'));
+    assert.equal(
+      coord.isProviderCircuitOpen('gemini'),
+      false,
+      'Sole configured provider circuit breaker MUST NOT trip and block client auto-retries'
+    );
+
+    // Distinct timeout diagnostics check (must report timeout, NOT 503)
+    const coordTimeout = new ReceiptQuotaCoordinator();
+    const timeoutOutcome = await routeReceiptOcrRequest({
+      cleanBase64: 'AAA_TEST_RECEIPT_TIMEOUT',
+      mimeType: 'image/jpeg',
+      userInstructions: '',
+      envConfig: { geminiApiKey: 'AIzaTest' },
+      coordinator: coordTimeout,
+      listGeminiModelsFn: async () => ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+      callGeminiFn: async () => {
+        throw Object.assign(new Error('AI request timed out'), { name: 'AbortError' });
+      },
+      randomFn: () => 0,
+    });
+    assert.equal(timeoutOutcome.body.success, false);
+    assert.equal(timeoutOutcome.body.errorCode, 'timeout');
+    assert.ok(timeoutOutcome.body.error?.includes('Timeout batas waktu'));
 
     // Persist job in ReceiptOcrJobStore as client does before auto-retry
     const autoDelay = computeClientAutoRetryDelayMs(0, 0, () => 0);
@@ -396,20 +424,24 @@ async function runTests() {
     const saved = ReceiptOcrJobStore.getJob('sess_5', 1);
     assert.equal(saved?.draftReceiptId, 'rec_5_saved_photo');
 
-    // Simulate auto-recovery when service comes back online
+    // Simulate auto-recovery WITHOUT needing manual clearProviderCircuit when service comes back online
     recovered = true;
-    coord.clearProviderCircuit('gemini');
+    const prevCalls = callAttempts;
     const retryOutcome = await routeReceiptOcrRequest({
       cleanBase64: 'AAA_TEST_RECEIPT_5',
       mimeType: 'image/jpeg',
       userInstructions: '',
-      bypassCache: true,
+      bypassCache: false,
       envConfig: { geminiApiKey: 'AIzaTest' },
       coordinator: coord,
-      listGeminiModelsFn: async () => ['gemini-4-hydrogen', 'gemini-3.6-flash'],
-      callGeminiFn: async () => makeSampleReceiptPayload('Sate Khas Senayan'),
+      listGeminiModelsFn: async () => ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.5-flash'],
+      callGeminiFn: async () => {
+        callAttempts += 1;
+        return makeSampleReceiptPayload('Sate Khas Senayan');
+      },
       randomFn: () => 0,
     });
+    assert.ok(callAttempts > prevCalls, 'Auto-retry must actually call Gemini without circuit breaker lockout');
     assert.equal(retryOutcome.body.success, true);
     assert.equal(retryOutcome.body.data.merchantName, 'Sate Khas Senayan');
     ReceiptOcrJobStore.clearJob('sess_5', 1);

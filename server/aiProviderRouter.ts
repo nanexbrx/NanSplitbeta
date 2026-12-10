@@ -1,5 +1,6 @@
 import {
   AiProviderId,
+  buildDetailedOcrFailureSummary,
   buildOcrRequestSignature,
   ClassifiedReceiptOcrError,
   classifyReceiptOcrError,
@@ -174,7 +175,7 @@ STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
    - 'additional_fee': Packaging fee, Take Away charge, Delivery fee, Platform fee, Admin fee.
    - 'rounding': Pembulatan, Rounding, +/- adjustment.
    - 'other_charge': Any unfamiliar, ambiguous, or custom surcharge. If uncertain, classify as 'other_charge' with explanatory notes. DO NOT drop or ignore charges.
-5. In Indonesian receipts (IDR / Rupiah), numbers like 45.000 or 45000 mean 45000. Convert all prices to standard numbers.
+5. In Indonesian receipts (IDR / Rupiah), dots are thousands separators: 45.000 means 45000, 100.100 means 100100, and 206.250 means 206250. NEVER output decimals like 100.1 or 45.0 for IDR prices — ALWAYS convert to full integer numbers (e.g. 45000, 100100, 206250).
 6. Printed Totals:
    - 'subtotal': Extract the printed subtotal if shown (or sum of net item prices before receipt-level tax/service/bill discount).
    - 'grandTotal': Extract the printed final Grand Total / Total Bayar exactly as printed on the receipt. Do NOT alter printed totals to force reconciliation.
@@ -778,10 +779,14 @@ export async function routeReceiptOcrRequest(
       const promptWithSchema = buildReceiptExtractionPrompt(safeInstructions, false);
       const promptJsonText = buildReceiptExtractionPrompt(safeInstructions, true);
 
-      // Helper to order Layer 3/4 providers: unfailed healthy ones first, circuit-open skipped (unless half-open)
+      // Helper to order providers: skip open circuits ONLY when alternative providers exist (or auth key is invalid),
+      // NEVER let a circuit breaker lock out the sole configured provider during automatic/manual retries!
       const shouldSkipByCircuit = (provider: AiProviderId): boolean => {
         if (coordinator.isProviderCircuitOpen(provider)) {
           const st = coordinator.getProviderCircuitState(provider);
+          if (provider === 'gemini' && !hasLayer3Or4 && st?.tripReason !== 'auth_invalid_key') {
+            return false;
+          }
           diagnostics.push({
             provider,
             model: provider,
@@ -1068,7 +1073,7 @@ export async function routeReceiptOcrRequest(
                 layer: fallbackLayer,
                 model: target.name,
                 upstreamStatus: 200,
-                code: 'unknown',
+                code: 'ok',
                 elapsedMs: Date.now() - attemptStart,
               });
               break;
@@ -1077,6 +1082,7 @@ export async function routeReceiptOcrRequest(
               const classified = classifyReceiptOcrError(err);
               lastClassified = classified;
               const elapsedMs = Date.now() - attemptStart;
+              const rawDetail = sanitizePublicErrorText(String(err?.message || '')).replace(/\s+/g, ' ').slice(0, 180);
               diagnostics.push({
                 provider: 'gemini',
                 layer: target.tier === 'primary' ? 1 : 2,
@@ -1086,6 +1092,7 @@ export async function routeReceiptOcrRequest(
                 elapsedMs,
                 quotaMetric: classified.quotaMetric,
                 retryAfterMs: classified.retryAfterMs,
+                ...(rawDetail ? { detail: rawDetail } : {}),
               });
               console.warn(
                 `[AI OCR][gemini] ${target.name} attempt=${attempt} code=${classified.code} status=${classified.upstreamStatus || '-'} payloadKB=${imagePayloadKB} elapsed=${elapsedMs}ms`
@@ -1189,12 +1196,13 @@ export async function routeReceiptOcrRequest(
                 layer: 2,
                 model: `${alt.name}(no-schema)`,
                 upstreamStatus: 200,
-                code: 'unknown',
+                code: 'ok',
                 elapsedMs: Date.now() - attemptStart,
               });
             } catch (err: any) {
               lastError = err;
               lastClassified = classifyReceiptOcrError(err);
+              const rawDetail = sanitizePublicErrorText(String(err?.message || '')).replace(/\s+/g, ' ').slice(0, 180);
               diagnostics.push({
                 provider: 'gemini',
                 layer: 2,
@@ -1202,16 +1210,10 @@ export async function routeReceiptOcrRequest(
                 upstreamStatus: lastClassified.upstreamStatus,
                 code: lastClassified.code,
                 elapsedMs: Date.now() - attemptStart,
+                ...(rawDetail ? { detail: rawDetail } : {}),
               });
             }
           }
-        }
-
-        if (!parsedData && !hasLayer3Or4 && consecutiveGeminiOutageFailures >= 3) {
-          coordinator.recordProviderFailure('gemini', lastClassified, {
-            tripThreshold: 1,
-            forceOpenMs: 20_000,
-          });
         }
       };
 
@@ -1409,7 +1411,7 @@ export async function routeReceiptOcrRequest(
             layer: spec.layer,
             model: spec.modelLabel,
             upstreamStatus: 200,
-            code: 'unknown',
+            code: 'ok',
             elapsedMs: Date.now() - attemptStart,
           });
         } catch (err: any) {
@@ -1417,6 +1419,7 @@ export async function routeReceiptOcrRequest(
           const classified = classifyReceiptOcrError(err);
           lastClassified = classified;
           const elapsedMs = Date.now() - attemptStart;
+          const rawDetail = sanitizePublicErrorText(String(err?.message || '')).replace(/\s+/g, ' ').slice(0, 180);
           diagnostics.push({
             provider: spec.provider,
             layer: spec.layer,
@@ -1426,6 +1429,7 @@ export async function routeReceiptOcrRequest(
             elapsedMs,
             quotaMetric: classified.quotaMetric,
             retryAfterMs: classified.retryAfterMs,
+            ...(rawDetail ? { detail: rawDetail } : {}),
           });
           console.warn(
             `[AI OCR][${spec.provider}] ${spec.modelLabel} code=${classified.code} status=${classified.upstreamStatus || '-'} payloadKB=${imagePayloadKB} elapsed=${elapsedMs}ms`
@@ -1485,30 +1489,24 @@ export async function routeReceiptOcrRequest(
           return minRem === -1 ? d.retryAfterMs : Math.min(minRem, d.retryAfterMs);
         }, -1);
 
+        const failureSummary = buildDetailedOcrFailureSummary(diagnostics, finalClassified);
+
         const httpStatus = allFailedByAuth
           ? 500
-          : finalClassified.code === 'invalid_request'
+          : failureSummary.errorCode === 'invalid_request'
             ? 400
-            : allFailedByQuota || finalClassified.code === 'rate_limited'
+            : allFailedByQuota || failureSummary.errorCode === 'rate_limited'
               ? 429
               : 200;
-
-        const userFacingError = allFailedByAuth
-          ? finalClassified.userMessage
-          : allFailedByQuota
-            ? finalClassified.userMessage
-            : finalClassified.code === 'invalid_request'
-              ? finalClassified.userMessage
-              : 'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.';
 
         return {
           httpStatus,
           body: {
             success: false,
-            error: userFacingError,
-            errorCode: allFailedByAuth ? 'auth' : allFailedByQuota ? 'quota_exhausted' : finalClassified.code,
-            upstreamStatus: finalClassified.upstreamStatus ?? null,
-            retryable: !allFailedByAuth && !allFailedByQuota && finalClassified.code !== 'invalid_request' && anyRetryableAttempt,
+            error: failureSummary.errorMessage,
+            errorCode: failureSummary.errorCode,
+            upstreamStatus: failureSummary.upstreamStatus,
+            retryable: !allFailedByAuth && !allFailedByQuota && failureSummary.errorCode !== 'invalid_request' && anyRetryableAttempt,
             isDailyQuotaExhausted: allFailedByQuota,
             quotaScope: finalClassified.quotaScope,
             quotaMetric: finalClassified.quotaMetric ?? null,
@@ -1534,7 +1532,7 @@ export async function routeReceiptOcrRequest(
 
       const normalized = normalizeScannedReceiptPayload(parsedData, safeInstructions);
       const finalProvider: AiProviderId = usedProvider || 'gemini';
-      const finalModel = usedModel || 'gemini-4-hydrogen';
+      const finalModel = usedModel || 'gemini-3.5-flash-lite';
 
       const successDiagnostics = {
         providerUsed: finalProvider,

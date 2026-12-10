@@ -121,7 +121,7 @@ async function runTests() {
     const selected = selectAvailableReceiptAiModels(listedSet);
     assert.deepEqual(
       selected.map((m) => m.name),
-      ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.7-flash']
+      ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.7-flash']
     );
     assert.equal(selected[0].tier, 'primary');
     assert.equal(selected[0].maxAttempts, 2);
@@ -133,7 +133,7 @@ async function runTests() {
     );
     assert.deepEqual(
       partial.map((m) => m.name),
-      ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+      ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
     );
   }
 

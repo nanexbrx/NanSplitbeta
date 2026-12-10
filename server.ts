@@ -1515,6 +1515,9 @@ app.post('/api/scan-receipt', async (req, res) => {
       : [];
 
     if (wantsStream) {
+      const firstModel =
+        selectAvailableReceiptAiModels(receiptOcrCoordinator.getCachedListedModels())[0]?.name ||
+        'gemini-3.5-flash-lite';
       res.status(200);
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1525,7 +1528,7 @@ app.post('/api/scan-receipt', async (req, res) => {
         phase: 'primary',
         provider: 'gemini',
         layer: 1,
-        model: 'gemini-4-hydrogen',
+        model: firstModel,
         attempt: 1,
         message: 'Membaca struk dengan Gemini...',
       });
@@ -1546,7 +1549,7 @@ app.post('/api/scan-receipt', async (req, res) => {
       failedProvidersHint: safeFailedProviders,
       coordinator: receiptOcrCoordinator,
       onProgress: wantsStream ? onProgress : undefined,
-      totalBudgetMs: 48000,
+      totalBudgetMs: 52000,
     });
 
     if (wantsStream) {
@@ -1750,14 +1753,16 @@ CRITICAL BOUNDARY RULES:
         ],
       };
 
-      const models = selectAvailableReceiptAiModels(receiptOcrCoordinator.getCachedListedModels());
+      const models = selectAvailableReceiptAiModels(receiptOcrCoordinator.getCachedListedModels())
+        .filter((m) => m.name !== 'gemini-4-hydrogen')
+        .slice(0, 3);
       let parsedRaw: unknown = null;
       let usedModel = '';
       let lastCode: ReceiptOcrErrorCode = 'unknown';
 
       for (const target of models) {
         if (parsedRaw || routeAbort.signal.aborted) break;
-        const cooldown = receiptOcrCoordinator.getActiveCooldown(target.name);
+        const cooldown = cornerDetectionCoordinator.getActiveCooldown(target.name);
         if (cooldown) {
           lastCode = cooldown.code;
           continue;
@@ -1769,7 +1774,7 @@ CRITICAL BOUNDARY RULES:
 
         let timer: any;
         try {
-          const timeoutMs = Math.min(target.timeoutMs || 14500, 14500);
+          const timeoutMs = Math.min(target.timeoutMs || 12000, 12000);
           const timeoutPromise = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               const err = new Error('Corner detection timeout');
@@ -1784,9 +1789,7 @@ CRITICAL BOUNDARY RULES:
             responseSchema,
             abortSignal: attemptController.signal,
           };
-          if (target.thinkingLevel === 'LOW') {
-            callConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-          } else if (target.thinkingLevel === 'MINIMAL') {
+          if (target.thinkingLevel === 'MINIMAL') {
             callConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
           }
 
@@ -1808,13 +1811,13 @@ CRITICAL BOUNDARY RULES:
           if (rawText) {
             parsedRaw = JSON.parse(rawText);
             usedModel = target.name;
-            receiptOcrCoordinator.clearModelCooldown(target.name);
+            cornerDetectionCoordinator.clearModelCooldown(target.name);
             break;
           }
         } catch (err: any) {
           const classified = classifyReceiptOcrError(err);
           lastCode = classified.code;
-          receiptOcrCoordinator.recordModelFailure(target.name, classified);
+          cornerDetectionCoordinator.recordModelFailure(target.name, classified);
           if (classified.code === 'auth' || routeAbort.signal.aborted) {
             break;
           }

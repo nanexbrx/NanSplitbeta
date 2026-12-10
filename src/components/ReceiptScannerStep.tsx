@@ -644,13 +644,13 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             status: 'analyzing',
             attempts: currentRetryIndex + 1,
             activeProvider: 'gemini',
-            activeModel: 'gemini-4-hydrogen',
+            activeModel: 'gemini-3.5-flash-lite',
           });
 
           const reqController = new AbortController();
           const timer = window.setTimeout(
             () => reqController.abort(new Error('Client OCR timeout')),
-            56000
+            58000
           );
           const onOuter = () => reqController.abort(controller.signal.reason);
           controller.signal.addEventListener('abort', onOuter, { once: true });
@@ -791,7 +791,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   retryable: true,
                   isDailyQuotaExhausted: false,
                   error:
-                    'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+                    'Aliran respons server terputus sebelum hasil pembacaan struk lengkap diterima. Foto struk Anda tetap aman.',
                 };
               }
             } else {
@@ -817,7 +817,9 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   error:
                     resp.status === 413
                       ? 'Ukuran foto struk melebihi batas server.'
-                      : 'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+                      : resp.status >= 500
+                        ? `Server mengembalikan HTTP ${resp.status} tanpa respons JSON valid. Foto struk Anda tetap aman.`
+                        : `Respons server (HTTP ${resp.status}) tidak berbentuk JSON valid. Foto struk Anda tetap aman.`,
                 };
               } else {
                 result = {
@@ -838,8 +840,9 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               errorCode: isTimeout ? 'timeout' : 'network_error',
               retryable: true,
               isDailyQuotaExhausted: false,
-              error:
-                'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+              error: isTimeout
+                ? 'Permintaan pembacaan struk melewati batas waktu tunggu (58 detik). Foto struk Anda tetap aman.'
+                : 'Koneksi jaringan ke server terputus saat memproses foto struk. Foto struk Anda tetap aman.',
             };
           } finally {
             window.clearTimeout(timer);
@@ -959,7 +962,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           markAiFailure({
             error:
               result.error ||
-              'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+              'Pembacaan struk gagal diproses oleh layanan AI. Foto struk Anda tetap aman — tekan Coba Lagi Sekarang atau gunakan Tempel Teks / Isi Manual.',
             errorCode: result.errorCode || 'unknown',
             upstreamStatus: result.upstreamStatus ?? result.status,
             retryable: result.retryable ?? true,
@@ -973,7 +976,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           }
           markAiFailure({
             error:
-              'Semua layanan AI sedang tidak tersedia sementara. Foto struk Anda tetap aman. NanSplit akan mencoba kembali secara otomatis.',
+              'Terjadi gangguan tidak terduga saat memproses struk. Foto struk Anda tetap aman — tekan Coba Lagi Sekarang atau gunakan Tempel Teks / Isi Manual.',
             errorCode: 'unknown',
             retryable: true,
           });
@@ -1278,7 +1281,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 )}
               </div>
               <p className="text-xs text-rose-700 leading-relaxed">{scanError}</p>
-              {autoRetrySecondsLeft > 0 && (
+              {autoRetrySecondsLeft > 0 ? (
                 <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-amber-100/80 border border-amber-300 text-[11px] font-semibold text-amber-900">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>
@@ -1292,7 +1295,13 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     Batalkan
                   </button>
                 </div>
-              )}
+              ) : autoRetryCount >= 3 ? (
+                <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 text-[11px] font-medium text-slate-700">
+                  <span>
+                    3x percobaan otomatis telah selesai dijalankan. Tekan Coba Lagi Sekarang atau pilih Tempel Teks / Isi Manual.
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
 
