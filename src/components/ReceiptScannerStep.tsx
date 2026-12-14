@@ -352,6 +352,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             receiptIndex: Math.max(0, receiptNumber - 1),
             primarySource: scanProcessResult ? scanProcessResult.primaryBlob : previewImage!,
             originalSource: scanProcessResult ? scanProcessResult.originalBlob : previewImage!,
+            isProcessedScan: scanProcessResult ? scanProcessResult.status === 'enhanced' : false,
             shareToken: session.paymentHub?.shareToken,
           })
         )
@@ -650,7 +651,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           const reqController = new AbortController();
           const timer = window.setTimeout(
             () => reqController.abort(new Error('Client OCR timeout')),
-            58000
+            65000
           );
           const onOuter = () => reqController.abort(controller.signal.reason);
           controller.signal.addEventListener('abort', onOuter, { once: true });

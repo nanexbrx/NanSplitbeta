@@ -17,7 +17,6 @@ import {
   ChevronRight,
   X,
   FileText,
-  ScanLine,
   Lock,
   Camera,
   ZoomIn,
@@ -367,11 +366,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const destinationsSectionRef = useRef<HTMLDivElement>(null);
   const uploadSectionRef = useRef<HTMLDivElement>(null);
 
-  // Receipt photo viewer modal (primary loads first, original fetched lazily in background, zoom 100%-300%)
+  // Receipt photo viewer modal (displays final processed scan only, zoom 100%-300%)
   const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
   const [receiptImgDataUrl, setReceiptImgDataUrl] = useState<string | null>(null);
-  const [receiptOrigDataUrl, setReceiptOrigDataUrl] = useState<string | null>(null);
-  const [receiptImgMode, setReceiptImgMode] = useState<'primary' | 'original'>('primary');
   const [loadingReceiptImg, setLoadingReceiptImg] = useState(false);
   const [receiptImgError, setReceiptImgError] = useState<string | null>(null);
   const [receiptZoomIdx, setReceiptZoomIdx] = useState(0);
@@ -1024,8 +1021,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     viewingReceiptRequestRef.current = reqKey;
     setViewingReceiptId(receiptId);
     setReceiptImgDataUrl(null);
-    setReceiptOrigDataUrl(null);
-    setReceiptImgMode('primary');
     setReceiptZoomIdx(0);
     setReceiptImgError(null);
     setLoadingReceiptImg(true);
@@ -1040,24 +1035,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       if (viewingReceiptRequestRef.current !== reqKey) return;
       setReceiptImgDataUrl(primaryUrl);
       setLoadingReceiptImg(false);
-
-      PaymentHubService.fetchPublicReceiptImageDataUrl(
-        hub.ownerUid,
-        shareToken,
-        receiptId,
-        hub.updatedAt,
-        'original'
-      )
-        .then((origUrl) => {
-          if (viewingReceiptRequestRef.current === reqKey && origUrl && origUrl !== primaryUrl) {
-            setReceiptOrigDataUrl(origUrl);
-          }
-        })
-        .catch(() => {});
     } catch (err: any) {
       if (viewingReceiptRequestRef.current === reqKey) {
         setReceiptImgError(
-          err?.message || 'Foto struk tidak tersedia atau akses link telah dicabut.'
+          err?.message || 'Hasil scan struk tidak tersedia atau akses link telah dicabut.'
         );
         setLoadingReceiptImg(false);
       }
@@ -1821,8 +1802,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       </h2>
                       <p className="text-xs text-slate-500">
                         {selectedMemberId && memberDetail?.memberId === selectedMemberId
-                          ? `Rincian pesanan ${memberDetail.memberName} dan bukti struk asli sumber tagihan.`
-                          : 'Foto struk asli tagihan bersama. Pilih nama Anda di atas untuk melihat rincian pesanan pribadi.'}
+                          ? `Rincian pesanan ${memberDetail.memberName} dan hasil scan struk tagihan.`
+                          : 'Hasil scan struk tagihan bersama. Pilih nama Anda di atas untuk melihat rincian pesanan pribadi.'}
                       </p>
                     </div>
                   </div>
@@ -2055,7 +2036,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       receiptsMeta={safeReceiptsMeta}
                       onOpenReceiptPhoto={handleOpenReceiptPhoto}
                       title={`Struk Tagihan Asli (${safeReceiptsMeta.length})`}
-                      subtitle="Ketuk foto struk untuk membuka ukuran penuh dengan fitur zoom."
+                      subtitle="Ketuk hasil scan struk untuk membuka ukuran penuh dengan fitur zoom."
                     />
                   )}
                 </section>
@@ -2519,10 +2500,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       >
         {viewingReceiptId && (() => {
           const meta = safeReceiptsMeta.find((r) => r.receiptId === viewingReceiptId);
-          const activeSrc =
-            receiptImgMode === 'original' && receiptOrigDataUrl
-              ? receiptOrigDataUrl
-              : receiptImgDataUrl;
+          const activeSrc = receiptImgDataUrl;
           const RECEIPT_ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3] as const;
           const RECEIPT_ZOOM_CLASSES = [
             'w-full max-w-full',
@@ -2544,7 +2522,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         Struk · {meta?.merchantName || meta?.name || 'Rincian Belanja'}
                       </h3>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
-                        {receiptImgMode === 'original' ? 'Foto Asli' : 'Hasil Scan'}
+                        Hasil Scan
                       </span>
                     </div>
                     {meta?.date && (
@@ -2559,7 +2537,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       viewingReceiptRequestRef.current = null;
                       setViewingReceiptId(null);
                       setReceiptImgDataUrl(null);
-                      setReceiptOrigDataUrl(null);
                       setReceiptImgError(null);
                       setReceiptZoomIdx(0);
                     }}
@@ -2568,35 +2545,6 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-
-                {receiptOrigDataUrl && receiptImgDataUrl && (
-                  <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setReceiptImgMode('primary')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
-                        receiptImgMode === 'primary'
-                          ? 'bg-sky-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <ScanLine className="w-3.5 h-3.5" />
-                      <span>Hasil Scan (Utama)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReceiptImgMode('original')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
-                        receiptImgMode === 'original'
-                          ? 'bg-slate-800 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      <span>Foto Asli</span>
-                    </button>
-                  </div>
-                )}
 
                 {activeSrc && !loadingReceiptImg && !receiptImgError && (
                   <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs">

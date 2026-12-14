@@ -177,7 +177,7 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     };
   }
 
-  const hasDailyOrZeroQuotaSignal =
+  const hasExplicitPerDaySignal =
     quotaMeta.quotaLimitValue === 0 ||
     lower.includes('limit: 0') ||
     lower.includes('perday') ||
@@ -188,10 +188,18 @@ export function classifyReceiptOcrError(err: any): ClassifiedReceiptOcrError {
     lower.includes('insufficient quota') ||
     lower.includes('insufficient_quota') ||
     lower.includes('exceeded your current quota') ||
-    lower.includes('credit balance is too low') ||
-    (lower.includes('free_tier') && !retryAfterMs) ||
-    (lower.includes('billing') && !retryAfterMs) ||
-    (lower.includes('quota exceeded for metric') && !retryAfterMs);
+    lower.includes('credit balance is too low');
+
+  const isOnlyPerMinuteSignal =
+    (lower.includes('perminute') || lower.includes('per_minute') || lower.includes('requests per minute')) &&
+    !hasExplicitPerDaySignal;
+
+  const hasDailyOrZeroQuotaSignal =
+    !isOnlyPerMinuteSignal &&
+    (hasExplicitPerDaySignal ||
+      (lower.includes('free_tier') && !retryAfterMs) ||
+      (lower.includes('billing') && !retryAfterMs) ||
+      (lower.includes('quota exceeded for metric') && !retryAfterMs));
 
   const is429OrQuota =
     upstreamStatus === 429 ||
@@ -673,14 +681,14 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-3.5-flash-lite',
     tier: 'primary',
-    timeoutMs: 18000,
-    useSchema: true,
-    maxAttempts: 2, // Fast 4-5s vision+JSON extraction with higher Free Tier quota
+    timeoutMs: 14000,
+    useSchema: false, // JSON mode without deep constrained-schema FSM cuts latency from 13-25s to ~2-6s
+    maxAttempts: 2,
   },
   {
     name: 'gemini-3.6-flash',
     tier: 'alternative',
-    timeoutMs: 18000,
+    timeoutMs: 14000,
     thinkingLevel: 'MINIMAL',
     useSchema: true,
     maxAttempts: 1,
@@ -688,37 +696,37 @@ export const DEFAULT_RECEIPT_AI_CHAIN: ReceiptAiModelCandidate[] = [
   {
     name: 'gemini-3.5-flash',
     tier: 'alternative',
-    timeoutMs: 18000,
+    timeoutMs: 14000,
     useSchema: true,
     maxAttempts: 1,
   },
   {
     name: 'gemini-4-hydrogen',
     tier: 'alternative',
-    timeoutMs: 12000,
+    timeoutMs: 11000,
     thinkingLevel: 'LOW',
     useSchema: true,
-    maxAttempts: 1, // Keep in fallback chain; Free Tier daily quota is 20 RPD so avoid burning it as Layer 1 primary
+    maxAttempts: 1, // Free Tier daily quota is 20 RPD; keep strictly as fallback
   },
   {
     name: 'gemini-3.1-flash-lite',
     tier: 'alternative',
-    timeoutMs: 15000,
+    timeoutMs: 11000,
     thinkingLevel: 'MINIMAL',
-    useSchema: true,
+    useSchema: false,
     maxAttempts: 1,
   },
   {
     name: 'gemini-3.7-flash',
     tier: 'alternative',
-    timeoutMs: 15000,
+    timeoutMs: 11000,
     useSchema: true,
     maxAttempts: 1,
   },
   {
     name: 'gemini-3.8-flash',
     tier: 'alternative',
-    timeoutMs: 15000,
+    timeoutMs: 11000,
     useSchema: true,
     maxAttempts: 1,
   },
@@ -796,8 +804,14 @@ export function buildDetailedOcrFailureSummary(
   if (hasInvalidJson) causes.push('respons JSON tidak lengkap');
   if (hasNetworkError) causes.push('koneksi jaringan terputus');
 
+  const skippedCooldownModels = new Set(
+    diagnostics.filter((d) => d.skippedByCooldown).map((d) => d.model)
+  ).size;
+
   const causeText = causes.length > 0 ? causes.join(' / ') : finalClassified.userMessage;
-  const modelLabel = lastReal?.model ? ` (terakhir: ${lastReal.model})` : '';
+  const skippedNote =
+    skippedCooldownModels > 0 ? `; ${skippedCooldownModels} model dilewati karena limit/cooldown` : '';
+  const modelLabel = lastReal?.model ? ` (terakhir: ${lastReal.model}${skippedNote})` : '';
 
   return {
     errorCode: dominantCode,

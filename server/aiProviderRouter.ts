@@ -140,47 +140,20 @@ export function buildReceiptExtractionPrompt(userInstructions: string, includeJs
   const safeInstructions = String(userInstructions || '').trim();
   const userInstructionSection = safeInstructions
     ? `
-USER CONTEXT & INSTRUCTIONS:
-The user provided the following specific instruction/context before scanning this receipt:
-"""${safeInstructions}"""
-
-HOW TO HANDLE USER INSTRUCTIONS:
-1. Interpret user context carefully regarding items, discounts, taxes, service charges, packaging fees, or corrections.
-2. If user states "harga sudah termasuk pajak" or "tax-inclusive", mark the tax charge with isInclusive: true.
-3. If user states there is an unprinted fee (e.g. "ada biaya tambahan 5000"), add it as an additional_fee charge and note it.
-4. If user states how discounts/fees should be distributed (e.g. "diskon bagi adil sesuai persenan", "diskon proporsional", "bagi rata"), record it in 'appliedInterpretations' explaining clearly that the discount is distributed proportionally (according to order percentage) or equally to each member.
-5. If user instruction conflicts with clearly printed visual text on the receipt, do not invent false data; apply the most reasonable interpretation and report the conflict in 'validationWarnings'.
-6. Record every user context rule applied in 'appliedInterpretations'.
-`
+USER CONTEXT: """${safeInstructions}"""
+- Apply user context for taxes/inclusive pricing (isInclusive:true), extra fees (additional_fee), or discount sharing rules (record in 'appliedInterpretations').
+- If user context conflicts with printed receipt text, do not fabricate data; report conflict in 'validationWarnings'.`
     : '';
 
-  const corePrompt = `You are an expert financial receipt OCR parser for NanSplit.
-Analyze this receipt image defensively and accurately.
-Extract the merchant name, date, currency, payment method (if printed), all individual line items (name, quantity, unit price, gross price, item-level discounts, net price), and ALL receipt-level fee/charge/discount components.
+  const corePrompt = `You are a receipt OCR parser for NanSplit. Extract merchantName, date, currency, paymentMethod, items, charges, subtotal, and grandTotal defensively.
 ${userInstructionSection}
 
-STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
-1. NEVER invent, guess, or fabricate unreadable item names, numbers, dates, merchant names, payment methods, or totals.
-2. If any field, item name, price, quantity, or discount is blurry, faded, or partially obscured, set item confidence='low', leave unreadable text fields null/empty, and explicitly list what needs verification in 'fieldsToVerify' (in Indonesian).
-3. ITEM-LEVEL MULTIPLE DISCOUNTS (CRITICAL FOR AEON / RETAIL / F&B RECEIPTS):
-   - A single item MAY have zero, one, or MULTIPLE separate discount lines printed underneath or beside it (e.g., "Item Promo", "AEON Card Discount", "Member Discount", "Voucher Discount", "Promo Bank", etc.).
-   - Extract each item-specific discount separately inside that item's 'discountEntries' array. NEVER merge multiple item discounts into one entry, and keep each entry's exact printed name, positive numeric 'amount', optional 'percentage' (if printed), 'source' (e.g. 'item_promo', 'aeon_card', 'member_card', 'voucher', 'merchant_promo', 'other'), and 'ocrStatus' ('identified', 'needs_verification', or 'unclear').
-   - Set 'grossTotalPrice' to the item's price BEFORE its item-level discounts (= quantity * unitPrice when printed), and 'totalPrice' to the item's NET price AFTER subtracting all of its identified item-level 'discountEntries'.
-   - DO NOT duplicate item-level discounts inside receipt-level 'charges' — only put receipt-wide / bill-wide discounts (e.g. whole-bill voucher, cashback, global promo) in 'charges'.
-   - ANTI-GUESSING & ASSOCIATION RULE: Do NOT blindly attach a discount line to the preceding item if it is visually ambiguous whether it applies to a single item, multiple items, or the whole receipt! If discount amount or item ownership is uncertain/blurry, do NOT fabricate the amount (set amount=0 if unreadable, or preserve the printed amount with ocrStatus='needs_verification' or 'unclear') and explain clearly in 'fieldsToVerify' and 'unresolvedAmbiguities' (in Indonesian).
-4. Identify EVERY non-item receipt-level charge component printed on the receipt:
-   - 'tax': PB1, PPN, Restaurant Tax, VAT, Pajak.
-   - 'service_charge': Service Charge, SC, Servis, Layanan.
-   - 'discount': Receipt-level / bill-wide discount, promo, voucher, cashback deduction (type must be 'discount', amount positive — NEVER re-include discounts already placed in item.discountEntries).
-   - 'additional_fee': Packaging fee, Take Away charge, Delivery fee, Platform fee, Admin fee.
-   - 'rounding': Pembulatan, Rounding, +/- adjustment.
-   - 'other_charge': Any unfamiliar, ambiguous, or custom surcharge. If uncertain, classify as 'other_charge' with explanatory notes. DO NOT drop or ignore charges.
-5. In Indonesian receipts (IDR / Rupiah), dots are thousands separators: 45.000 means 45000, 100.100 means 100100, and 206.250 means 206250. NEVER output decimals like 100.1 or 45.0 for IDR prices — ALWAYS convert to full integer numbers (e.g. 45000, 100100, 206250).
-6. Printed Totals:
-   - 'subtotal': Extract the printed subtotal if shown (or sum of net item prices before receipt-level tax/service/bill discount).
-   - 'grandTotal': Extract the printed final Grand Total / Total Bayar exactly as printed on the receipt. Do NOT alter printed totals to force reconciliation.
-7. Payment Method ('paymentMethod'): Extract if visibly printed (e.g., "QRIS", "BCA Debit", "Cash / Tunai", "GoPay", "Credit Card"), else return null.
-8. Receipt Date ('date'): Carefully inspect the receipt header/footer for the purchase date (Indonesian DD/MM/YY, DD/MM/YYYY, DD-MM-YYYY, or DD Mon YYYY such as "14/10/26" -> "2026-10-14") and format as YYYY-MM-DD. If no date is printed on the receipt, return null (NEVER invent today's date).`;
+RULES:
+1. NEVER invent or guess unreadable text/numbers. If blurry/unclear, set item confidence='low', keep unreadable fields null/empty, and list checks in 'fieldsToVerify' (Indonesian).
+2. MULTIPLE ITEM DISCOUNTS (e.g. AEON/retail): An item may have multiple discount rows ("Item Promo", "AEON Card Discount", "Member Discount", "Voucher"). Store each row separately in item.discountEntries:[{name, amount, percentage, source:"item_promo|aeon_card|member_card|voucher|merchant_promo|other", ocrStatus:"identified|needs_verification|unclear"}]. Set grossTotalPrice (before item discounts) and totalPrice (net after item discounts). Do NOT duplicate item discounts in receipt-level charges. If ownership/amount is ambiguous, do NOT guess; mark ocrStatus='needs_verification'|'unclear' and explain in 'fieldsToVerify' + 'unresolvedAmbiguities' (Indonesian).
+3. RECEIPT-LEVEL CHARGES ('charges'): Extract every bill-wide charge: 'tax' (PB1/PPN/VAT), 'service_charge' (Service/SC), 'discount' (bill-wide promo/voucher, type='discount', positive amount), 'additional_fee' (Packaging/Take Away/Delivery/Platform/Admin), 'rounding', 'other_charge'.
+4. INDONESIAN IDR INTEGERS: "." and "," in Indonesian prices are thousand separators ("45.000"->45000, "100.100"->100100, "206.250"->206250). NEVER output decimals like 100.1 for IDR — always output full integers.
+5. TOTALS, DATE & PAYMENT: Extract printed 'subtotal' and 'grandTotal' exactly as printed; extract 'paymentMethod' if printed else null; parse purchase 'date' as YYYY-MM-DD (Indonesian DD/MM/YY -> 20YY-MM-DD) or null if absent.`;
 
   if (!includeJsonShape) {
     return corePrompt;
@@ -188,8 +161,8 @@ STRICT ANTI-FABRICATION, MULTI-DISCOUNT & CHARGE RULES:
 
   return `${corePrompt}
 
-IMPORTANT: Return ONLY a valid JSON object matching this exact structure (no markdown explanation outside JSON):
-{"merchantName": "string", "date": "YYYY-MM-DD or null", "currency": "IDR", "paymentMethod": "string or null", "items": [{"name": "string", "quantity": 1, "unitPrice": 0, "grossTotalPrice": 0, "totalPrice": 0, "discountEntries": [{"name": "string", "amount": 0, "percentage": null, "source": "item_promo|aeon_card|member_card|voucher|merchant_promo|other", "ocrStatus": "identified|needs_verification|unclear"}], "confidence": "high|medium|low"}], "charges": [{"name": "string", "category": "tax|service_charge|discount|additional_fee|rounding|other_charge", "type": "charge|discount", "amount": 0, "isInclusive": false}], "subtotal": 0, "tax": 0, "serviceCharge": 0, "discount": 0, "additionalFees": 0, "grandTotal": 0, "fieldsToVerify": [], "appliedInterpretations": [], "unresolvedAmbiguities": [], "validationWarnings": []}`;
+Return ONLY valid JSON (no markdown):
+{"merchantName":"string","date":"YYYY-MM-DD|null","currency":"IDR","paymentMethod":"string|null","items":[{"name":"string","quantity":1,"unitPrice":0,"grossTotalPrice":0,"totalPrice":0,"discountEntries":[{"name":"string","amount":0,"percentage":null,"source":"item_promo|aeon_card|member_card|voucher|merchant_promo|other","ocrStatus":"identified|needs_verification|unclear"}],"confidence":"high|medium|low"}],"charges":[{"name":"string","category":"tax|service_charge|discount|additional_fee|rounding|other_charge","type":"charge|discount","amount":0,"isInclusive":false}],"subtotal":0,"tax":0,"serviceCharge":0,"discount":0,"additionalFees":0,"grandTotal":0,"fieldsToVerify":[],"appliedInterpretations":[],"unresolvedAmbiguities":[],"validationWarnings":[]}`;
 }
 
 function makeHttpError(status: number, message: string, headers?: any): Error {
@@ -760,7 +733,7 @@ export async function routeReceiptOcrRequest(
     signature,
     async (emitProgress) => {
       const startedAt = Date.now();
-      const deadlineAt = startedAt + (input.totalBudgetMs ?? 48000);
+      const deadlineAt = startedAt + (input.totalBudgetMs ?? 56000);
       const diagnostics: ReceiptOcrAttemptDiagnostic[] = [];
       const attemptedProviders = new Set<AiProviderId>();
       const attemptedModels: string[] = [];
@@ -1212,6 +1185,95 @@ export async function routeReceiptOcrRequest(
                 elapsedMs: Date.now() - attemptStart,
                 ...(rawDetail ? { detail: rawDetail } : {}),
               });
+            }
+          }
+        }
+
+        // End-of-chain re-probe of Layer 1 primary if it failed ONLY from a transient 503/timeout spike
+        // and alternative models burned enough time for the spike to clear
+        if (!parsedData && !stopAll && !stopGemini && !hasLayer3Or4) {
+          const primaryTarget = modelsToTry.find((m) => m.tier === 'primary');
+          const primaryLastAttempt = primaryTarget
+            ? [...diagnostics].reverse().find((d) => d.model === primaryTarget.name && !d.skippedByCooldown)
+            : undefined;
+          const hadOtherModelsAfterPrimary = Boolean(
+            primaryTarget &&
+              diagnostics.some((d) => d.model !== primaryTarget.name)
+          );
+          const primaryTransientlyFailed =
+            primaryLastAttempt &&
+            (primaryLastAttempt.code === 'overloaded' ||
+              primaryLastAttempt.code === 'server_error' ||
+              primaryLastAttempt.code === 'timeout');
+          const remainingMs = deadlineAt - Date.now();
+
+          if (
+            primaryTarget &&
+            primaryTransientlyFailed &&
+            hadOtherModelsAfterPrimary &&
+            !coordinator.getActiveCooldown(primaryTarget.name) &&
+            remainingMs >= 9000
+          ) {
+            for (let reProbe = 1; reProbe <= 2 && !parsedData; reProbe++) {
+              const remBefore = deadlineAt - Date.now();
+              if (remBefore < 9000) break;
+              if (remBefore >= 14000) {
+                await new Promise((r) => setTimeout(r, reProbe === 1 ? 1200 : 1800));
+              }
+              const remFinal = deadlineAt - Date.now();
+              if (remFinal < 7500) break;
+              emitProgress({
+                phase: 'retrying_primary',
+                provider: 'gemini',
+                layer: 1,
+                model: primaryTarget.name,
+                attempt: 2 + reProbe,
+                message: 'Mencoba ulang model utama setelah model alternatif sibuk...',
+              });
+              const attemptStart = Date.now();
+              try {
+                parsedData = await callGemini({
+                  model: primaryTarget.name,
+                  timeoutMs: Math.min(14000, remFinal - 800),
+                  thinkingLevel: primaryTarget.thinkingLevel,
+                  useSchema: primaryTarget.useSchema,
+                  mimeType: input.mimeType,
+                  cleanBase64: input.cleanBase64,
+                  prompt: primaryTarget.useSchema ? promptWithSchema : promptJsonText,
+                });
+                usedProvider = 'gemini';
+                usedModel = primaryTarget.name;
+                fallbackLayer = 1;
+                coordinator.clearModelCooldown(primaryTarget.name);
+                coordinator.recordProviderSuccess('gemini');
+                diagnostics.push({
+                  provider: 'gemini',
+                  layer: 1,
+                  model: primaryTarget.name,
+                  upstreamStatus: 200,
+                  code: 'ok',
+                  elapsedMs: Date.now() - attemptStart,
+                });
+                break;
+              } catch (err: any) {
+                lastError = err;
+                lastClassified = classifyReceiptOcrError(err);
+                const rawDetail = sanitizePublicErrorText(String(err?.message || '')).replace(/\s+/g, ' ').slice(0, 180);
+                diagnostics.push({
+                  provider: 'gemini',
+                  layer: 1,
+                  model: primaryTarget.name,
+                  upstreamStatus: lastClassified.upstreamStatus,
+                  code: lastClassified.code,
+                  elapsedMs: Date.now() - attemptStart,
+                  quotaMetric: lastClassified.quotaMetric,
+                  retryAfterMs: lastClassified.retryAfterMs,
+                  ...(rawDetail ? { detail: rawDetail } : {}),
+                });
+                if (!lastClassified.retryable || lastClassified.code === 'quota_exhausted') {
+                  break;
+                }
+              }
             }
           }
         }

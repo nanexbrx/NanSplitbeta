@@ -49,6 +49,7 @@ import {
   buildPayerHubUrl,
   buildPublicHubUrl,
   defaultAutoVerificationQueue,
+  isReceiptProcessedScanEligible,
   resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
@@ -106,6 +107,11 @@ const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    if (!isReceiptProcessedScanEligible(receipt)) {
+      setThumbUrl(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     PaymentHubService.resolveOwnerReceiptImage({
@@ -115,6 +121,7 @@ const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
       receiptIndex,
       shareToken: shareToken || undefined,
       variant: 'primary',
+      strictProcessedOnly: true,
     })
       .then((res) => {
         if (!cancelled) {
@@ -132,7 +139,7 @@ const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ownerUid, sessionId, receipt.id, receiptIndex, shareToken, receipt.hasReceiptImage, refreshNonce]);
+  }, [ownerUid, sessionId, receipt.id, receipt.scanImageStatus, receiptIndex, shareToken, receipt.hasReceiptImage, refreshNonce]);
 
   return (
     <button
@@ -422,6 +429,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       .catch(() => {});
 
     let cancelled = false;
+    if (shareToken && session.paymentHub?.isActive && currentUser && !currentUser.isAnonymous) {
+      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs([session]).catch(() => {});
+    }
     void loadReceiptSyncInspection().then((items) => {
       if (cancelled || !shareToken || !currentUser || currentUser.isAnonymous) return;
       const repairKey = `${session.id}:${shareToken}`;
@@ -440,6 +450,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     isOpen,
     shareToken,
     session.id,
+    session.paymentHub?.isActive,
     session.receipts?.length,
     currentUser,
     loadReceiptSyncInspection,
@@ -1324,14 +1335,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   <div>
                     <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                       <FileText className="w-3.5 h-3.5 text-sky-600" />
-                      <span>Struk Asli Tagihan ({session.receipts.length})</span>
+                      <span>Struk Hasil Scan Tagihan ({session.receipts.length})</span>
                     </h4>
                     <p className="text-[11px] text-slate-500">
-                      Foto struk yang tampil di Kelola Payment Hub, Member Link, dan Payer Link.
+                      Hanya hasil scan final yang tampil di Payment Hub. Foto asli tetap tersimpan aman di arsip internal pemilik.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {receiptSyncItems.some((i) => i.needsHubSync || i.status === 'local_ready') && (
+                    {receiptSyncItems.some((i) => i.needsHubSync) && (
                       <button
                         type="button"
                         disabled={busyAction !== null}
@@ -1379,35 +1390,40 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 : 'Memeriksa...',
                             cls: 'bg-slate-100 text-slate-600 border-slate-200',
                           }
-                        : item.hasHubPrimary && !item.needsHubSync
+                        : !isReceiptProcessedScanEligible(rec)
                           ? {
-                              label: 'Tampil di Hub',
-                              cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                              label: 'Belum Ada Hasil Scan',
+                              cls: 'bg-amber-50 text-amber-800 border-amber-200',
                             }
-                          : item.needsHubSync || item.status === 'local_ready'
+                          : item.hasHubPrimary && !item.needsHubSync
                             ? {
-                                label: 'Perlu Sync ke Hub',
-                                cls: 'bg-sky-50 text-sky-700 border-sky-200',
+                                label: 'Tampil di Hub',
+                                cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                               }
-                            : item.status === 'synced_cloud'
+                            : item.needsHubSync || item.status === 'local_ready'
                               ? {
-                                  label: 'Tersedia di Cloud',
-                                  cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                  label: 'Perlu Sync ke Hub',
+                                  cls: 'bg-sky-50 text-sky-700 border-sky-200',
                                 }
-                              : item.status === 'missing_cloud_and_local'
+                              : item.status === 'synced_cloud'
                                 ? {
-                                    label: 'Belum Tersinkron dari Perangkat Asal',
-                                    cls: 'bg-rose-50 text-rose-700 border-rose-200',
+                                    label: 'Tersedia di Cloud',
+                                    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                                   }
-                                : item.status === 'offline_or_unauth'
+                                : item.status === 'missing_cloud_and_local'
                                   ? {
-                                      label: 'Butuh Login Google',
-                                      cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                      label: 'Belum Tersinkron dari Perangkat Asal',
+                                      cls: 'bg-rose-50 text-rose-700 border-rose-200',
                                     }
-                                  : {
-                                      label: 'Tanpa Foto',
-                                      cls: 'bg-slate-100 text-slate-500 border-slate-200',
-                                    };
+                                  : item.status === 'offline_or_unauth'
+                                    ? {
+                                        label: 'Butuh Login Google',
+                                        cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                      }
+                                    : {
+                                        label: 'Tanpa Foto',
+                                        cls: 'bg-slate-100 text-slate-500 border-slate-200',
+                                      };
                     return (
                       <div
                         key={rec.id || idx}

@@ -1549,7 +1549,7 @@ app.post('/api/scan-receipt', async (req, res) => {
       failedProvidersHint: safeFailedProviders,
       coordinator: receiptOcrCoordinator,
       onProgress: wantsStream ? onProgress : undefined,
-      totalBudgetMs: 52000,
+      totalBudgetMs: 58000,
     });
 
     if (wantsStream) {
@@ -1753,9 +1753,10 @@ CRITICAL BOUNDARY RULES:
         ],
       };
 
+      // Reserve 20-RPD models (3.6-flash, 3.5-flash, 4-hydrogen) strictly for Receipt OCR;
+      // corner detection runs fast on flash-lite and gracefully falls back to local CV contour if busy.
       const models = selectAvailableReceiptAiModels(receiptOcrCoordinator.getCachedListedModels())
-        .filter((m) => m.name !== 'gemini-4-hydrogen')
-        .slice(0, 3);
+        .filter((m) => m.name === 'gemini-3.5-flash-lite' || m.name === 'gemini-3.1-flash-lite');
       let parsedRaw: unknown = null;
       let usedModel = '';
       let lastCode: ReceiptOcrErrorCode = 'unknown';

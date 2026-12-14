@@ -166,10 +166,25 @@ export async function createFramedQrisPngBlob(params: {
   amount: number;
   currency: string;
   fallbackMerchantName?: string | null;
+  footerTitle?: string;
+  footerSubtitle?: string;
+  headerSubtitle?: string;
 }): Promise<Blob> {
-  const { payload, memberName, amount, currency, fallbackMerchantName } = params;
+  const {
+    payload,
+    memberName,
+    amount,
+    currency,
+    fallbackMerchantName,
+    footerTitle,
+    footerSubtitle,
+    headerSubtitle,
+  } = params;
   const meta = extractQrisCardMetadata(payload, fallbackMerchantName);
   const formattedNominal = formatCurrency(Math.round(amount), currency || 'IDR');
+  const resolvedFooterTitle = footerTitle ?? `Tagihan: ${memberName || 'Anggota'}`;
+  const resolvedFooterSubtitle = footerSubtitle ?? formattedNominal;
+  const resolvedHeaderSubtitle = headerSubtitle ?? 'NanSplit Payment Hub';
 
   const W = 900;
   const H = 1140;
@@ -237,7 +252,7 @@ export async function createFramedQrisPngBlob(params: {
   ctx.fillText('STANDAR PEMBAYARAN NASIONAL', cardX + cardW - 44, cardY + 56);
   ctx.font = '600 16px Inter, system-ui, sans-serif';
   ctx.fillStyle = '#475569';
-  ctx.fillText('NanSplit Payment Hub', cardX + cardW - 44, cardY + 86);
+  ctx.fillText(resolvedHeaderSubtitle, cardX + cardW - 44, cardY + 86);
 
   // Merchant Name, City, & NMID Block
   const centerX = W / 2;
@@ -256,7 +271,7 @@ export async function createFramedQrisPngBlob(params: {
   const subParts: string[] = [];
   if (meta.nmid) subParts.push(`NMID: ${meta.nmid}`);
   if (meta.merchantCity) subParts.push(meta.merchantCity.toUpperCase());
-  const subText = subParts.join('  •  ') || 'Pembayaran QRIS Dinamis';
+  const subText = subParts.join('  •  ') || (footerSubtitle ? 'Pembayaran QRIS' : 'Pembayaran QRIS Dinamis');
 
   drawFittedSingleLineText(
     ctx,
@@ -295,7 +310,7 @@ export async function createFramedQrisPngBlob(params: {
   });
   ctx.drawImage(qrCanvas, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize);
 
-  // Footer Summary Card: Tagihan Member + Nominal
+  // Footer Summary Card: Tagihan Member + Nominal (or Session + QRIS Label for Payer Link)
   const footerX = cardX + 44;
   const footerY = 946;
   const footerW = cardW - 88;
@@ -310,7 +325,7 @@ export async function createFramedQrisPngBlob(params: {
 
   drawFittedSingleLineText(
     ctx,
-    `Tagihan: ${memberName || 'Anggota'}`,
+    resolvedFooterTitle,
     centerX,
     footerY + 34,
     footerW - 40,
@@ -322,12 +337,12 @@ export async function createFramedQrisPngBlob(params: {
 
   drawFittedSingleLineText(
     ctx,
-    formattedNominal,
+    resolvedFooterSubtitle,
     centerX,
     footerY + 78,
     footerW - 40,
-    38,
-    22,
+    footerSubtitle ? 28 : 38,
+    18,
     '900',
     '#3730A3'
   );

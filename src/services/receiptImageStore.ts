@@ -500,6 +500,14 @@ export const ReceiptImageStore = {
     return getBlobAtKey(getOriginalReceiptImageKey(receiptId));
   },
 
+  /**
+   * Returns strictly the final processed primary scan blob (never falls back to `_orig`).
+   */
+  async getStrictPrimaryReceiptImageBlob(receiptId: string): Promise<Blob | null> {
+    if (!receiptId) return null;
+    return getBlobAtKey(receiptId);
+  },
+
   async getOriginalReceiptImageBlob(receiptId: string): Promise<Blob | null> {
     if (!receiptId) return null;
     return getBlobAtKey(getOriginalReceiptImageKey(receiptId));
@@ -507,6 +515,12 @@ export const ReceiptImageStore = {
 
   async getReceiptImageDataUrl(receiptId: string): Promise<string | null> {
     const blob = await this.getReceiptImageBlob(receiptId);
+    if (!blob) return null;
+    return blobToDataUrl(blob);
+  },
+
+  async getStrictPrimaryReceiptImageDataUrl(receiptId: string): Promise<string | null> {
+    const blob = await this.getStrictPrimaryReceiptImageBlob(receiptId);
     if (!blob) return null;
     return blobToDataUrl(blob);
   },

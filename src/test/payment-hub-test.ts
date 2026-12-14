@@ -5744,6 +5744,195 @@ async function runMultipleItemDiscountsSyncAndRestTests() {
   console.log('MULTIPLE ITEM DISCOUNTS HUB SYNC & REST TESTS PASSED.');
 }
 
+async function runProcessedOnlyReceiptsAndPayerQrisSelectorTests() {
+  const fs = await import('fs');
+  const path = await import('path');
+  const {
+    isReceiptProcessedScanEligible,
+    buildAllOwnerAvailableQrisCatalog,
+    PaymentHubService,
+  } = await import('../services/paymentHubService');
+  const { resolvePayerQrisSelectionCatalog } = await import('../components/PayerPaymentDashboard');
+  const React = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { PayerPaymentDashboard } = await import('../components/PayerPaymentDashboard');
+
+  // 1. Processed-only receipt eligibility
+  assert.equal(isReceiptProcessedScanEligible({ scanImageStatus: 'enhanced' }), true);
+  assert.equal(isReceiptProcessedScanEligible({ scanImageStatus: undefined }), true);
+  assert.equal(isReceiptProcessedScanEligible({ scanImageStatus: 'original_fallback' }), false);
+  assert.equal(isReceiptProcessedScanEligible({ scanImageStatus: 'unprocessed' }), false);
+  assert.equal(isReceiptProcessedScanEligible(null), false);
+
+  // Public Hub receipt fetcher MUST reject variant === 'original' and source must NOT write/fallback to _orig
+  await assert.rejects(
+    () => PaymentHubService.fetchPublicReceiptImageDataUrl('owner_1', 'Tok3n_' + 'X'.repeat(30), 'rec_1', 1, 'original'),
+    /Foto asli tidak tersedia di Payment Hub/i
+  );
+
+  const serviceSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/paymentHubService.ts'),
+    'utf8'
+  );
+  const memberPageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PaymentHubPage.tsx'),
+    'utf8'
+  );
+  const imageStoreSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/receiptImageStore.ts'),
+    'utf8'
+  );
+  const payerDashSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/PayerPaymentDashboard.tsx'),
+    'utf8'
+  );
+
+  assert.equal(imageStoreSrc.includes('getStrictPrimaryReceiptImageBlob'), true);
+  assert.equal(imageStoreSrc.includes('getStrictPrimaryReceiptImageDataUrl'), true);
+  assert.equal(serviceSrc.includes('strictProcessedPrimaryOnly'), true);
+  assert.equal(serviceSrc.includes('getStrictPrimaryReceiptImageBlob'), true);
+  assert.equal(serviceSrc.includes('hasHubOriginal = false'), true);
+  assert.equal(serviceSrc.includes('syncHubReceiptsToExistingHub'), true);
+  assert.equal(memberPageSrc.includes('receiptOrigDataUrl'), false, 'Public PaymentHubPage must never fetch/display receiptOrigDataUrl');
+  assert.equal(memberPageSrc.includes('receiptImgMode'), false, 'Public PaymentHubPage must never expose Foto Asli toggle');
+
+  // 2. Owner QRIS catalog builder deduplicates legacy payload and includes all saved Owner QRIS
+  const merged = buildAllOwnerAvailableQrisCatalog({
+    sessionActiveQris: [
+      { id: 'qris_1', name: 'QRIS Utama Toko A', merchantName: 'TOKO A', payload: '0002010102115906TOKO A6304AAAA', isDefault: true },
+    ],
+    allOwnerQrisAccounts: [
+      { id: 'qris_1', name: 'QRIS Utama Toko A', merchantName: 'TOKO A', payload: '0002010102115906TOKO A6304AAAA', isDefault: true, createdAt: 1 },
+      { id: 'qris_2', name: 'QRIS Cadangan Warung B', merchantName: 'WARUNG B', payload: '0002010102115908WARUNG B6304BBBB', isDefault: false, createdAt: 2 },
+    ],
+    existingPayerQris: [
+      { id: 'payer_qris_3', name: 'QRIS Payer Custom', merchantName: 'PAYER C', payload: '0002010102115907PAYER C6304CCCC' },
+    ],
+  });
+  assert.equal(merged.length, 3);
+  assert.deepEqual(merged.map((q) => q.id), ['qris_1', 'qris_2', 'payer_qris_3']);
+
+  // 3. Payer Link QRIS selector catalog edge cases: 0, 1, and multiple QRIS
+  const baseHub: any = {
+    shareToken: 'Tok3n_Qris_' + 'A'.repeat(28),
+    sessionId: 'sess_qris_sel',
+    ownerUid: 'owner_qris_1',
+    sessionName: 'Makan Siang Tim',
+    date: '2026-12-10',
+    currency: 'IDR',
+    grandTotal: 150000,
+    isActive: true,
+    membersSummary: [
+      { memberId: 'm1', name: 'Rina', color: '#4F46E5', finalTotal: 150000, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    receiptsMeta: [],
+    bankAccounts: [],
+    eWallets: [],
+    hasQris: true,
+    qrisMerchantName: 'TOKO A',
+    qrisOptions: [{ id: 'qris_1', name: 'QRIS Utama Toko A', merchantName: 'TOKO A' }],
+    createdAt: 1795775950000,
+    updatedAt: 1795775950000,
+  };
+
+  // Case A: 0 saved QRIS -> empty catalog, no dummy options
+  const zeroRes = resolvePayerQrisSelectionCatalog(
+    { ...baseHub, hasQris: false, qrisOptions: [] },
+    {
+      shareToken: baseHub.shareToken,
+      ownerUid: baseHub.ownerUid,
+      staticQrisPayload: null,
+      includeQris: false,
+      availableQrisAccounts: [],
+      enabledQrisIds: [],
+      bankAccounts: [],
+      eWallets: [],
+      updatedAt: 1,
+    }
+  );
+  assert.equal(zeroRes.items.length, 0);
+  assert.equal(zeroRes.defaultSelectedId, null);
+
+  // Case B: 1 saved QRIS -> exactly 1 item
+  const oneRes = resolvePayerQrisSelectionCatalog(baseHub, {
+    shareToken: baseHub.shareToken,
+    ownerUid: baseHub.ownerUid,
+    staticQrisPayload: '0002010102115906TOKO A6304AAAA',
+    includeQris: true,
+    availableQrisAccounts: [merged[0]],
+    enabledQrisIds: ['qris_1'],
+    bankAccounts: [],
+    eWallets: [],
+    updatedAt: 1,
+  });
+  assert.equal(oneRes.items.length, 1);
+  assert.equal(oneRes.defaultSelectedId, 'qris_1');
+
+  // Case C: Multi saved QRIS -> defaults to session active QRIS, includes all saved QRIS
+  const multiCfg: any = {
+    shareToken: baseHub.shareToken,
+    ownerUid: baseHub.ownerUid,
+    staticQrisPayload: '0002010102115906TOKO A6304AAAA',
+    includeQris: true,
+    availableQrisAccounts: merged,
+    enabledQrisIds: ['qris_1'],
+    bankAccounts: [],
+    eWallets: [],
+    updatedAt: 1,
+  };
+  const multiRes = resolvePayerQrisSelectionCatalog(baseHub, multiCfg);
+  assert.equal(multiRes.items.length, 3);
+  assert.equal(multiRes.defaultSelectedId, 'qris_1');
+
+  // SSR render sanity for PayerPaymentDashboard (zero crash in Node) with both multi-QRIS and 0-QRIS
+  const commonProps: any = {
+    hub: baseHub,
+    isHubClosed: false,
+    payerKey: 'PayerKey_' + 'Z'.repeat(24),
+    payerAccess: { status: 'verified', payerKey: 'PayerKey_' + 'Z'.repeat(24) },
+    proofs: [],
+    loadingProofs: false,
+    proofsError: null,
+    selectedMemberId: null,
+    memberDetail: null,
+    loadingDetail: false,
+    detailError: null,
+    onSelectMember: () => {},
+    onRetryMemberDetail: () => {},
+    onOpenReceiptPhoto: () => {},
+    onOpenMethodsModal: () => {},
+    onHubUpdated: () => {},
+    onClosedStateUpdated: () => {},
+    onProofUpdated: () => {},
+    onOpenProofViewer: () => {},
+    onCopyMemberLink: () => {},
+    copiedMemberLink: false,
+  };
+  const multiHtml = renderToString(
+    React.createElement(PayerPaymentDashboard, { ...commonProps, methodsConfig: multiCfg })
+  );
+  assert.equal(multiHtml.includes('Pilih QRIS Pembayaran'), true);
+  assert.equal(multiHtml.includes('QRIS Utama Toko A'), true);
+  assert.equal(multiHtml.includes('QRIS Cadangan Warung B'), true);
+  assert.equal(multiHtml.includes('Bagikan QRIS'), true);
+
+  const emptyHtml = renderToString(
+    React.createElement(PayerPaymentDashboard, {
+      ...commonProps,
+      hub: { ...baseHub, hasQris: false, qrisOptions: [] },
+      methodsConfig: { ...multiCfg, staticQrisPayload: null, availableQrisAccounts: [], enabledQrisIds: [] },
+    })
+  );
+  assert.equal(emptyHtml.includes('Belum ada QRIS tersimpan milik pemilik'), true);
+
+  // Confirm Payer QRIS switcher never writes to StorageService or Firestore
+  assert.equal(payerDashSrc.includes('setSelectedPayerQrisId'), true);
+  assert.equal(payerDashSrc.includes('saveDefaultQris'), false);
+  assert.equal(payerDashSrc.includes('saveQrisAccounts'), false);
+
+  console.log('PROCESSED-ONLY RECEIPTS & PAYER QRIS SELECTOR TESTS PASSED.');
+}
+
 runPaymentHubSecurityTests();
 Promise.all([
   runPaymentHubResilienceTests(),
@@ -5767,6 +5956,7 @@ Promise.all([
   runCrossDeviceReceiptSyncTests(),
   runCrossDeviceHubReceiptBridgeTests(),
   runMultipleItemDiscountsSyncAndRestTests(),
+  runProcessedOnlyReceiptsAndPayerQrisSelectorTests(),
 ]).catch((err) => {
   console.error(err);
   process.exit(1);

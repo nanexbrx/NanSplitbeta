@@ -693,7 +693,49 @@ async function runTests() {
     assert.ok(mismatch.warnings.length >= 3);
   }
 
-  console.log('✅ All 10 multi-provider OCR simulation tests passed!');
+  // =========================================================================
+  // SCENARIO 11: Primary transient 503 -> alternatives fail/cooldown -> end-of-chain primary re-probe succeeds
+  // =========================================================================
+  {
+    const coord = new ReceiptQuotaCoordinator();
+    let primaryCalls = 0;
+    const outcome = await routeReceiptOcrRequest({
+      cleanBase64: 'AAA_TEST_RECEIPT_11',
+      mimeType: 'image/jpeg',
+      userInstructions: '',
+      envConfig: { geminiApiKey: 'AIzaTest' },
+      coordinator: coord,
+      listGeminiModelsFn: async () => [
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash',
+        'gemini-3.8-flash',
+      ],
+      callGeminiFn: async ({ model }) => {
+        if (model === 'gemini-3.5-flash-lite') {
+          primaryCalls += 1;
+          if (primaryCalls <= 2) {
+            throw Object.assign(new Error('This model is currently experiencing high demand'), { status: 503 });
+          }
+          return makeSampleReceiptPayload('AEON Re-Probe OK', true);
+        }
+        if (model === 'gemini-3.6-flash' || model === 'gemini-3.5-flash') {
+          throw Object.assign(
+            new Error('Generate content requests per day limit exceeded on Free Tier. Quota exceeded for metric: generate_content_free_tier_requests, limit: 20'),
+            { status: 429 }
+          );
+        }
+        throw Object.assign(new Error('Service unavailable'), { status: 503 });
+      },
+      randomFn: () => 0,
+    });
+    assert.equal(primaryCalls, 3, 'Primary must get end-of-chain re-probe after transient 503 spike');
+    assert.equal(outcome.body.success, true);
+    assert.equal(outcome.body.model, 'gemini-3.5-flash-lite');
+    assert.equal(outcome.body.data.merchantName, 'AEON Re-Probe OK');
+  }
+
+  console.log('✅ All 11 multi-provider OCR simulation tests passed!');
 }
 
 runTests().catch((err) => {

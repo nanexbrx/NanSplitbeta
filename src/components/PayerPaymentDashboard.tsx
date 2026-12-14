@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -44,9 +44,143 @@ import {
   resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
+import { extractQrisCardMetadata } from '../utils/qrisCardGenerator';
+import {
+  buildQrisShareFileName,
+  createValidPngFile,
+  isLikelyIosDevice,
+  shareImageFileNatively,
+  triggerPngBlobDownload,
+  type QrisShareFileResult,
+} from '../utils/qrisShare';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import { HubReceiptGallery } from './HubReceiptGallery';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
+
+export interface PayerSelectableQrisItem {
+  id: string;
+  name: string;
+  merchantName: string;
+  payload: string;
+  nmid?: string;
+  merchantCity?: string;
+  isSessionActive: boolean;
+  isDefault: boolean;
+}
+
+export function resolvePayerQrisSelectionCatalog(
+  hub: PublicPaymentHubSummary,
+  methodsConfig?: PayerHubMethodsConfig | null
+): {
+  items: PayerSelectableQrisItem[];
+  defaultSelectedId: string | null;
+} {
+  const activeOptionIds = new Set(
+    Array.isArray(hub.qrisOptions) ? hub.qrisOptions.map((q) => q.id).filter(Boolean) : []
+  );
+  const enabledIds = new Set(
+    Array.isArray(methodsConfig?.enabledQrisIds)
+      ? methodsConfig!.enabledQrisIds.filter(Boolean)
+      : []
+  );
+
+  const rawEntries: Array<{
+    id: string;
+    name?: string;
+    merchantName?: string;
+    payload: string;
+    isDefault?: boolean;
+  }> = [];
+
+  if (
+    Array.isArray(methodsConfig?.availableQrisAccounts) &&
+    methodsConfig.availableQrisAccounts.length > 0
+  ) {
+    rawEntries.push(...methodsConfig.availableQrisAccounts);
+  } else if (
+    typeof methodsConfig?.staticQrisPayload === 'string' &&
+    methodsConfig.staticQrisPayload.trim()
+  ) {
+    rawEntries.push({
+      id: hub.qrisOptions?.[0]?.id || 'qris_default',
+      name: hub.qrisOptions?.[0]?.name || hub.qrisMerchantName || 'QRIS Sesi',
+      merchantName: hub.qrisMerchantName || 'QRIS',
+      payload: methodsConfig.staticQrisPayload.trim(),
+      isDefault: true,
+    });
+  }
+
+  const items: PayerSelectableQrisItem[] = [];
+  const seenIds = new Set<string>();
+  const seenPayloads = new Set<string>();
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const raw = rawEntries[i];
+    if (!raw || typeof raw.payload !== 'string') continue;
+    const payload = raw.payload.trim();
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `qris_${i + 1}`;
+    if (!payload || seenIds.has(id) || seenPayloads.has(payload)) continue;
+    seenIds.add(id);
+    seenPayloads.add(payload);
+
+    const parsedMeta = extractQrisCardMetadata(
+      payload,
+      raw.merchantName || raw.name || hub.qrisMerchantName
+    );
+    const label = (raw.name || '').trim() || parsedMeta.merchantName || `QRIS ${i + 1}`;
+    const merchantName = (raw.merchantName || '').trim() || parsedMeta.merchantName || label;
+
+    const isSessionActive = Boolean(
+      hub.hasQris !== false &&
+        (activeOptionIds.has(id) ||
+          enabledIds.has(id) ||
+          (activeOptionIds.size === 0 &&
+            enabledIds.size === 0 &&
+            typeof methodsConfig?.staticQrisPayload === 'string' &&
+            payload === methodsConfig.staticQrisPayload.trim()))
+    );
+
+    items.push({
+      id,
+      name: label,
+      merchantName,
+      payload,
+      ...(parsedMeta.nmid ? { nmid: parsedMeta.nmid } : {}),
+      ...(parsedMeta.merchantCity ? { merchantCity: parsedMeta.merchantCity } : {}),
+      isSessionActive,
+      isDefault: Boolean(raw.isDefault),
+    });
+  }
+
+  if (items.length === 0) {
+    return { items: [], defaultSelectedId: null };
+  }
+
+  const hubFirstId = hub.qrisOptions?.[0]?.id;
+  const staticPayload =
+    typeof methodsConfig?.staticQrisPayload === 'string'
+      ? methodsConfig.staticQrisPayload.trim()
+      : '';
+
+  let defaultSelectedId: string | null = null;
+  if (hub.hasQris !== false && hubFirstId && items.some((q) => q.id === hubFirstId)) {
+    defaultSelectedId = hubFirstId;
+  } else if (hub.hasQris !== false) {
+    defaultSelectedId =
+      items.find((q) => enabledIds.has(q.id))?.id ||
+      (staticPayload ? items.find((q) => q.payload === staticPayload)?.id : undefined) ||
+      items.find((q) => q.isSessionActive)?.id ||
+      null;
+  }
+  if (!defaultSelectedId) {
+    defaultSelectedId =
+      (staticPayload ? items.find((q) => q.payload === staticPayload)?.id : undefined) ||
+      items.find((q) => q.isDefault)?.id ||
+      items[0].id;
+  }
+
+  return { items, defaultSelectedId };
+}
 
 const MATCH_STATE_BADGE: Record<FieldMatchState, { label: string; className: string }> = {
   MATCH: {
@@ -158,7 +292,291 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   const [expandedOcrIds, setExpandedOcrIds] = useState<Record<string, boolean>>({});
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
 
+  // Ephemeral QRIS switcher state for Payer Link (strictly local UI state — never mutates Owner NanSplit settings)
+  const [selectedPayerQrisId, setSelectedPayerQrisId] = useState<string | null>(null);
+  const [qrisThumbUrls, setQrisThumbUrls] = useState<Record<string, string>>({});
+  const [qrisCanvasError, setQrisCanvasError] = useState<string | null>(null);
+  const [sharingPayerQris, setSharingPayerQris] = useState(false);
+  const [payerQrisShareNotice, setPayerQrisShareNotice] = useState<{
+    tone: 'info' | 'warning';
+    message: string;
+  } | null>(null);
+  const payerQrisCanvasRef = useRef<HTMLCanvasElement>(null);
+  const payerQrisAssetCacheRef = useRef<(QrisShareFileResult & { cacheKey: string }) | null>(null);
+  const payerQrisAssetPromiseRef = useRef<{
+    cacheKey: string;
+    promise: Promise<QrisShareFileResult>;
+  } | null>(null);
+
   const currency = hub.currency || 'IDR';
+
+  const payerQrisCatalog = useMemo(
+    () => resolvePayerQrisSelectionCatalog(hub, methodsConfig),
+    [hub, methodsConfig]
+  );
+
+  const effectiveSelectedPayerQris = useMemo(() => {
+    if (payerQrisCatalog.items.length === 0) return null;
+    if (selectedPayerQrisId) {
+      const explicitMatch = payerQrisCatalog.items.find((q) => q.id === selectedPayerQrisId);
+      if (explicitMatch) return explicitMatch;
+    }
+    if (payerQrisCatalog.defaultSelectedId) {
+      const defMatch = payerQrisCatalog.items.find(
+        (q) => q.id === payerQrisCatalog.defaultSelectedId
+      );
+      if (defMatch) return defMatch;
+    }
+    return payerQrisCatalog.items[0];
+  }, [payerQrisCatalog, selectedPayerQrisId]);
+
+  useEffect(() => {
+    if (
+      selectedPayerQrisId &&
+      !payerQrisCatalog.items.some((q) => q.id === selectedPayerQrisId)
+    ) {
+      setSelectedPayerQrisId(null);
+    }
+  }, [payerQrisCatalog.items, selectedPayerQrisId]);
+
+  // Generate QR preview thumbnails for each saved Owner QRIS card
+  useEffect(() => {
+    if (payerQrisCatalog.items.length === 0) return;
+    let cancelled = false;
+    const missingItems = payerQrisCatalog.items.filter((q) => !qrisThumbUrls[q.payload]);
+    if (missingItems.length === 0) return;
+
+    import('qrcode')
+      .then(async ({ default: QRCode }) => {
+        const nextEntries: Array<[string, string]> = [];
+        for (const q of missingItems) {
+          if (cancelled) return;
+          try {
+            const url = await QRCode.toDataURL(q.payload, {
+              width: 144,
+              margin: 1,
+              errorCorrectionLevel: 'M',
+              color: { dark: '#0F172A', light: '#FFFFFF' },
+            });
+            if (url) nextEntries.push([q.payload, url]);
+          } catch {}
+        }
+        if (!cancelled && nextEntries.length > 0) {
+          setQrisThumbUrls((prev) => {
+            const merged = { ...prev };
+            for (const [k, v] of nextEntries) merged[k] = v;
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [payerQrisCatalog.items, qrisThumbUrls]);
+
+  // Render main QRIS canvas immediately when selected QRIS changes
+  useEffect(() => {
+    setQrisCanvasError(null);
+    if (!effectiveSelectedPayerQris?.payload) return;
+    let cancelled = false;
+    const payload = effectiveSelectedPayerQris.payload;
+
+    import('qrcode')
+      .then(({ default: QRCode }) => {
+        if (cancelled || !payerQrisCanvasRef.current) return;
+        const canvas = payerQrisCanvasRef.current;
+        QRCode.toCanvas(
+          canvas,
+          payload,
+          {
+            width: 440,
+            margin: 3,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#0F172A', light: '#FFFFFF' },
+          },
+          () => {
+            if (cancelled) return;
+            canvas.style.width = '100%';
+            canvas.style.height = '100%';
+          }
+        );
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrisCanvasError('Gagal merender kode QRIS.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveSelectedPayerQris?.id, effectiveSelectedPayerQris?.payload]);
+
+  // Pre-build framed PNG File for the currently selected QRIS so Share works cleanly on tap
+  useEffect(() => {
+    setPayerQrisShareNotice(null);
+    if (!effectiveSelectedPayerQris?.payload) {
+      payerQrisAssetCacheRef.current = null;
+      return;
+    }
+
+    const activeQris = effectiveSelectedPayerQris;
+    const cacheKey = `${activeQris.id}|${activeQris.payload}|${activeQris.name}|${hub.sessionName}|${currency}`;
+    if (
+      payerQrisAssetCacheRef.current?.cacheKey === cacheKey ||
+      payerQrisAssetPromiseRef.current?.cacheKey === cacheKey
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const fileName = buildQrisShareFileName(activeQris.name || activeQris.merchantName, 0);
+    const promise = import('../utils/qrisCardGenerator')
+      .then(({ createFramedQrisPngBlob }) =>
+        createFramedQrisPngBlob({
+          payload: activeQris.payload,
+          memberName: activeQris.name,
+          amount: 0,
+          currency,
+          fallbackMerchantName: activeQris.merchantName,
+          footerTitle: hub.sessionName || 'NanSplit Payment Hub',
+          footerSubtitle:
+            activeQris.name !== activeQris.merchantName
+              ? `${activeQris.name} · ${activeQris.merchantName}`
+              : activeQris.name,
+        })
+      )
+      .then((blob) => {
+        const asset = createValidPngFile(blob, fileName);
+        if (!cancelled) {
+          payerQrisAssetCacheRef.current = { ...asset, cacheKey };
+        }
+        return asset;
+      })
+      .finally(() => {
+        if (payerQrisAssetPromiseRef.current?.cacheKey === cacheKey) {
+          payerQrisAssetPromiseRef.current = null;
+        }
+      });
+
+    payerQrisAssetPromiseRef.current = { cacheKey, promise };
+    promise.catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveSelectedPayerQris, hub.sessionName, currency]);
+
+  const handleShareSelectedPayerQris = async () => {
+    if (!effectiveSelectedPayerQris?.payload || sharingPayerQris) return;
+    setPayerQrisShareNotice(null);
+
+    const activeQris = effectiveSelectedPayerQris;
+    const fileName = buildQrisShareFileName(activeQris.name || activeQris.merchantName, 0);
+    const cacheKey = `${activeQris.id}|${activeQris.payload}|${activeQris.name}|${hub.sessionName}|${currency}`;
+
+    const deliverFallbackDownload = (blob: Blob, targetFileName: string) => {
+      triggerPngBlobDownload(blob, targetFileName);
+      setPayerQrisShareNotice({
+        tone: 'info',
+        message: isLikelyIosDevice()
+          ? `PNG QRIS "${activeQris.name}" diunduh. Buka Photos/File lalu Share ke aplikasi pembayaran.`
+          : `PNG QRIS "${activeQris.name}" berhasil diunduh (${targetFileName}).`,
+      });
+    };
+
+    const runShare = async (asset: QrisShareFileResult): Promise<void> => {
+      const outcome = await shareImageFileNatively(asset.file);
+      if (outcome.status === 'shared' || outcome.status === 'aborted') {
+        if (outcome.status === 'shared') {
+          setPayerQrisShareNotice({
+            tone: 'info',
+            message: `QRIS "${activeQris.name}" berhasil dibagikan.`,
+          });
+        }
+        return;
+      }
+      if (outcome.status === 'activation_expired') {
+        setPayerQrisShareNotice({
+          tone: 'warning',
+          message: outcome.reason,
+        });
+        return;
+      }
+      deliverFallbackDownload(asset.blob, asset.fileName);
+    };
+
+    const cachedAsset =
+      payerQrisAssetCacheRef.current?.cacheKey === cacheKey
+        ? payerQrisAssetCacheRef.current
+        : null;
+    if (cachedAsset) {
+      setSharingPayerQris(true);
+      try {
+        await runShare(cachedAsset);
+      } finally {
+        setSharingPayerQris(false);
+      }
+      return;
+    }
+
+    setSharingPayerQris(true);
+    try {
+      let asset: QrisShareFileResult | null = null;
+      try {
+        if (payerQrisAssetPromiseRef.current?.cacheKey === cacheKey) {
+          asset = await payerQrisAssetPromiseRef.current.promise;
+        } else {
+          const { createFramedQrisPngBlob } = await import('../utils/qrisCardGenerator');
+          const blob = await createFramedQrisPngBlob({
+            payload: activeQris.payload,
+            memberName: activeQris.name,
+            amount: 0,
+            currency,
+            fallbackMerchantName: activeQris.merchantName,
+            footerTitle: hub.sessionName || 'NanSplit Payment Hub',
+            footerSubtitle:
+              activeQris.name !== activeQris.merchantName
+                ? `${activeQris.name} · ${activeQris.merchantName}`
+                : activeQris.name,
+          });
+          asset = createValidPngFile(blob, fileName);
+          payerQrisAssetCacheRef.current = { ...asset, cacheKey };
+        }
+      } catch {
+        asset = null;
+      }
+
+      if (!asset) {
+        if (payerQrisCanvasRef.current) {
+          const fallbackBlob = await new Promise<Blob | null>((resolve) => {
+            try {
+              payerQrisCanvasRef.current?.toBlob((b) => resolve(b), 'image/png');
+            } catch {
+              resolve(null);
+            }
+          });
+          if (fallbackBlob && fallbackBlob.size > 0) {
+            deliverFallbackDownload(fallbackBlob, fileName);
+            return;
+          }
+        }
+        setPayerQrisShareNotice({
+          tone: 'warning',
+          message: 'Gagal menyiapkan file PNG QRIS. Silakan coba lagi.',
+        });
+        return;
+      }
+
+      await runShare(asset);
+    } finally {
+      setSharingPayerQris(false);
+    }
+  };
   const membersSummary = useMemo(
     () => (Array.isArray(hub.membersSummary) ? hub.membersSummary : []),
     [hub.membersSummary]
@@ -1991,7 +2409,200 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         </div>
       )}
 
-      {/* Original Bill Receipts (Strictly Separated from Member Payment Proofs) */}
+      {/* Pilih QRIS Pembayaran (Dynamic saved Owner QRIS catalog; ephemeral Payer selection) */}
+      <section
+        aria-label="Pilih QRIS Pembayaran"
+        data-testid="payer-qris-selector-section"
+        className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>Pilih QRIS Pembayaran</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pilih QRIS tersimpan milik pemilik tagihan untuk ditampilkan atau dibagikan sementara di Payer Link tanpa mengubah pengaturan NanSplit.
+            </p>
+          </div>
+          {payerQrisCatalog.items.length > 0 && (
+            <span className="text-[11px] font-bold text-slate-600 tabular-nums shrink-0">
+              {payerQrisCatalog.items.length} QRIS tersimpan
+            </span>
+          )}
+        </div>
+
+        {payerQrisCatalog.items.length === 0 ? (
+          <div
+            data-testid="payer-qris-empty-state"
+            className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-3 text-xs text-slate-600"
+          >
+            <QrCode className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold text-slate-800">
+                Belum ada QRIS tersimpan milik pemilik untuk sesi ini.
+              </div>
+              <p className="text-slate-500 leading-relaxed">
+                Tambahkan QRIS di Pengaturan NanSplit atau lewat menu Kelola QRIS &amp; Rekening jika ingin membagikan kode QRIS pembayaran.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Main Active QRIS Preview + Share Button */}
+            {effectiveSelectedPayerQris && (
+              <div
+                data-testid="payer-main-qris-card"
+                data-selected-qris-id={effectiveSelectedPayerQris.id}
+                data-selected-qris-payload={effectiveSelectedPayerQris.payload}
+                className="lg:col-span-5 rounded-2xl bg-indigo-50/70 border border-indigo-200 p-4 flex flex-col items-center text-center space-y-3"
+              >
+                <div className="w-full flex items-center justify-between gap-2 text-left">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
+                      QRIS Aktif Ditampilkan
+                    </div>
+                    <div
+                      data-testid="payer-main-qris-name"
+                      className="text-sm font-extrabold text-slate-900 truncate"
+                    >
+                      {effectiveSelectedPayerQris.name}
+                    </div>
+                    <div
+                      data-testid="payer-main-qris-merchant"
+                      className="text-xs font-semibold text-slate-600 truncate"
+                    >
+                      {effectiveSelectedPayerQris.merchantName}
+                      {effectiveSelectedPayerQris.nmid ? ` · NMID ${effectiveSelectedPayerQris.nmid}` : ''}
+                    </div>
+                  </div>
+                  {effectiveSelectedPayerQris.isSessionActive && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                      Aktif Sesi
+                    </span>
+                  )}
+                </div>
+
+                <div className="w-48 h-48 sm:w-52 sm:h-52 bg-white p-2.5 rounded-2xl border border-indigo-200/80 shadow-2xs flex items-center justify-center">
+                  {qrisCanvasError ? (
+                    <span className="text-xs text-rose-700 px-2">{qrisCanvasError}</span>
+                  ) : (
+                    <canvas
+                      ref={payerQrisCanvasRef}
+                      data-testid="payer-main-qris-canvas"
+                      aria-label={`QRIS ${effectiveSelectedPayerQris.name}`}
+                      className="w-full h-full block"
+                    />
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="payer-share-qris-btn"
+                  onClick={handleShareSelectedPayerQris}
+                  disabled={sharingPayerQris || Boolean(qrisCanvasError)}
+                  className="w-full min-h-[44px] px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  {sharingPayerQris ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Share2 className="w-4 h-4" />
+                  )}
+                  <span>Bagikan QRIS</span>
+                </button>
+
+                {payerQrisShareNotice && (
+                  <p
+                    role="status"
+                    data-testid="payer-qris-share-notice"
+                    className={`w-full text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border text-left ${
+                      payerQrisShareNotice.tone === 'warning'
+                        ? 'bg-amber-50 text-amber-900 border-amber-200'
+                        : 'bg-white text-slate-700 border-indigo-200'
+                    }`}
+                  >
+                    {payerQrisShareNotice.message}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Dynamic List of All Owner Saved QRIS */}
+            <div className="lg:col-span-7 space-y-2.5">
+              <div className="text-xs font-bold text-slate-700">
+                Daftar QRIS Tersimpan ({payerQrisCatalog.items.length})
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {payerQrisCatalog.items.map((qrisItem) => {
+                  const isSelected = effectiveSelectedPayerQris?.id === qrisItem.id;
+                  const thumbSrc = qrisThumbUrls[qrisItem.payload] || '';
+                  const showDistinctLabel =
+                    qrisItem.name &&
+                    qrisItem.merchantName &&
+                    qrisItem.name.toLowerCase() !== qrisItem.merchantName.toLowerCase();
+                  return (
+                    <button
+                      key={qrisItem.id}
+                      type="button"
+                      data-testid={`payer-qris-option-${qrisItem.id}`}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedPayerQrisId(qrisItem.id);
+                        setPayerQrisShareNotice(null);
+                      }}
+                      className={`min-h-[76px] w-full text-left p-3 rounded-xl border transition-all flex items-center gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                        isSelected
+                          ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20'
+                          : 'bg-slate-50/70 hover:bg-slate-100/80 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="w-14 h-14 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={`QR ${qrisItem.name}`}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <QrCode className="w-6 h-6 text-slate-400" aria-hidden="true" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-extrabold text-slate-900 truncate">
+                            {qrisItem.name}
+                          </span>
+                          {isSelected && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold shrink-0">
+                              <Check className="w-3 h-3" />
+                              <span>Dipilih</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-600 truncate">
+                          {showDistinctLabel
+                            ? qrisItem.merchantName
+                            : qrisItem.nmid
+                              ? `NMID: ${qrisItem.nmid}`
+                              : qrisItem.merchantName}
+                        </div>
+                        {qrisItem.isSessionActive && (
+                          <div className="text-[10px] font-bold text-emerald-700">
+                            Aktif di sesi ini
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Original Bill Receipts (Strictly Separated from Member Payment Proofs; Processed Scans Only) */}
       {receiptsMeta.length > 0 && (
         <section
           aria-label="Struk tagihan asli"
@@ -2005,7 +2616,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             receiptsMeta={receiptsMeta}
             onOpenReceiptPhoto={onOpenReceiptPhoto}
             title={`Struk Tagihan Asli (${receiptsMeta.length}) — Sumber Tagihan`}
-            subtitle="Terpisah dari bukti transfer anggota. Ketuk foto struk untuk membuka ukuran penuh & zoom."
+            subtitle="Terpisah dari bukti transfer anggota. Ketuk hasil scan struk untuk membuka ukuran penuh & zoom."
           />
         </section>
       )}
