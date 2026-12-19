@@ -103,18 +103,18 @@ service cloud.firestore {
     // =========================================================================
     function isValidBankAccount(item) {
       return item is map &&
-        item.id is string && item.id != '' &&
-        item.bankName is string && item.bankName != '' &&
-        item.accountNumber is string && item.accountNumber != '' &&
-        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
         item.keys().hasOnly(['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) &&
-        (item.get('isDefault', null) == null || item.isDefault is bool);
+        item.id != '' &&
+        item.bankName != '' &&
+        item.accountNumber != '' &&
+        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
+        item.get('isDefault', false) is bool;
     }
 
     function isValidBankAccountTail(item) {
       return item.keys().size() <= 5 &&
-        item.accountHolder is string && item.accountHolder != '' &&
-        (!('isDefault' in item) || item.isDefault == null || item.isDefault is bool);
+        item.accountHolder != '' &&
+        item.get('isDefault', false) is bool;
     }
 
     function isValidBankAccountList(arr) {
@@ -126,12 +126,12 @@ service cloud.firestore {
 
     function isValidEWallet(item) {
       return item is map &&
-        item.id is string && item.id != '' &&
-        item.walletType is string && item.walletType != '' &&
-        item.accountNumber is string && item.accountNumber != '' &&
-        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
         item.keys().hasOnly(['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) &&
-        (item.get('isDefault', null) == null || item.isDefault is bool);
+        item.id != '' &&
+        item.walletType != '' &&
+        item.accountNumber != '' &&
+        item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
+        item.get('isDefault', false) is bool;
     }
 
     function isValidEWalletList(arr) {
@@ -143,9 +143,7 @@ service cloud.firestore {
     function isValidMemberSummary(item) {
       return item is map &&
         item.keys().size() == 6 &&
-        item.memberId is string && item.memberId != '' &&
-        item.name is string && item.name != '' &&
-        item.color is string && item.color != '' &&
+        item.memberId != '' && item.name != '' && item.color != '' &&
         item.finalTotal >= 0 &&
         item.paymentStatus in ['unpaid', 'qr_generated', 'manually_paid'] &&
         item.isPayer is bool;
@@ -183,7 +181,7 @@ service cloud.firestore {
     function isValidReceiptMeta(item) {
       return item is map &&
         item.keys().size() == 6 &&
-        item.receiptId is string && item.receiptId != '' &&
+        item.receiptId != '' &&
         item.name is string &&
         item.merchantName is string &&
         item.date is string &&
@@ -338,6 +336,30 @@ service cloud.firestore {
     }
 
     function isValidPaymentHubCore(data, shareToken) {
+      return data.shareToken == shareToken &&
+        isValidShareToken(shareToken) &&
+        data.sessionId != '' &&
+        data.sessionName is string && data.sessionName.size() <= 200 &&
+        data.get('location', '') is string &&
+        data.date is string && data.date.size() <= 40 &&
+        data.currency != '' &&
+        data.get('preGlobalGrandTotal', 0) >= 0 &&
+        data.get('itemDiscountTotal', 0) >= 0 &&
+        data.get('receiptDiscountTotal', 0) >= 0 &&
+        data.get('globalDiscount', 0) >= 0 &&
+        data.get('totalDiscount', 0) >= 0 &&
+        data.grandTotal >= 0 &&
+        data.isActive is bool &&
+        data.get('payerMemberId', '') is string &&
+        data.get('payerName', '') is string &&
+        data.hasQris is bool &&
+        (data.get('qrisMerchantName', null) == null || data.qrisMerchantName is string) &&
+        data.get('qrisOptions', []).size() <= 10 &&
+        data.createdAt is number &&
+        data.updatedAt is number;
+    }
+
+    function isValidPaymentHub(data, shareToken) {
       return data is map &&
         data.keys().hasOnly([
           'shareToken', 'sessionId', 'ownerUid', 'sessionName', 'location', 'date', 'currency',
@@ -346,33 +368,8 @@ service cloud.firestore {
           'membersSummary', 'receiptsMeta', 'bankAccounts', 'eWallets',
           'hasQris', 'qrisMerchantName', 'qrisOptions', 'createdAt', 'updatedAt'
         ]) &&
-        data.shareToken == shareToken &&
-        isValidShareToken(shareToken) &&
-        data.sessionId is string && data.sessionId != '' &&
-        data.ownerUid is string &&
-        data.sessionName is string && data.sessionName.size() <= 200 &&
-        (data.get('location', null) == null || data.location is string) &&
-        data.date is string && data.date.size() <= 40 &&
-        data.currency is string && data.currency != '' &&
-        (data.get('preGlobalGrandTotal', null) == null || data.preGlobalGrandTotal >= 0) &&
-        (data.get('itemDiscountTotal', null) == null || data.itemDiscountTotal >= 0) &&
-        (data.get('receiptDiscountTotal', null) == null || data.receiptDiscountTotal >= 0) &&
-        (data.get('globalDiscount', null) == null || data.globalDiscount >= 0) &&
-        (data.get('totalDiscount', null) == null || data.totalDiscount >= 0) &&
-        data.grandTotal >= 0 &&
-        data.isActive is bool &&
-        (data.get('payerMemberId', null) == null || data.payerMemberId is string) &&
-        (data.get('payerName', null) == null || data.payerName is string) &&
+        isValidPaymentHubCore(data, shareToken) &&
         isValidReceiptsMetaList(data.receiptsMeta) &&
-        data.hasQris is bool &&
-        (data.get('qrisMerchantName', null) == null || data.qrisMerchantName is string) &&
-        (data.get('qrisOptions', null) == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
-        data.createdAt is number &&
-        data.updatedAt is number;
-    }
-
-    function isValidPaymentHub(data, shareToken) {
-      return isValidPaymentHubCore(data, shareToken) &&
         isValidMembersSummaryList(data.membersSummary) &&
         isValidBankAccountList(data.bankAccounts) &&
         isValidEWalletList(data.eWallets);
@@ -505,7 +502,8 @@ service cloud.firestore {
               'payerMemberId', 'payerName', 'membersSummary', 'receiptsMeta',
               'bankAccounts', 'eWallets', 'hasQris', 'qrisMerchantName', 'qrisOptions', 'updatedAt'
             ]) &&
-            isValidPaymentHubCore(request.resource.data, shareToken)
+            isValidPaymentHubCore(request.resource.data, shareToken) &&
+            isValidReceiptsMetaList(request.resource.data.receiptsMeta)
           ) ||
           (
             isHubPayerSession(shareToken) &&
@@ -517,8 +515,8 @@ service cloud.firestore {
             ]) &&
             isMembersSummaryCorePreserved(resource.data.membersSummary, request.resource.data.membersSummary) &&
             request.resource.data.hasQris is bool &&
-            (request.resource.data.get('qrisMerchantName', null) == null || (request.resource.data.qrisMerchantName is string && request.resource.data.qrisMerchantName.size() <= 120)) &&
-            (request.resource.data.get('qrisOptions', null) == null || (request.resource.data.qrisOptions is list && request.resource.data.qrisOptions.size() <= 10)) &&
+            (request.resource.data.get('qrisMerchantName', null) == null || request.resource.data.qrisMerchantName is string) &&
+            request.resource.data.get('qrisOptions', []).size() <= 10 &&
             request.resource.data.updatedAt is number
           )
         );

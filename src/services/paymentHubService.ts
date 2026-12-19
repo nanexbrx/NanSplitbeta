@@ -949,12 +949,13 @@ function buildFirestoreRestHeaders(
 async function createFirestoreRestError(
   resp: Response,
   stageLabel: string
-): Promise<Error & { code?: string; isDefinitiveRuleOrAuthError?: boolean; details?: unknown }> {
+): Promise<Error & { code?: string; httpStatus?: number; isDefinitiveRuleOrAuthError?: boolean; details?: unknown }> {
   const body = await resp.json().catch(() => ({}));
   const apiErr = Array.isArray(body) ? body[0]?.error : body?.error;
   const statusStr = String(apiErr?.status || '').toUpperCase();
   const message = String(apiErr?.message || resp.statusText || `HTTP ${resp.status} saat ${stageLabel}`);
   const err: any = new Error(message);
+  err.httpStatus = resp.status;
   if (apiErr?.details) {
     err.details = apiErr.details;
   }
@@ -4808,6 +4809,8 @@ export const PaymentHubService = {
           });
         } catch (hubErr: any) {
           let restCreateDiag = 'skipped';
+          let restCreateHttp: string | number = 'n/a';
+          let restCreateMsg = '';
           let restCreatedOk = false;
           if (!existingHubData && hubErr?.code !== 'unauthenticated') {
             try {
@@ -4823,7 +4826,9 @@ export const PaymentHubService = {
               restCreateDiag = 'ok';
               restCreatedOk = true;
             } catch (restCreateErr: any) {
-              restCreateDiag = restCreateErr?.code || restCreateErr?.message || 'err';
+              restCreateDiag = restCreateErr?.code || 'err';
+              restCreateHttp = restCreateErr?.httpStatus ?? 'n/a';
+              restCreateMsg = String(restCreateErr?.message || '').slice(0, 180);
             }
           }
 
@@ -4836,10 +4841,14 @@ export const PaymentHubService = {
               provider: claimsInfo.provider,
               tokenUid: claimsInfo.sub,
             });
+            const commitHttp = hubErr?.httpStatus ?? 'n/a';
+            const detailJson = hubErr?.details ? `; details=${JSON.stringify(hubErr.details).slice(0, 220)}` : '';
             const diagDetail =
               `${hubErr?.message || 'Missing or insufficient permissions.'} ` +
               `[tahap=payment_hubs/${shareToken}; get=${hubGetStatus}; ${claimsInfo.summary}; ` +
-              `restCreate=${restCreateDiag}; ruleParity=${ruleDiag.summary}; ` +
+              `commitHttp=${commitHttp}; restCreate=${restCreateDiag}; restCreateHttp=${restCreateHttp}` +
+              `${restCreateMsg ? `; restCreateMsg=${restCreateMsg}` : ''}${detailJson}; ` +
+              `ruleParity=${ruleDiag.summary}; ` +
               `keyCount=${ruleDiag.checkedCounts.hubKeys}; keys=${hubKeys}; uidMatch=${targetHub.ownerUid === user.uid}; ` +
               `tokMatch=${targetHub.shareToken === shareToken}; sessionId=${targetHub.sessionId}; ` +
               `members=${targetHub.membersSummary.length}; receipts=${targetHub.receiptsMeta.length}; ` +
@@ -4848,6 +4857,7 @@ export const PaymentHubService = {
               `uid=${user.uid}${authEmail}; db=${firestoreDatabaseId}]`;
             const taggedHubErr: any = new Error(diagDetail);
             taggedHubErr.code = hubErr?.code || 'permission-denied';
+            taggedHubErr.httpStatus = hubErr?.httpStatus;
             taggedHubErr.isDefinitiveRuleOrAuthError = hubErr?.isDefinitiveRuleOrAuthError ?? true;
             throw taggedHubErr;
           }
