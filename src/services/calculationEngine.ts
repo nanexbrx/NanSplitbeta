@@ -440,7 +440,7 @@ export function calculateReceiptBill(
       const portionRatio = alloc.portions / totalPortions;
       const memberItemCost = netItemTotal * portionRatio;
       const rawQty = portionRatio * (item.quantity || 1);
-      const memberQuantity = Math.round(rawQty * 100) / 100;
+      const memberQuantity = Math.round(rawQty * 10000) / 10000;
 
       let memberDiscountShares: MemberItemDiscountShare[] | undefined;
       let memberItemDiscountSum = 0;
@@ -811,19 +811,181 @@ export function calculateSessionBill(
   };
 }
 
+export const PORTION_EPSILON = 0.001;
+
+export function roundPortionValue(val: number, decimals = 6): number {
+  if (!Number.isFinite(val)) return 0;
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round((val + Number.EPSILON) * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function formatPortionValue(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  const rounded = roundPortionValue(val, 4);
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(4).replace(/\.?0+$/, '');
+}
+
+export function parsePortionInput(raw: string): number | null {
+  const cleaned = String(raw ?? '').trim().replace(',', '.');
+  if (!cleaned) return null;
+  if (!/^-?\d*(\.\d+)?$/.test(cleaned) || cleaned === '-' || cleaned === '.') return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return num;
+}
+
+export function isItemFractionalAllocation(item: { allocations?: Array<{ portions: number }> }): boolean {
+  return (item.allocations || []).some(
+    (a) => typeof a.portions === 'number' && Number.isFinite(a.portions) && a.portions > 0 && !Number.isInteger(a.portions)
+  );
+}
+
+export function getAllocationPortionTotal(allocations: Array<{ portions: number }>): number {
+  let sum = 0;
+  for (const a of allocations || []) {
+    if (typeof a.portions === 'number' && Number.isFinite(a.portions) && a.portions > 0) {
+      sum += a.portions;
+    }
+  }
+  return roundPortionValue(sum, 6);
+}
+
+export function validateItemFractionalAllocation(
+  quantity: number,
+  allocations: Array<{ memberId: string; portions: number }>
+): {
+  valid: boolean;
+  total: number;
+  expected: number;
+  remaining: number;
+  error?: string;
+} {
+  const expected = Number.isFinite(quantity) && quantity > 0 ? roundPortionValue(quantity, 6) : 1;
+  if (!Array.isArray(allocations) || allocations.length === 0) {
+    return { valid: false, total: 0, expected, remaining: expected, error: 'Pilih minimal 1 peserta.' };
+  }
+  let sum = 0;
+  for (const a of allocations) {
+    if (typeof a.portions !== 'number' || !Number.isFinite(a.portions)) {
+      return { valid: false, total: roundPortionValue(sum, 6), expected, remaining: roundPortionValue(expected - sum, 6), error: 'Ada nilai porsi yang tidak valid.' };
+    }
+    if (a.portions < 0) {
+      return { valid: false, total: roundPortionValue(sum, 6), expected, remaining: roundPortionValue(expected - sum, 6), error: 'Nilai porsi tidak boleh negatif.' };
+    }
+    sum += a.portions;
+  }
+  const total = roundPortionValue(sum, 6);
+  const remaining = roundPortionValue(expected - total, 6);
+  if (total <= 0) {
+    return { valid: false, total: 0, expected, remaining: expected, error: 'Total porsi harus lebih dari 0.' };
+  }
+  if (Math.abs(total - expected) > PORTION_EPSILON) {
+    if (total < expected) {
+      return {
+        valid: false,
+        total,
+        expected,
+        remaining,
+        error: `Sisa ${formatPortionValue(remaining)} porsi belum dibagi (total ${formatPortionValue(total)} / ${formatPortionValue(expected)}).`,
+      };
+    }
+    return {
+      valid: false,
+      total,
+      expected,
+      remaining,
+      error: `Total porsi melebihi qty dibeli (+${formatPortionValue(total - expected)} dari ${formatPortionValue(expected)}).`,
+    };
+  }
+  return { valid: true, total, expected, remaining: 0 };
+}
+
+export function splitRemainingPortionEvenly(
+  quantity: number,
+  currentAllocations: Array<{ memberId: string; portions: number }>,
+  lockedMemberIds: string[],
+  targetMemberIds: string[]
+): Array<{ memberId: string; portions: number }> {
+  const expected = Number.isFinite(quantity) && quantity > 0 ? roundPortionValue(quantity, 6) : 1;
+  const lockedSet = new Set(lockedMemberIds);
+  const targetList = Array.from(new Set(targetMemberIds.filter((id) => !lockedSet.has(id))));
+
+  const lockedAllocs = currentAllocations
+    .filter((a) => lockedSet.has(a.memberId) && Number.isFinite(a.portions) && a.portions > 0)
+    .map((a) => ({ memberId: a.memberId, portions: roundPortionValue(a.portions, 4) }));
+
+  const lockedSum = lockedAllocs.reduce((sum, a) => sum + a.portions, 0);
+  const remaining = roundPortionValue(Math.max(0, expected - lockedSum), 6);
+
+  if (targetList.length === 0) {
+    return lockedAllocs;
+  }
+
+  const baseShare = Math.floor((remaining / targetList.length) * 10000) / 10000;
+  let assignedSoFar = 0;
+  const targetAllocs = targetList.map((memberId, idx) => {
+    if (idx === targetList.length - 1) {
+      const exactLast = roundPortionValue(Math.max(0, remaining - assignedSoFar), 4);
+      return { memberId, portions: exactLast };
+    }
+    assignedSoFar += baseShare;
+    return { memberId, portions: roundPortionValue(baseShare, 4) };
+  });
+
+  const orderMap = new Map<string, number>();
+  currentAllocations.forEach((a, idx) => orderMap.set(a.memberId, idx));
+  const combined = [...lockedAllocs, ...targetAllocs];
+  combined.sort((a, b) => (orderMap.get(a.memberId) ?? 999) - (orderMap.get(b.memberId) ?? 999));
+  return combined;
+}
+
+export function allocateAmountHamiltonHare(
+  totalAmount: number,
+  entries: Array<{ memberId: string; portions: number }>
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const active = entries.filter((e) => Number.isFinite(e.portions) && e.portions > 0);
+  if (active.length === 0) return result;
+  const totalPortions = active.reduce((sum, e) => sum + e.portions, 0);
+  if (totalPortions <= 0) return result;
+  const roundedTotal = Math.round(totalAmount);
+  const isNeg = roundedTotal < 0;
+  const absTotal = Math.abs(roundedTotal);
+
+  const items = active.map((e, index) => {
+    const exact = (absTotal * e.portions) / totalPortions;
+    const floored = Math.floor(exact);
+    return { memberId: e.memberId, index, share: floored, remainder: exact - floored };
+  });
+  const remainderToDistribute = absTotal - items.reduce((s, it) => s + it.share, 0);
+  items.sort((a, b) => {
+    if (Math.abs(b.remainder - a.remainder) > 1e-9) return b.remainder - a.remainder;
+    return a.index - b.index;
+  });
+  for (let i = 0; i < remainderToDistribute && i < items.length; i++) {
+    items[i].share += 1;
+  }
+  for (const it of items) {
+    result.set(it.memberId, isNeg ? -it.share : it.share);
+  }
+  return result;
+}
+
 /**
- * Cleanly format the quantity of an item consumed by a specific member (e.g. "1x", "2x", "0.5x").
+ * Cleanly format the quantity of an item consumed by a specific member (e.g. "1x", "2x", "0.5x", "0.3333x").
  */
 export function formatMemberQuantity(qty: number = 1): string {
-  if (!qty || isNaN(qty)) return '1x';
-  if (Number.isInteger(qty)) {
-    return `${qty}x`;
+  if (!qty || !Number.isFinite(qty)) return '1x';
+  const clean = roundPortionValue(qty, 4);
+  if (Number.isInteger(clean)) {
+    return `${clean}x`;
   }
-  const rounded = Math.round(qty * 100) / 100;
-  if (Math.abs(rounded - 0.5) < 0.01) return '0.5x';
-  if (Math.abs(rounded - 0.25) < 0.01) return '0.25x';
-  if (Math.abs(rounded - 0.75) < 0.01) return '0.75x';
-  if (Math.abs(rounded - 0.33) < 0.02) return '1/3x';
-  if (Math.abs(rounded - 0.67) < 0.02) return '2/3x';
-  return `${rounded}x`;
+  if (Math.abs(clean - 0.5) < 0.005) return '0.5x';
+  if (Math.abs(clean - 0.25) < 0.005) return '0.25x';
+  if (Math.abs(clean - 0.75) < 0.005) return '0.75x';
+  if (Math.abs(clean - 1 / 3) < 0.005) return '1/3x';
+  if (Math.abs(clean - 2 / 3) < 0.005) return '2/3x';
+  return `${clean.toFixed(4).replace(/\.?0+$/, '')}x`;
 }

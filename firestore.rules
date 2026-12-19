@@ -81,19 +81,19 @@ service cloud.firestore {
     }
 
     function isOptionalString(data, key, maxLen) {
-      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+      return data.get(key, null) == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isOptionalBool(data, key) {
-      return !(key in data) || data[key] == null || data[key] is bool;
+      return data.get(key, null) == null || data[key] is bool;
     }
 
     function isOptionalListBounded(data, key, maxLen) {
-      return !(key in data) || data[key] == null || (data[key] is list && data[key].size() <= maxLen);
+      return data.get(key, null) == null || (data[key] is list && data[key].size() <= maxLen);
     }
 
     function isOptionalMap(data, key) {
-      return !(key in data) || data[key] == null || data[key] is map;
+      return data.get(key, null) == null || data[key] is map;
     }
 
     // =========================================================================
@@ -107,7 +107,8 @@ service cloud.firestore {
         item.bankName is string && item.bankName != '' &&
         item.accountNumber is string && item.accountNumber != '' &&
         item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
-        (item.keys().size() == 4 || (item.keys().size() == 5 && (item.isDefault == null || item.isDefault is bool)));
+        item.keys().hasOnly(['id', 'bankName', 'accountNumber', 'accountHolder', 'isDefault']) &&
+        (item.get('isDefault', null) == null || item.isDefault is bool);
     }
 
     function isValidBankAccountTail(item) {
@@ -129,7 +130,8 @@ service cloud.firestore {
         item.walletType is string && item.walletType != '' &&
         item.accountNumber is string && item.accountNumber != '' &&
         item.accountHolder is string && item.accountHolder != '' && item.accountHolder.size() <= 120 &&
-        (item.keys().size() == 4 || (item.keys().size() == 5 && (item.isDefault == null || item.isDefault is bool)));
+        item.keys().hasOnly(['id', 'walletType', 'accountNumber', 'accountHolder', 'isDefault']) &&
+        (item.get('isDefault', null) == null || item.isDefault is bool);
     }
 
     function isValidEWalletList(arr) {
@@ -349,7 +351,7 @@ service cloud.firestore {
         data.sessionId is string && data.sessionId != '' &&
         data.ownerUid is string &&
         data.sessionName is string && data.sessionName.size() <= 200 &&
-        (!('location' in data) || data.location == null || data.location is string) &&
+        (data.get('location', null) == null || data.location is string) &&
         data.date is string && data.date.size() <= 40 &&
         data.currency is string && data.currency != '' &&
         (data.get('preGlobalGrandTotal', null) == null || data.preGlobalGrandTotal >= 0) &&
@@ -359,12 +361,12 @@ service cloud.firestore {
         (data.get('totalDiscount', null) == null || data.totalDiscount >= 0) &&
         data.grandTotal >= 0 &&
         data.isActive is bool &&
-        (!('payerMemberId' in data) || data.payerMemberId == null || data.payerMemberId is string) &&
-        (!('payerName' in data) || data.payerName == null || data.payerName is string) &&
+        (data.get('payerMemberId', null) == null || data.payerMemberId is string) &&
+        (data.get('payerName', null) == null || data.payerName is string) &&
         isValidReceiptsMetaList(data.receiptsMeta) &&
         data.hasQris is bool &&
-        (!('qrisMerchantName' in data) || data.qrisMerchantName == null || data.qrisMerchantName is string) &&
-        (!('qrisOptions' in data) || data.qrisOptions == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
+        (data.get('qrisMerchantName', null) == null || data.qrisMerchantName is string) &&
+        (data.get('qrisOptions', null) == null || (data.qrisOptions is list && data.qrisOptions.size() <= 10)) &&
         data.createdAt is number &&
         data.updatedAt is number;
     }
@@ -515,8 +517,8 @@ service cloud.firestore {
             ]) &&
             isMembersSummaryCorePreserved(resource.data.membersSummary, request.resource.data.membersSummary) &&
             request.resource.data.hasQris is bool &&
-            (!('qrisMerchantName' in request.resource.data) || request.resource.data.qrisMerchantName == null || (request.resource.data.qrisMerchantName is string && request.resource.data.qrisMerchantName.size() <= 120)) &&
-            (!('qrisOptions' in request.resource.data) || request.resource.data.qrisOptions == null || (request.resource.data.qrisOptions is list && request.resource.data.qrisOptions.size() <= 10)) &&
+            (request.resource.data.get('qrisMerchantName', null) == null || (request.resource.data.qrisMerchantName is string && request.resource.data.qrisMerchantName.size() <= 120)) &&
+            (request.resource.data.get('qrisOptions', null) == null || (request.resource.data.qrisOptions is list && request.resource.data.qrisOptions.size() <= 10)) &&
             request.resource.data.updatedAt is number
           )
         );

@@ -71,6 +71,7 @@
         "date": { "type": "string" },
         "currency": { "type": "string" },
         "preGlobalGrandTotal": { "type": "number" },
+        "itemDiscountTotal": { "type": "number" },
         "receiptDiscountTotal": { "type": "number" },
         "globalDiscount": { "type": "number" },
         "totalDiscount": { "type": "number" },
@@ -128,6 +129,7 @@
         "totalItemSubtotal": { "type": "number" },
         "totalTax": { "type": "number" },
         "totalService": { "type": "number" },
+        "totalItemDiscount": { "type": "number" },
         "totalDiscount": { "type": "number" },
         "totalFees": { "type": "number" },
         "updatedAt": { "type": "number" }

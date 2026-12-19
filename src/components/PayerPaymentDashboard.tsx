@@ -27,6 +27,7 @@ import {
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { formatMemberQuantity } from '../services/calculationEngine';
 import {
   FieldMatchState,
   PayerAccessState,
@@ -1978,7 +1979,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                         <div key={it.itemId} className="flex justify-between gap-2 text-slate-600">
                                           <span>
                                             <strong className="text-slate-800 mr-1">
-                                              {it.memberQuantity ?? it.quantity ?? 1}x
+                                              {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                             </strong>
                                             {it.itemName}
                                           </span>
@@ -1993,7 +1994,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                         <div className="flex justify-between gap-2">
                                           <span>
                                             <strong className="text-slate-800 mr-1">
-                                              {it.memberQuantity ?? it.quantity ?? 1}x
+                                              {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                             </strong>
                                             {it.itemName}
                                           </span>

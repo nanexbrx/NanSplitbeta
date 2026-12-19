@@ -314,15 +314,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </div>
 
         {sessions.length === 0 ? (
-          <div className="text-center py-12 px-4 border border-dashed border-slate-200 rounded-xl bg-white">
-            <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mx-auto text-indigo-600 mb-3">
-              <Receipt className="w-5 h-5" />
+          cloudSyncStatus === 'syncing' && currentUser ? (
+            <div className="text-center py-12 px-4 border border-dashed border-indigo-200 rounded-xl bg-white">
+              <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mx-auto text-indigo-600 mb-3">
+                <Loader2 className="w-5 h-5 animate-spin" />
+              </div>
+              <p className="font-bold text-slate-800 text-sm">Memuat daftar Split Bill dari Google Cloud...</p>
+              <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
+                Mengambil seluruh riwayat sesi untuk akun Google Anda. Mohon tunggu sebentar.
+              </p>
             </div>
-            <p className="font-bold text-slate-800 text-sm">No split bills yet</p>
-            <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
-              Start by tapping "Start New Split" above to scan receipts and compute exact shares.
-            </p>
-          </div>
+          ) : (
+            <div className="text-center py-12 px-4 border border-dashed border-slate-200 rounded-xl bg-white">
+              <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mx-auto text-indigo-600 mb-3">
+                <Receipt className="w-5 h-5" />
+              </div>
+              <p className="font-bold text-slate-800 text-sm">No split bills yet</p>
+              <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
+                Start by tapping "Start New Split" above to scan receipts and compute exact shares.
+              </p>
+            </div>
+          )
         ) : (
           <div className="space-y-2.5">
             {sessions.map((session) => {

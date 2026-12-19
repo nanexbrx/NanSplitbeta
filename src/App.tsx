@@ -286,17 +286,27 @@ function OwnerSplitBillApp({
       const latestDefaultQris = StorageService.getDefaultQris();
       setHostQrisPayload((prev) => (prev === latestDefaultQris ? prev : latestDefaultQris));
     };
+    const handleSessionSyncResult = (ev: Event) => {
+      if (cancelled) return;
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail?.sessionId) return;
+      if (detail.ok) {
+        StorageService.markSessionSyncedLocally(detail.sessionId, detail.updatedAt);
+        setSessions(StorageService.getSessions());
+        setCloudSyncStatus('synced');
+        setCloudSyncError(null);
+      } else if (detail.error) {
+        setCloudSyncStatus('offline');
+        setCloudSyncError(`Gagal menyimpan sesi ke Google Cloud: ${detail.error}. Data lokal tetap aman.`);
+      }
+    };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('nansplit:settings-updated', handleSettingsUpdated);
+      window.addEventListener('nansplit:session-sync-result', handleSessionSyncResult);
     }
 
     const startBackgroundSync = () => {
       if (cancelled) return;
-      // Avoid loading heavy Firebase chunks mid-interaction when user just tapped Start New
-      if (currentViewRef.current === 'setup' || currentViewRef.current === 'members') {
-        bgTimer = setTimeout(startBackgroundSync, 2000);
-        return;
-      }
       import('./services/firebase')
         .then(({ FirebaseService }) => {
           if (cancelled) return;
@@ -373,23 +383,38 @@ function OwnerSplitBillApp({
                 }
               );
 
-              StorageService.pushPendingSessionsToCloud();
+              StorageService.pushPendingSessionsToCloud().then((pushRes) => {
+                if (cancelled || !pushRes?.error) return;
+                setCloudSyncError(`Sebagian sesi lokal tertunda diunggah: ${pushRes.error}`);
+              });
 
               let didScheduleBackfill = false;
               unsubscribeSessions = FirebaseService.subscribeSessions(
-                (cloudSessions) => {
+                (cloudSessions, meta) => {
                   if (cancelled) return;
+                  const cleaned = cloudSessions.filter(
+                    (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
+                  );
+                  const isPendingServerOnEmptyCache =
+                    Boolean(meta?.fromCache) && cleaned.length === 0 && StorageService.getSessions().length === 0;
+                  if (isPendingServerOnEmptyCache) {
+                    setCloudSyncStatus('syncing');
+                    return;
+                  }
                   if (syncSafetyTimer) {
                     clearTimeout(syncSafetyTimer);
                     syncSafetyTimer = undefined;
                   }
-                  const cleaned = cloudSessions.filter(
-                    (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
-                  );
                   const merged = StorageService.mergeCloudSnapshot(cleaned);
                   setSessions((prev) => (prev === merged ? prev : merged));
                   setActiveSession((prev) => {
                     if (!prev) return prev;
+                    const isBlankDraft =
+                      currentViewRef.current === 'home' &&
+                      !prev.name?.trim() &&
+                      prev.members.length === 0 &&
+                      prev.receipts.length === 0;
+                    if (isBlankDraft) return null;
                     const mergedMatch = merged.find((c) => c.id === prev.id);
                     if (mergedMatch && (mergedMatch.updatedAt || 0) >= (prev.updatedAt || 0)) {
                       return mergedMatch;
@@ -459,14 +484,14 @@ function OwnerSplitBillApp({
     let bgIdleId: number | undefined;
     let bgTimer: ReturnType<typeof setTimeout> | undefined;
     const winAny = typeof window !== 'undefined' ? (window as any) : null;
-    // Signed-in users sync after idle settle; pure guest mode waits longer so initial Start New stays free of Firebase chunk work
-    const initialDelayMs = cachedProfile ? 800 : 3200;
+    // Start auth/cloud restore promptly so cross-device logins (e.g. iOS -> Windows) show cloud sessions quickly
+    const initialDelayMs = cachedProfile ? 250 : 800;
     if (winAny && typeof winAny.requestIdleCallback === 'function') {
       bgIdleId = winAny.requestIdleCallback(
         () => {
           bgTimer = setTimeout(startBackgroundSync, initialDelayMs);
         },
-        { timeout: initialDelayMs + 1000 }
+        { timeout: initialDelayMs + 600 }
       );
     } else {
       bgTimer = setTimeout(startBackgroundSync, initialDelayMs);
@@ -476,6 +501,7 @@ function OwnerSplitBillApp({
       cancelled = true;
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('nansplit:settings-updated', handleSettingsUpdated);
+        window.removeEventListener('nansplit:session-sync-result', handleSessionSyncResult);
       }
       if (bgIdleId !== undefined && winAny && typeof winAny.cancelIdleCallback === 'function') {
         winAny.cancelIdleCallback(bgIdleId);
@@ -576,6 +602,7 @@ function OwnerSplitBillApp({
       selectedQrisId: defQris?.id,
       bankPaymentInfo: StorageService.getBankPaymentInfo(),
       paymentStatuses: {},
+      userId: currentUser?.uid,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -1068,6 +1095,19 @@ function OwnerSplitBillApp({
                 setCurrentUser(user);
                 setAuthNeedsRelogin(false);
                 setCloudSyncError(null);
+                setCloudSyncStatus('synced');
+                setActiveSession((prev) => {
+                  if (
+                    prev &&
+                    currentViewRef.current === 'home' &&
+                    !prev.name?.trim() &&
+                    prev.members.length === 0 &&
+                    prev.receipts.length === 0
+                  ) {
+                    return null;
+                  }
+                  return prev;
+                });
                 setSessions(StorageService.getSessions());
                 setHostQrisPayload(StorageService.getDefaultQris());
               }}

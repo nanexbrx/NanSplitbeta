@@ -158,10 +158,12 @@ function mergePaymentStatusesSafely(
 export function guardSessionAntiRegression(
   candidate: BillSession,
   existing?: BillSession | null,
-  options?: { allowReceiptRemoval?: boolean }
+  options?: { allowReceiptRemoval?: boolean; preserveCreatedAt?: number }
 ): BillSession {
   if (!existing || existing.id !== candidate.id) {
-    return candidate;
+    return options?.preserveCreatedAt && options.preserveCreatedAt > 0
+      ? { ...candidate, createdAt: options.preserveCreatedAt }
+      : candidate;
   }
 
   const candidateReceipts = Array.isArray(candidate.receipts) ? candidate.receipts : [];
@@ -249,10 +251,13 @@ export function guardSessionAntiRegression(
       candidate.paymentStatuses,
       candidate.payerMemberId || existing.payerMemberId
     ),
-    createdAt: Math.min(
-      candidate.createdAt || existing.createdAt || Date.now(),
-      existing.createdAt || candidate.createdAt || Date.now()
-    ),
+    createdAt:
+      options?.preserveCreatedAt && options.preserveCreatedAt > 0
+        ? options.preserveCreatedAt
+        : Math.min(
+            candidate.createdAt || existing.createdAt || Date.now(),
+            existing.createdAt || candidate.createdAt || Date.now()
+          ),
     updatedAt: Math.max(candidate.updatedAt || 0, existing.updatedAt || 0),
     ...(repaired && candidate.syncState === 'synced' ? { syncState: 'pending_sync' as const } : {}),
   };
@@ -277,15 +282,29 @@ export function mergeCloudAndLocalSessions(
     }
     const cloudUpdated = cloud.updatedAt || 0;
     const localUpdated = existing.updatedAt || 0;
+    const canonicalCreatedAt =
+      typeof cloud.createdAt === 'number' && Number.isFinite(cloud.createdAt) && cloud.createdAt > 0
+        ? cloud.createdAt
+        : undefined;
     if (existing.syncState === 'pending_sync' && localUpdated > cloudUpdated) {
-      sessionMap.set(cloud.id, guardSessionAntiRegression(existing, cloud));
+      sessionMap.set(
+        cloud.id,
+        guardSessionAntiRegression(existing, cloud, { preserveCreatedAt: canonicalCreatedAt })
+      );
     } else if (cloudUpdated >= localUpdated) {
       sessionMap.set(
         cloud.id,
-        guardSessionAntiRegression({ ...cloud, syncState: 'synced' }, existing)
+        guardSessionAntiRegression(
+          { ...cloud, syncState: 'synced' },
+          existing,
+          { preserveCreatedAt: canonicalCreatedAt }
+        )
       );
     } else {
-      sessionMap.set(cloud.id, guardSessionAntiRegression(existing, cloud));
+      sessionMap.set(
+        cloud.id,
+        guardSessionAntiRegression(existing, cloud, { preserveCreatedAt: canonicalCreatedAt })
+      );
     }
   }
   return Array.from(sessionMap.values()).sort(
@@ -824,15 +843,19 @@ export const StorageService = {
     }
 
     const fb = await getFirebaseService();
-    const cloudSessions = filterOutDemos(await fb.getSessions(user.uid));
+    const cloudRes = await fb.getSessionsWithResult(user.uid);
+    if (cloudRes.error) {
+      throw new Error(`Gagal memuat sesi dari Google Cloud: ${cloudRes.error}. Data lokal tetap aman.`);
+    }
+    const cloudSessions = filterOutDemos(cloudRes.sessions);
     const userLocalSessions = readSessionsForIdentity(user.uid);
 
     const cloudIds = new Set(cloudSessions.map((s) => s.id));
     const claimableGuestSessions: BillSession[] = [];
 
     for (const gs of guestSessions) {
-      // Do not overwrite an existing cloud session with stale guest data
-      if (!cloudIds.has(gs.id)) {
+      // Do not overwrite an existing cloud session or migrate completely blank sessions
+      if (!cloudIds.has(gs.id) && isSessionMeaningfullyPopulated(gs)) {
         claimableGuestSessions.push({
           ...gs,
           userId: user.uid,
@@ -842,36 +865,26 @@ export const StorageService = {
       }
     }
 
+    const succeededGuestIds = new Set<string>();
     if (claimableGuestSessions.length > 0) {
-      await fb.saveSessionsBatch(claimableGuestSessions);
+      const batchRes = await fb.saveSessionsBatch(claimableGuestSessions);
+      batchRes.succeededIds.forEach((id) => succeededGuestIds.add(id));
       claimableGuestSessions.forEach((s) => {
-        s.syncState = 'synced';
+        s.syncState = succeededGuestIds.has(s.id) ? 'synced' : 'pending_sync';
       });
     }
 
-    // Clear migrated guest session bucket so another Google user on same browser cannot re-claim them
+    // Remove ONLY guest sessions already in cloud OR successfully uploaded; retain failed ones in guest bucket
+    const migratedOrAlreadyInCloudIds = new Set<string>([...cloudIds, ...succeededGuestIds]);
     const remainingGuest = readSessionsForIdentity(null).filter(
-      (s) => !guestSessions.some((m) => m.id === s.id)
+      (s) => !migratedOrAlreadyInCloudIds.has(s.id) && isSessionMeaningfullyPopulated(s)
     );
     writeSessionsForIdentity(remainingGuest, null);
     localStorage.removeItem(nsKey(BASE_KEYS.ACTIVE_SESSION, null));
 
-    const mergedMap = new Map<string, BillSession>();
-    for (const s of userLocalSessions) {
-      mergedMap.set(s.id, s);
-    }
-    for (const s of claimableGuestSessions) {
-      mergedMap.set(s.id, s);
-    }
-    for (const s of cloudSessions) {
-      const existing = mergedMap.get(s.id);
-      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
-        mergedMap.set(s.id, { ...s, syncState: 'synced' });
-      }
-    }
-
-    const merged = Array.from(mergedMap.values()).sort(
-      (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+    const merged = mergeCloudAndLocalSessions(
+      [...userLocalSessions, ...claimableGuestSessions],
+      cloudSessions
     );
     writeSessionsForIdentity(merged, user.uid);
     await this.syncSettingsFromCloud();
@@ -916,18 +929,65 @@ export const StorageService = {
     return merged;
   },
 
-  async pushPendingSessionsToCloud(): Promise<void> {
-    if (!activeGoogleUid) return;
+  async pushPendingSessionsToCloud(): Promise<{
+    pushedCount: number;
+    failedIds: string[];
+    error?: string;
+  }> {
+    if (!activeGoogleUid) return { pushedCount: 0, failedIds: [] };
     const localSessions = this.getSessions();
     const pendingLocal = localSessions.filter(
-      (s) => s.syncState === 'pending_sync' && (!s.userId || s.userId === activeGoogleUid)
+      (s) =>
+        s.syncState === 'pending_sync' &&
+        (!s.userId || s.userId === activeGoogleUid || s.userId.startsWith('user_')) &&
+        (isSessionMeaningfullyPopulated(s) || Boolean(s.name?.trim()))
     );
-    if (pendingLocal.length === 0) return;
+    if (pendingLocal.length === 0) return { pushedCount: 0, failedIds: [] };
     try {
       const fb = await getFirebaseService();
-      await fb.saveSessionsBatch(pendingLocal);
-    } catch (err) {
+      const batchRes = await fb.saveSessionsBatch(pendingLocal);
+      if (batchRes.succeededIds.length > 0) {
+        const okSet = new Set(batchRes.succeededIds);
+        const updated = this.getSessions().map((s) =>
+          okSet.has(s.id) && s.syncState === 'pending_sync'
+            ? { ...s, userId: activeGoogleUid!, syncState: 'synced' as const }
+            : s
+        );
+        this.saveSessions(updated);
+      }
+      const firstErr =
+        batchRes.failedIds.length > 0
+          ? batchRes.errors[batchRes.failedIds[0]] || 'Sebagian sesi gagal diunggah ke cloud.'
+          : undefined;
+      return {
+        pushedCount: batchRes.succeededIds.length,
+        failedIds: batchRes.failedIds,
+        ...(firstErr ? { error: firstErr } : {}),
+      };
+    } catch (err: any) {
       console.warn('Background pending session push notice:', err);
+      return {
+        pushedCount: 0,
+        failedIds: pendingLocal.map((s) => s.id),
+        error: err?.message || 'Gagal mengunggah sesi lokal ke cloud.',
+      };
+    }
+  },
+
+  markSessionSyncedLocally(sessionId: string, syncedUpdatedAt?: number): void {
+    if (!sessionId) return;
+    const sessions = this.getSessions();
+    const idx = sessions.findIndex((s) => s.id === sessionId);
+    if (idx === -1) return;
+    const cur = sessions[idx];
+    if (cur.syncState === 'synced') return;
+    if (syncedUpdatedAt && (cur.updatedAt || 0) > syncedUpdatedAt) return;
+    const next = [...sessions];
+    next[idx] = { ...cur, syncState: 'synced' };
+    this.saveSessions(next);
+    const active = this.getActiveSession();
+    if (active?.id === sessionId && (!syncedUpdatedAt || (active.updatedAt || 0) <= syncedUpdatedAt)) {
+      this.setActiveSession(next[idx]);
     }
   },
 
@@ -1000,7 +1060,12 @@ export const StorageService = {
     );
     this.setActiveSession(updated);
 
-    if (activeGoogleUid && !options?.skipCloudSync) {
+    const isCompletelyBlank =
+      !updated.name?.trim() &&
+      (!updated.members || updated.members.length === 0) &&
+      (!updated.receipts || updated.receipts.length === 0);
+
+    if (activeGoogleUid && !options?.skipCloudSync && !isCompletelyBlank) {
       getFirebaseService()
         .then((fb) => fb.saveSession(updated))
         .catch((err) => {
@@ -1075,8 +1140,13 @@ export const StorageService = {
 
       const cleanedCloud = filterOutDemos(cloudRes.sessions);
       const pendingLocal = localSessions.filter(
-        (s) => s.syncState === 'pending_sync' && (!s.userId || s.userId === activeGoogleUid)
+        (s) =>
+          s.syncState === 'pending_sync' &&
+          (!s.userId || s.userId === activeGoogleUid || s.userId.startsWith('user_')) &&
+          (isSessionMeaningfullyPopulated(s) || Boolean(s.name?.trim()))
       );
+      let pushError: string | undefined;
+      const pushedOkIds = new Set<string>();
       if (pendingLocal.length > 0) {
         const cloudById = new Map(cleanedCloud.map((c) => [c.id, c]));
         const toPush = pendingLocal.filter((l) => {
@@ -1085,13 +1155,22 @@ export const StorageService = {
             (isSessionMeaningfullyPopulated(l) && !isSessionMeaningfullyPopulated(c));
         });
         if (toPush.length > 0) {
-          await fb.saveSessionsBatch(toPush);
+          const batchRes = await fb.saveSessionsBatch(toPush);
+          batchRes.succeededIds.forEach((id) => pushedOkIds.add(id));
+          if (batchRes.failedIds.length > 0) {
+            pushError = batchRes.errors[batchRes.failedIds[0]] || 'Sebagian sesi gagal diunggah ke cloud.';
+          }
         }
       }
 
-      const merged = mergeCloudAndLocalSessions(localSessions, cleanedCloud);
+      const localAfterPush = localSessions.map((s) =>
+        pushedOkIds.has(s.id)
+          ? { ...s, userId: activeGoogleUid!, syncState: 'synced' as const }
+          : s
+      );
+      const merged = mergeCloudAndLocalSessions(localAfterPush, cleanedCloud);
       this.saveSessions(merged);
-      return { sessions: merged };
+      return pushError ? { sessions: merged, error: pushError } : { sessions: merged };
     } catch (err: any) {
       console.error('Cloud sync error:', err);
       return {

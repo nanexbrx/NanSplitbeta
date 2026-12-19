@@ -2139,6 +2139,86 @@ async function runPayloadReproductionTests() {
     false
   );
   console.log('PASS: Regression 22 - Multiple discounts per item (AEON style) pass hub & member_details rules while negative item discounts are rejected');
+
+  // Scenario 23: Exact runtime 24-key Payment Hub CREATE payload (4 members, 2 receipts, 3 banks, 2 wallets, IDR, 573163)
+  const runtimeToken = 'IdSpt2yI3l2d0vh-AheBnc8KnV4F9MQs';
+  const runtimeUid = '8t6zfPtf7XcDIHBXDNs6jXQZbQy1';
+  const runtimeOwnerAuth = { uid: runtimeUid, provider: 'google.com' as const };
+  const runtimeHub24: Record<string, any> = {
+    bankAccounts: [
+      { id: 'b1', bankName: 'BCA', accountNumber: '111', accountHolder: 'Adnan', isDefault: true },
+      { id: 'b2', bankName: 'Mandiri', accountNumber: '222', accountHolder: 'Adnan' },
+      { id: 'b3', bankName: 'BNI', accountNumber: '333', accountHolder: 'Adnan', isDefault: false },
+    ],
+    createdAt: 1795775950000,
+    currency: 'IDR',
+    date: '2026-12-19',
+    eWallets: [
+      { id: 'w1', walletType: 'GoPay', accountNumber: '0811', accountHolder: 'Adnan', isDefault: true },
+      { id: 'w2', walletType: 'OVO', accountNumber: '0822', accountHolder: 'Adnan' },
+    ],
+    globalDiscount: 0,
+    grandTotal: 573163,
+    hasQris: true,
+    isActive: true,
+    location: 'Jakarta',
+    membersSummary: [
+      { memberId: 'mem_1', name: 'Adnan', color: '#4F46E5', finalTotal: 143291, paymentStatus: 'manually_paid', isPayer: true },
+      { memberId: 'mem_2', name: 'Budi', color: '#10B981', finalTotal: 143291, paymentStatus: 'unpaid', isPayer: false },
+      { memberId: 'mem_3', name: 'Citra', color: '#F59E0B', finalTotal: 143291, paymentStatus: 'unpaid', isPayer: false },
+      { memberId: 'mem_4', name: 'Dita', color: '#EC4899', finalTotal: 143290, paymentStatus: 'unpaid', isPayer: false },
+    ],
+    ownerUid: runtimeUid,
+    payerMemberId: 'mem_1',
+    payerName: 'Adnan',
+    preGlobalGrandTotal: 573163,
+    qrisMerchantName: 'WARUNG NANSPLIT',
+    qrisOptions: [
+      { id: 'q1', name: 'QRIS Utama', merchantName: 'WARUNG NANSPLIT', isDefault: true },
+    ],
+    receiptDiscountTotal: 0,
+    receiptsMeta: [
+      { receiptId: 'rec_1', name: 'Struk 1', merchantName: 'Merchant 1', date: '2026-12-19', grandTotal: 300000, hasImage: true },
+      { receiptId: 'rec_2', name: 'Struk 2', merchantName: 'Merchant 2', date: '2026-12-19', grandTotal: 273163, hasImage: false },
+    ],
+    sessionId: 'sess_runtime_24keys',
+    sessionName: 'Makan Bareng',
+    shareToken: runtimeToken,
+    totalDiscount: 0,
+    updatedAt: 1795775951000,
+  };
+  assert.equal(Object.keys(runtimeHub24).length, 24);
+  const resRuntime24 = evaluateBatchCommit(preDbEmpty, runtimeOwnerAuth, [
+    { type: 'create', path: `payment_hubs/${runtimeToken}`, data: runtimeHub24 },
+  ]);
+  assert.equal(resRuntime24.allowed, true, `Scenario 23 CREATE failed: ${resRuntime24.reason}`);
+  // Reject bank account with unexpected 5th key instead of isDefault
+  const badBankHub = {
+    ...runtimeHub24,
+    bankAccounts: [
+      { id: 'b1', bankName: 'BCA', accountNumber: '111', accountHolder: 'Adnan', rogueKey: true },
+    ],
+  };
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, runtimeOwnerAuth, [
+      { type: 'create', path: `payment_hubs/${runtimeToken}`, data: badBankHub },
+    ]).allowed,
+    false
+  );
+  // Reject e-wallet with unexpected 5th key instead of isDefault
+  const badWalletHub = {
+    ...runtimeHub24,
+    eWallets: [
+      { id: 'w1', walletType: 'GoPay', accountNumber: '0811', accountHolder: 'Adnan', rogueKey: true },
+    ],
+  };
+  assert.equal(
+    evaluateBatchCommit(preDbEmpty, runtimeOwnerAuth, [
+      { type: 'create', path: `payment_hubs/${runtimeToken}`, data: badWalletHub },
+    ]).allowed,
+    false
+  );
+  console.log('PASS: Regression 23 - Exact 24-key 4m/2r/3b/2w IDR 573163 CREATE passes while rogue 5th keys in bank/e-wallet are rejected');
 }
 
 async function runExpressionBudgetAudit(firestoreRules: string) {

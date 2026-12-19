@@ -28,6 +28,7 @@ import {
   Landmark,
   Wallet,
 } from 'lucide-react';
+import { formatMemberQuantity } from '../services/calculationEngine';
 import {
   PayerAccessState,
   PayerHubMethodsConfig,
@@ -1893,7 +1894,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                           >
                                             <span>
                                               <strong className="text-slate-900 mr-1">
-                                                {it.memberQuantity ?? it.quantity ?? 1}x
+                                                {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                               </strong>
                                               {it.itemName}
                                               {it.isShared ? (
@@ -1913,7 +1914,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                           <div className="flex justify-between gap-2">
                                             <span>
                                               <strong className="text-slate-900 mr-1">
-                                                {it.memberQuantity ?? it.quantity ?? 1}x
+                                                {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                               </strong>
                                               {it.itemName}
                                               {it.isShared ? (

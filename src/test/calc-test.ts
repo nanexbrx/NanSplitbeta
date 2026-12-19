@@ -6,6 +6,11 @@ import {
   getItemGrossTotal,
   moveReceiptItemDiscount,
   reconcileReceiptDiscounts,
+  validateItemFractionalAllocation,
+  splitRemainingPortionEvenly,
+  allocateAmountHamiltonHare,
+  formatMemberQuantity,
+  parsePortionInput,
 } from '../services/calculationEngine';
 import { findTag, parseTLV, SAMPLE_MERCHANT_QRIS } from '../services/qrisEngine';
 import { BillSession, Member, Receipt, ReceiptCharge } from '../types';
@@ -1036,6 +1041,165 @@ assert(recon.itemsNetSubtotal === 212900, 'TC20: Reconciliation computes exact n
 assert(recon.printedGrandTotal === 225000, 'TC20: Printed grand total preserved untouched');
 assert(mismatchedReceipt.printedGrandTotal === 225000 && mismatchedReceipt.printedSubtotal === 250000, 'TC20: Source printed totals never silently overwritten');
 
+// TEST CASE 21: Advanced Custom Portion (Fractional Allocation) — qty=2 across 3, 4, and 5 members + discounts + validation
+console.log('\n--- Test Case 21: Advanced Custom Portion (Fractional Allocation) ---');
+const members5: Member[] = [
+  ...members,
+  { id: 'm5', name: 'Eka', color: '#EC4899' },
+];
+
+// 21a: qty=2 across 3 members (A: 1, B: 0.5, C: 0.5)
+const split3 = splitRemainingPortionEvenly(
+  2,
+  [
+    { memberId: 'm1', portions: 1 },
+    { memberId: 'm2', portions: 0 },
+    { memberId: 'm3', portions: 0 },
+  ],
+  ['m1'],
+  ['m2', 'm3']
+);
+assert(validateItemFractionalAllocation(2, split3).valid === true, 'TC21a: splitRemaining 2 -> [1, 0.5, 0.5] is valid');
+assert(split3.find((x) => x.memberId === 'm2')?.portions === 0.5 && split3.find((x) => x.memberId === 'm3')?.portions === 0.5, 'TC21a: B and C receive exact 0.5 each');
+
+const tc21Receipt3: Receipt = {
+  id: 'tc21_3',
+  name: 'Fractional 3m',
+  merchantName: 'Cafe',
+  date: '2026-12-19',
+  currency: 'IDR',
+  subtotal: 100000,
+  tax: 10000,
+  serviceCharge: 0,
+  discount: 0,
+  additionalFees: 0,
+  grandTotal: 110000,
+  feeDistribution: 'proportional',
+  discountDistribution: 'proportional',
+  items: [
+    {
+      id: 'i21_3',
+      name: 'Kopi Susu 2L',
+      quantity: 2,
+      unitPrice: 50000,
+      totalPrice: 100000,
+      allocations: split3,
+    },
+  ],
+};
+const tc21Calc3 = calculateReceiptBill(tc21Receipt3, members5.slice(0, 3));
+assert(tc21Calc3.breakdowns.get('m1')?.itemSubtotal === 50000, 'TC21a: Adnan pays 50000 for 1 portion');
+assert(tc21Calc3.breakdowns.get('m2')?.itemSubtotal === 25000, 'TC21a: Budi pays 25000 for 0.5 portion');
+assert(tc21Calc3.breakdowns.get('m3')?.itemSubtotal === 25000, 'TC21a: Citra pays 25000 for 0.5 portion');
+assert(tc21Calc3.breakdowns.get('m2')?.items[0].memberQuantity === 0.5, 'TC21a: Budi memberQuantity is 0.5');
+
+// 21b: qty=2 across 4 members (A: 1, B/C/D share remaining 1 -> 0.3333, 0.3333, 0.3334)
+const split4 = splitRemainingPortionEvenly(
+  2,
+  [
+    { memberId: 'm1', portions: 1 },
+    { memberId: 'm2', portions: 0 },
+    { memberId: 'm3', portions: 0 },
+    { memberId: 'm4', portions: 0 },
+  ],
+  ['m1'],
+  ['m2', 'm3', 'm4']
+);
+const v4 = validateItemFractionalAllocation(2, split4);
+assert(v4.valid === true && v4.total === 2, `TC21b: splitRemaining 2 -> 4 members sums to exact 2 (got ${v4.total})`);
+const hhPreview4 = allocateAmountHamiltonHare(100000, split4);
+const hhSum4 = Array.from(hhPreview4.values()).reduce((s, v) => s + v, 0);
+assert(hhSum4 === 100000, `TC21b: Hamilton-Hare preview sum == 100000 (got ${hhSum4})`);
+assert(formatMemberQuantity(0.3333) === '1/3x', 'TC21b: 0.3333 formats as 1/3x');
+
+// 21c: qty=2 across 5 members (A: 1, B/C/D/E share remaining 1 -> 0.25 each) + multi-discount item
+const split5 = splitRemainingPortionEvenly(
+  2,
+  [
+    { memberId: 'm1', portions: 1 },
+    { memberId: 'm2', portions: 0 },
+    { memberId: 'm3', portions: 0 },
+    { memberId: 'm4', portions: 0 },
+    { memberId: 'm5', portions: 0 },
+  ],
+  ['m1'],
+  ['m2', 'm3', 'm4', 'm5']
+);
+assert(validateItemFractionalAllocation(2, split5).valid === true, 'TC21c: splitRemaining 2 -> 5 members is valid');
+const tc21Session5: BillSession = {
+  id: 'sess_tc21_5',
+  name: 'Fractional 5m',
+  currency: 'IDR',
+  date: '2026-12-19',
+  members: members5,
+  receipts: [
+    {
+      id: 'tc21_5',
+      name: 'Fractional 5m',
+      merchantName: 'AEON',
+      date: '2026-12-19',
+      currency: 'IDR',
+      subtotal: 100000,
+      tax: 0,
+      serviceCharge: 0,
+      discount: 0,
+      additionalFees: 0,
+      grandTotal: 100000,
+      feeDistribution: 'proportional',
+      discountDistribution: 'proportional',
+      items: [
+        {
+          id: 'i21_5',
+          name: 'Cake Box',
+          quantity: 2,
+          unitPrice: 60000,
+          grossTotalPrice: 120000,
+          totalPrice: 100000,
+          discountEntries: [
+            { id: 'd21_1', name: 'Promo', amount: 15000, source: 'promo', ocrStatus: 'identified' },
+            { id: 'd21_2', name: 'Card', amount: 5000, source: 'card', ocrStatus: 'identified' },
+          ],
+          allocations: split5,
+        },
+      ],
+    },
+  ],
+  paymentStatuses: {},
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+};
+const tc21Calc5 = calculateSessionBill(tc21Session5, { skipQris: true });
+assert(tc21Calc5.grandTotal === 100000 && tc21Calc5.discrepancy === 0, 'TC21c: 5-member fractional session has Rp 0 discrepancy');
+assert(
+  tc21Calc5.members.reduce((s, m) => s + (m.totalItemDiscount || 0), 0) === 20000,
+  'TC21c: Proportional item discounts sum to exact 20000 across fractional shares'
+);
+assert(formatMemberQuantity(0.25) === '0.25x', 'TC21c: 0.25 formats as 0.25x');
+assert(formatMemberQuantity(0.125) === '0.125x', 'TC21c: 0.125 formats as 0.125x');
+assert(parsePortionInput('0,75') === 0.75, 'TC21d: parsePortionInput handles comma decimal');
+assert(parsePortionInput('abc') === null, 'TC21d: parsePortionInput rejects non-numeric text');
+assert(
+  validateItemFractionalAllocation(2, [
+    { memberId: 'm1', portions: 1 },
+    { memberId: 'm2', portions: 0.5 },
+  ]).valid === false,
+  'TC21d: Under-allocated sum 1.5 / 2 is rejected'
+);
+assert(
+  validateItemFractionalAllocation(2, [
+    { memberId: 'm1', portions: 1.5 },
+    { memberId: 'm2', portions: 1 },
+  ]).valid === false,
+  'TC21d: Over-allocated sum 2.5 / 2 is rejected'
+);
+assert(
+  validateItemFractionalAllocation(2, [
+    { memberId: 'm1', portions: -0.5 },
+    { memberId: 'm2', portions: 2.5 },
+  ]).valid === false,
+  'TC21d: Negative portion is rejected'
+);
+
 console.log('\n======================================================');
-console.log('✅ ALL 20 TEST CASES PASSED WITH 100% SUCCESS!');
+console.log('✅ ALL 21 TEST CASES PASSED WITH 100% SUCCESS!');
 console.log('======================================================\n');
