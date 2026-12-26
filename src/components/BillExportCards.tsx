@@ -46,17 +46,17 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className="w-[470px] max-w-full bg-white text-slate-900 rounded-3xl p-6 border border-slate-200 shadow-xl space-y-5 font-sans"
+      className="export-card w-[470px] max-w-full bg-white text-slate-900 rounded-3xl p-6 border border-slate-200 shadow-xl space-y-5 font-sans"
       style={{ boxSizing: 'border-box' }}
     >
       {/* Brand Header */}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-sm">
+          <div className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center font-black text-sm">
             N
           </div>
           <div>
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-red-600">
               NanSplit
             </div>
             <div className="text-[10px] text-slate-400 font-medium">
@@ -80,7 +80,7 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
         <div className="flex items-center gap-3">
           <div
             className="w-11 h-11 rounded-xl flex items-center justify-center text-white text-base font-bold shadow-xs"
-            style={{ backgroundColor: member.color || '#4F46E5' }}
+            style={{ backgroundColor: member.color || '#8A5A5E' }}
           >
             {member.memberName.charAt(0).toUpperCase()}
           </div>
@@ -206,9 +206,9 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
       </div>
 
       {/* Total Amount Banner */}
-      <div className="bg-indigo-600 text-white rounded-2xl p-4 flex items-center justify-between shadow-sm">
+      <div className="bg-red-600 text-white rounded-2xl p-4 flex items-center justify-between shadow-sm">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-200">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-red-200">
             Total Harus Dibayar
           </div>
           <div className="text-2xl font-black tracking-tight">
@@ -245,8 +245,8 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
 
           {hasSelectedAccounts ? (
             <div className="flex-1 min-w-0 space-y-1.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
-                <CreditCard className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <div className="text-[10px] font-bold uppercase tracking-wider text-red-700 flex items-center gap-1.5">
+                <CreditCard className="w-3.5 h-3.5 text-red-600 shrink-0" />
                 <span>Transfer Bank / E-Wallet</span>
               </div>
               <div className="space-y-1.5">
@@ -257,10 +257,10 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
                   >
                     <div className="flex items-center justify-between gap-1.5 flex-wrap">
                       <div className="flex items-center gap-1.5">
-                        <div className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                        <div className="w-5 h-5 rounded-md bg-red-50 text-red-700 flex items-center justify-center shrink-0">
                           <Building className="w-3 h-3" />
                         </div>
-                        <span className="text-[10px] font-extrabold uppercase text-indigo-600 tracking-wider">
+                        <span className="text-[10px] font-extrabold uppercase text-red-600 tracking-wider">
                           {b.bankName}
                         </span>
                       </div>
@@ -302,7 +302,7 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
           ) : (
             <div className="flex-1 min-w-0 space-y-1 text-xs">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                <QrCode className="w-3.5 h-3.5 text-red-600" />
                 <span>QRIS Pembayaran</span>
               </div>
               <p className="text-[11px] text-slate-500 leading-snug">
@@ -316,7 +316,7 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
       {/* Standalone Bank & E-Wallet Section - Hanya tampil jika QRIS TIDAK ada/aktif */}
       {!qrisPayload && hasSelectedAccounts && (
         <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/80 space-y-2.5">
-          <div className="flex items-center gap-2 text-[10px] uppercase font-bold text-indigo-700 tracking-wider">
+          <div className="flex items-center gap-2 text-[10px] uppercase font-bold text-red-700 tracking-wider">
             <CreditCard className="w-3.5 h-3.5" />
             <span>Tujuan Transfer Bank & E-Wallet</span>
           </div>
@@ -329,10 +329,10 @@ export const PersonalBillExportCard: React.FC<PersonalBillExportCardProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5">
-                    <div className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                    <div className="w-5 h-5 rounded-md bg-red-50 text-red-700 flex items-center justify-center shrink-0">
                       <Building className="w-3 h-3" />
                     </div>
-                    <span className="text-[10px] font-extrabold uppercase text-indigo-600 tracking-wider">
+                    <span className="text-[10px] font-extrabold uppercase text-red-600 tracking-wider">
                       {b.bankName}
                     </span>
                   </div>
@@ -431,7 +431,7 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <div
             className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-xs font-black shadow-xs shrink-0"
-            style={{ backgroundColor: member.color || '#4F46E5' }}
+            style={{ backgroundColor: member.color || '#8A5A5E' }}
           >
             {member.memberName.charAt(0).toUpperCase()}
           </div>
@@ -461,7 +461,7 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
 
         <div className="text-right shrink-0">
           <div className="text-[10px] uppercase font-bold text-slate-400">Total Tagihan</div>
-          <div className="font-black text-indigo-600 text-base">
+          <div className="font-black text-red-600 text-base">
             {formatCurrency(member.finalTotal, currency)}
           </div>
         </div>
@@ -477,7 +477,7 @@ const MemberSummaryQrRow: React.FC<MemberSummaryQrRowProps> = ({
         {member.receiptBreakdowns.map((b, idx) => (
           <div key={idx} className="space-y-1.5 pt-1 first:pt-0">
             {member.receiptBreakdowns.length > 1 && (
-              <div className="text-[10px] font-extrabold text-indigo-700 uppercase tracking-wide bg-indigo-50/70 px-2 py-0.5 rounded-md inline-block">
+              <div className="text-[10px] font-extrabold text-red-700 uppercase tracking-wide bg-red-50/70 px-2 py-0.5 rounded-md inline-block">
                 {b.receiptName}
               </div>
             )}
@@ -647,17 +647,17 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className="w-[560px] max-w-full bg-white text-slate-900 rounded-3xl p-6 border border-slate-200 shadow-xl space-y-5 font-sans"
+      className="export-card w-[560px] max-w-full bg-white text-slate-900 rounded-3xl p-6 border border-slate-200 shadow-xl space-y-5 font-sans"
       style={{ boxSizing: 'border-box' }}
     >
       {/* Brand Header */}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-base shadow-xs">
+          <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center font-black text-base shadow-xs">
             N
           </div>
           <div>
-            <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-600">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-red-600">
               NanSplit
             </div>
             <div className="text-[10px] text-slate-400 font-medium">
@@ -680,7 +680,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
       <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 space-y-2.5">
         <div className="flex items-start justify-between">
           <div>
-            <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-300">
+            <div className="text-[10px] uppercase font-bold tracking-wider text-red-300">
               Acara / Tempat
             </div>
             <h2 className="text-xl font-extrabold text-white">
@@ -700,7 +700,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
                 {formatCurrency(preGlobalGrandTotal, currency)}
               </div>
             )}
-            <div className="text-2xl font-black text-indigo-400">
+            <div className="text-2xl font-black text-red-400">
               {formatCurrency(grandTotal, currency)}
             </div>
           </div>
@@ -751,7 +751,7 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
       {/* Payment Destinations (Bank & E-Wallet) - Hanya tampil jika ada rekening/ewallet yang dipilih */}
       {hasSelectedAccounts && (
         <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80 space-y-2.5">
-          <div className="flex items-center gap-2 text-[10px] uppercase font-bold text-indigo-700 tracking-wider">
+          <div className="flex items-center gap-2 text-[10px] uppercase font-bold text-red-700 tracking-wider">
             <CreditCard className="w-3.5 h-3.5" />
             <span>Tujuan Transfer Bank & E-Wallet (Host)</span>
           </div>
@@ -764,10 +764,10 @@ export const TotalSummaryExportCard: React.FC<TotalSummaryExportCardProps> = ({
               >
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
                   <div className="flex items-center gap-1.5">
-                    <div className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                    <div className="w-5 h-5 rounded-md bg-red-50 text-red-700 flex items-center justify-center shrink-0">
                       <Building className="w-3 h-3" />
                     </div>
-                    <span className="text-[10px] font-extrabold uppercase text-indigo-600 tracking-wider">
+                    <span className="text-[10px] font-extrabold uppercase text-red-600 tracking-wider">
                       {b.bankName}
                     </span>
                   </div>

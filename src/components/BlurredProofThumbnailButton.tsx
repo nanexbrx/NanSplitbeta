@@ -120,7 +120,7 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
           onOpenViewer(memberId, memberName, proofRef, activeSrc || directImageDataUrl || null);
         }}
         aria-label={`${label} ${memberName}`}
-        className={`group relative w-full ${heightClassName} rounded-xl overflow-hidden border border-slate-200/90 bg-slate-900 shadow-2xs active:scale-[0.99] transition-transform cursor-pointer block focus:outline-hidden focus:ring-2 focus:ring-indigo-500`}
+        className={`group relative w-full ${heightClassName} rounded-xl overflow-hidden border border-line bg-raised-2 shadow-2xs active:scale-[0.99] transition-transform cursor-pointer block focus:outline-hidden focus:ring-2 focus:ring-brand`}
       >
         {activeSrc ? (
           <img
@@ -134,12 +134,12 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
         ) : (
           <div
             aria-hidden="true"
-            className="w-full h-full bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950"
+            className="w-full h-full bg-gradient-to-br from-raised-2 via-raised-2 to-card"
           />
         )}
 
         <div className="absolute inset-0 bg-slate-950/50 group-hover:bg-slate-950/60 group-active:bg-slate-950/70 transition-colors flex flex-col items-center justify-center gap-1.5 px-3">
-          <span className="w-9 h-9 rounded-full bg-white/15 border border-white/30 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
+          <span className="w-9 h-9 rounded-full bg-white/15 border border-white/30 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
             <Eye className="w-4 h-4" />
           </span>
           <span className="text-xs font-extrabold text-white tracking-tight drop-shadow-xs">

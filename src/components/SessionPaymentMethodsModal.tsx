@@ -243,19 +243,19 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-surface rounded-2xl w-full max-w-lg shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0">
+        <div className="px-5 py-4 border-b flex items-center justify-between bg-raised shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-line flex items-center justify-center text-brand-ink shrink-0">
               <SlidersHorizontal className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="font-extrabold text-slate-900 text-base leading-tight truncate">
+              <h3 className="font-extrabold text-ink text-base leading-tight truncate">
                 Atur Metode Pembayaran Sesi Ini
               </h3>
-              <p className="text-xs text-slate-500 truncate">
+              <p className="text-xs text-muted truncate">
                 Tentukan QRIS, rekening bank & e-wallet untuk tagihan sesi ini
               </p>
             </div>
@@ -264,7 +264,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -273,34 +273,34 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
         {/* Scrollable Content */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1 text-sm">
           {/* Section: QRIS Payment Toggle & Status */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+          <div className="bg-raised rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div
                   className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                     includeQris && hasQris
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-slate-200 text-slate-500'
+                      ? 'bg-brand text-white'
+                      : 'bg-raised-2 text-muted'
                   }`}
                 >
                   <QrCode className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                    <span className="text-xs font-extrabold text-ink">
                       Sertakan QRIS
                     </span>
                     {includeQris && hasQris ? (
-                      <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-md">
+                      <span className="text-xs font-extrabold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md">
                         Aktif
                       </span>
                     ) : (
-                      <span className="text-[10px] font-bold text-slate-500 bg-slate-200/80 px-2 py-0.5 rounded-md">
+                      <span className="text-xs font-bold text-muted bg-raised-2 px-2 py-0.5 rounded-md">
                         Tidak Disertakan
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-muted mt-0.5">
                     Opsi menampilkan kode QRIS dinamis di struk & rincian pembayaran
                   </p>
                 </div>
@@ -311,7 +311,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                 type="button"
                 onClick={() => setIncludeQris(!includeQris)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                  includeQris ? 'bg-indigo-600' : 'bg-slate-300'
+                  includeQris ? 'bg-brand' : 'bg-raised-2'
                 }`}
                 role="switch"
                 aria-checked={includeQris}
@@ -319,7 +319,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               >
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface ring-0 transition duration-200 ease-in-out ${
                     includeQris ? 'translate-x-5' : 'translate-x-0'
                   }`}
                 />
@@ -328,16 +328,16 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
             {/* QRIS Selector & Status */}
             {includeQris && hasQris && (
-              <div className="space-y-2 pt-1 border-t border-slate-200/60">
+              <div className="space-y-2 pt-1 border-t border-line">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
+                  <span className="text-xs font-bold text-muted">
                     Pilih Akun QRIS untuk Sesi Ini (bisa lebih dari satu):
                   </span>
                   {onOpenPaymentSettings && (
                     <button
                       type="button"
                       onClick={onOpenPaymentSettings}
-                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800"
+                      className="text-xs font-bold text-brand-ink hover:text-brand-ink"
                     >
                       + Kelola / Tambah QRIS
                     </button>
@@ -356,41 +356,41 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                           onClick={() => toggleQris(q.id)}
                           className={`p-2.5 rounded-xl border text-xs cursor-pointer flex items-center justify-between gap-2.5 transition-all select-none ${
                             isSelected
-                              ? 'bg-indigo-50/80 border-indigo-400 ring-1 ring-indigo-500/20'
-                              : 'bg-white border-slate-200 hover:bg-slate-50 opacity-75 hover:opacity-100'
+                              ? 'bg-brand-soft border-brand ring-1 ring-brand'
+                              : 'bg-surface hover:bg-raised opacity-75 hover:opacity-100'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div
                               className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                                 isSelected
-                                  ? 'bg-indigo-600 text-white'
-                                  : 'border border-slate-300 bg-white text-transparent'
+                                  ? 'bg-brand text-white'
+                                  : ' bg-surface text-transparent'
                               }`}
                             >
                               <Check className="w-3.5 h-3.5 stroke-[3]" />
                             </div>
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-slate-900 truncate">{q.name}</span>
+                                <span className="font-bold text-ink truncate">{q.name}</span>
                                 {q.isActive === false && (
-                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded">
+                                  <span className="text-xs font-extrabold px-1.5 py-0.2 bg-warn-soft text-warn rounded">
                                     Nonaktif Global
                                   </span>
                                 )}
                                 {q.isDefault && (
-                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-slate-100 text-slate-600 rounded">
+                                  <span className="text-xs font-extrabold px-1.5 py-0.2 bg-raised text-ink-soft rounded">
                                     Default
                                   </span>
                                 )}
                                 {isPrimary && isSelected && (
-                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 bg-indigo-100 text-indigo-700 rounded">
+                                  <span className="text-xs font-extrabold px-1.5 py-0.2 bg-brand-soft text-brand-ink rounded">
                                     Utama Sesi
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-500 truncate">
-                                Merchant: <span className="font-medium text-slate-700">{q.merchantName}</span>
+                              <div className="text-xs text-muted truncate">
+                                Merchant: <span className="font-medium text-ink-soft">{q.merchantName}</span>
                                 {q.merchantCity ? ` • ${q.merchantCity}` : ''}
                               </div>
                             </div>
@@ -404,12 +404,12 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                                   e.stopPropagation();
                                   setSelectedQrisId(q.id);
                                 }}
-                                className="text-[10px] font-bold text-indigo-600 hover:underline px-1.5 py-0.5 rounded bg-white border border-indigo-200"
+                                className="text-xs font-bold text-brand-ink hover:underline px-1.5 py-0.5 rounded bg-surface border border-brand-line"
                               >
                                 Jadikan Utama
                               </button>
                             )}
-                            <span className={`text-xs font-semibold ${isSelected ? 'text-indigo-600' : 'text-slate-400'}`}>
+                            <span className={`text-xs font-semibold ${isSelected ? 'text-brand-ink' : 'text-muted'}`}>
                               {isSelected ? 'Dipakai' : 'Lewati'}
                             </span>
                           </div>
@@ -418,7 +418,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                     })}
                   </div>
                 ) : (
-                  <div className="p-3 bg-white rounded-xl border border-slate-200 text-xs text-slate-600">
+                  <div className="p-3 bg-surface rounded-xl text-xs text-ink-soft">
                     QRIS Host Aktif
                   </div>
                 )}
@@ -426,12 +426,12 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
             )}
 
             {!hasQris && (
-              <div className="flex items-center justify-between text-xs bg-amber-50 p-3 rounded-xl border border-amber-200 gap-2">
+              <div className="flex items-center justify-between text-xs bg-warn-soft p-3 rounded-xl border border-warn-line gap-2">
                 <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-amber-800 tracking-wide block">
+                  <span className="text-xs font-bold text-warn block">
                     Belum Ada QRIS Tersimpan
                   </span>
-                  <p className="text-[11px] text-amber-700 mt-0.5">
+                  <p className="text-xs text-warn mt-0.5">
                     Upload gambar QRIS milikmu agar teman bisa scan langsung
                   </p>
                 </div>
@@ -439,7 +439,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                   <button
                     type="button"
                     onClick={onOpenPaymentSettings}
-                    className="text-xs font-bold text-amber-900 bg-amber-200/90 hover:bg-amber-300 px-3 py-1.5 rounded-lg transition-colors shrink-0 flex items-center gap-1"
+                    className="text-xs font-bold text-warn bg-warn-soft hover:bg-warn-strong px-3 py-1.5 rounded-lg transition-colors shrink-0 flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Masukkan QRIS</span>
@@ -449,13 +449,13 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
             )}
           </div>
           {/* Status & Quick Action Buttons */}
-          <div className="bg-indigo-50/70 border border-indigo-100 rounded-xl p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+          <div className="bg-brand-soft border border-brand-line rounded-xl p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-indigo-900">
+              <span className="text-xs font-bold text-brand-ink">
                 {totalActive} dari {totalAvailable} metode aktif
               </span>
               {totalActive === 0 && (
-                <span className="text-[10px] font-semibold text-amber-700 bg-amber-100/90 px-1.5 py-0.5 rounded">
+                <span className="text-xs font-semibold text-warn bg-warn-soft px-1.5 py-0.5 rounded">
                   Belum ada yang dipilih
                 </span>
               )}
@@ -465,23 +465,23 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               <button
                 type="button"
                 onClick={handleSelectAll}
-                className="text-[11px] font-bold text-indigo-700 hover:bg-indigo-100/70 px-2 py-1 rounded-lg transition-colors"
+                className="text-xs font-bold text-brand-ink hover:bg-brand-soft px-2 py-1 rounded-lg transition-colors"
               >
                 Pilih Semua
               </button>
-              <span className="text-indigo-200">•</span>
+              <span className="text-on-card">•</span>
               <button
                 type="button"
                 onClick={handleSelectOnlyDefault}
-                className="text-[11px] font-bold text-indigo-700 hover:bg-indigo-100/70 px-2 py-1 rounded-lg transition-colors"
+                className="text-xs font-bold text-brand-ink hover:bg-brand-soft px-2 py-1 rounded-lg transition-colors"
               >
                 Hanya Default
               </button>
-              <span className="text-indigo-200">•</span>
+              <span className="text-on-card">•</span>
               <button
                 type="button"
                 onClick={handleClearAll}
-                className="text-[11px] font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg transition-colors"
+                className="text-xs font-bold text-muted hover:text-danger hover:bg-danger-soft px-2 py-1 rounded-lg transition-colors"
               >
                 Kosongkan
               </button>
@@ -491,14 +491,14 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
           {/* Section: Bank Accounts */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                <Building className="w-4 h-4 text-indigo-600" />
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-ink-soft">
+                <Building className="w-4 h-4 text-brand-ink" />
                 <span>Rekening Bank Tersimpan ({allBanks.length})</span>
               </div>
             </div>
 
             {allBanks.length === 0 ? (
-              <div className="p-3.5 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500 text-center">
+              <div className="p-3.5 bg-raised border border-dashed border-line rounded-xl text-xs text-muted text-center">
                 Belum ada rekening bank yang tersimpan di profil.
               </div>
             ) : (
@@ -511,16 +511,16 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                       onClick={() => toggleBank(bank.id)}
                       className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 select-none ${
                         isChecked
-                          ? 'border-indigo-500 bg-indigo-50/40 ring-1 ring-indigo-500/20 shadow-2xs'
-                          : 'border-slate-200 bg-white hover:border-slate-300 opacity-70 hover:opacity-100'
+                          ? 'border-brand bg-brand-soft ring-1 ring-brand'
+                          : ' bg-surface opacity-70 hover:opacity-100'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                             isChecked
-                              ? 'bg-indigo-600 text-white'
-                              : 'border border-slate-300 bg-white text-transparent'
+                              ? 'bg-brand text-white'
+                              : ' bg-surface text-transparent'
                           }`}
                         >
                           <Check className="w-3.5 h-3.5 stroke-[3]" />
@@ -528,19 +528,19 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-black text-indigo-950 bg-white px-2 py-0.5 rounded border border-slate-200">
+                            <span className="text-xs font-black text-brand-ink bg-surface px-2 py-0.5 rounded">
                               {bank.bankName}
                             </span>
-                            <span className="font-mono font-bold text-slate-900 text-xs truncate">
+                            <span className=" font-bold text-ink text-xs truncate">
                               {bank.accountNumber}
                             </span>
                             {bank.isDefault && (
-                              <span className="text-[9px] font-extrabold uppercase bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                              <span className="text-xs font-extrabold bg-warn-soft text-warn px-1.5 py-0.2 rounded">
                                 Default
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          <div className="text-xs text-muted mt-0.5 truncate">
                             a.n. {bank.accountHolder}
                           </div>
                         </div>
@@ -548,7 +548,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
                       <span
                         className={`text-xs font-semibold shrink-0 ${
-                          isChecked ? 'text-indigo-600' : 'text-slate-400'
+                          isChecked ? 'text-brand-ink' : 'text-muted'
                         }`}
                       >
                         {isChecked ? 'Dipakai' : 'Lewati'}
@@ -563,14 +563,14 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
           {/* Section: E-Wallets */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                <Wallet className="w-4 h-4 text-emerald-600" />
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-ink-soft">
+                <Wallet className="w-4 h-4 text-success" />
                 <span>E-Wallet Tersimpan ({allWallets.length})</span>
               </div>
             </div>
 
             {allWallets.length === 0 ? (
-              <div className="p-3.5 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500 text-center">
+              <div className="p-3.5 bg-raised border border-dashed border-line rounded-xl text-xs text-muted text-center">
                 Belum ada e-wallet yang tersimpan di profil.
               </div>
             ) : (
@@ -583,16 +583,16 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                       onClick={() => toggleWallet(wallet.id)}
                       className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 select-none ${
                         isChecked
-                          ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-500/20 shadow-2xs'
-                          : 'border-slate-200 bg-white hover:border-slate-300 opacity-70 hover:opacity-100'
+                          ? 'border-success-line bg-success-soft ring-1 ring-success-line'
+                          : ' bg-surface opacity-70 hover:opacity-100'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                             isChecked
-                              ? 'bg-emerald-600 text-white'
-                              : 'border border-slate-300 bg-white text-transparent'
+                              ? 'bg-success-strong text-white'
+                              : ' bg-surface text-transparent'
                           }`}
                         >
                           <Check className="w-3.5 h-3.5 stroke-[3]" />
@@ -600,19 +600,19 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-black text-emerald-950 bg-white px-2 py-0.5 rounded border border-slate-200">
+                            <span className="text-xs font-black text-success bg-surface px-2 py-0.5 rounded">
                               {wallet.walletType}
                             </span>
-                            <span className="font-mono font-bold text-slate-900 text-xs truncate">
+                            <span className=" font-bold text-ink text-xs truncate">
                               {wallet.accountNumber}
                             </span>
                             {wallet.isDefault && (
-                              <span className="text-[9px] font-extrabold uppercase bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                              <span className="text-xs font-extrabold bg-warn-soft text-warn px-1.5 py-0.2 rounded">
                                 Default
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          <div className="text-xs text-muted mt-0.5 truncate">
                             a.n. {wallet.accountHolder}
                           </div>
                         </div>
@@ -620,7 +620,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
 
                       <span
                         className={`text-xs font-semibold shrink-0 ${
-                          isChecked ? 'text-emerald-600' : 'text-slate-400'
+                          isChecked ? 'text-success' : 'text-muted'
                         }`}
                       >
                         {isChecked ? 'Dipakai' : 'Lewati'}
@@ -641,7 +641,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                   onClose();
                   onOpenPaymentSettings();
                 }}
-                className="w-full py-2.5 px-3 rounded-xl border border-dashed border-indigo-200 text-indigo-700 bg-indigo-50/40 hover:bg-indigo-50 active:bg-indigo-100 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                className="w-full py-2.5 px-3 rounded-xl border border-dashed border-brand-line text-brand-ink bg-brand-soft hover:bg-brand-soft active:bg-brand-soft text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah / Kelola Rekening & E-Wallet Baru di Pengaturan</span>
@@ -650,27 +650,27 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
           )}
 
           {/* Live Preview Box */}
-          <div className="bg-slate-900 text-slate-200 rounded-xl p-3.5 space-y-2">
+          <div className="bg-raised-2 text-ink rounded-xl p-3.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                <CreditCard className="w-3 h-3 text-indigo-400" />
+              <span className="text-xs font-extrabold text-muted flex items-center gap-1">
+                <CreditCard className="w-3 h-3 text-brand-ink" />
                 Preview Teks Rekening di Tagihan Sesi Ini
               </span>
               {previewFormattedText && (
                 <button
                   type="button"
                   onClick={handleCopyPreview}
-                  className="text-[10px] text-indigo-300 hover:text-white flex items-center gap-1 transition-colors"
+                  className="text-xs text-on-card hover:text-white flex items-center gap-1 transition-colors"
                 >
-                  {copiedText ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  {copiedText ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
                   <span>{copiedText ? 'Tersalin' : 'Salin'}</span>
                 </button>
               )}
             </div>
 
-            <div className="font-mono text-xs text-slate-100 leading-relaxed break-words bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
+            <div className=" text-xs text-ink leading-relaxed break-words bg-black/70 p-2.5 rounded-lg border border-line">
               {previewFormattedText || (
-                <span className="text-slate-500 italic font-sans text-xs">
+                <span className="text-muted italic font-sans text-xs">
                   (Tidak ada metode transfer bank/ewallet yang dipilih untuk sesi ini)
                 </span>
               )}
@@ -679,20 +679,20 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-t bg-raised flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-xl transition-colors"
+            className="px-4 py-2 text-xs font-bold text-ink-soft hover:text-ink hover:bg-raised-2 rounded-xl transition-colors"
           >
             Batal
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+            className="px-5 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-bold rounded-full transition-all flex items-center gap-1.5"
           >
-            <CheckCircle2 className="w-4 h-4 text-indigo-200" />
+            <CheckCircle2 className="w-4 h-4 text-on-card" />
             <span>Terapkan ({totalActive} Metode)</span>
           </button>
         </div>

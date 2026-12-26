@@ -259,35 +259,35 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
     (receipt.scanImageStatus === 'enhanced' && Boolean(primaryUrl));
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col">
-        <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+      <div className="bg-surface rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+        <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <FileText className="w-4 h-4 text-sky-600 shrink-0" />
-              <h3 className="font-extrabold text-slate-900 text-sm truncate">
+              <FileText className="w-4 h-4 text-ink-soft shrink-0" />
+              <h3 className="font-extrabold text-ink text-sm truncate">
                 Struk • {receipt.merchantName || receipt.name}
               </h3>
               {receipt.scanImageStatus === 'enhanced' && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                <span className="text-xs font-bold px-2 py-0.5 rounded bg-raised text-ink-soft">
                   Hasil Scan • {scanModeLabel}
                 </span>
               )}
               {(sourceOrigin === 'owner_cloud' || sourceOrigin === 'hub_cloud') && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1">
+                <span className="text-xs font-bold px-2 py-0.5 rounded bg-success-soft text-success border border-success-line inline-flex items-center gap-1">
                   <CloudCheck className="w-3 h-3" />
                   <span>Tersinkron Cloud</span>
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               {receipt.date} • Foto asli tetap tersimpan aman sebagai cadangan
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 shrink-0"
             aria-label="Tutup modal foto struk"
           >
             <X className="w-4 h-4" />
@@ -296,7 +296,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
 
         {/* Switcher + Zoom Controls */}
         {(hasOriginalOption || activeImageSrc) && (
-          <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+          <div className="flex items-center justify-between gap-2 flex-wrap bg-raised p-1.5 rounded-xl">
             {hasOriginalOption ? (
               <div className="flex items-center gap-1">
                 <button
@@ -304,8 +304,8 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   onClick={() => setViewMode('enhanced')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                     viewMode === 'enhanced'
-                      ? 'bg-sky-600 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-raised-2 text-white'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   <ScanLine className="w-3.5 h-3.5" />
@@ -316,8 +316,8 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   onClick={() => void handleSelectOriginalView()}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                     viewMode === 'original'
-                      ? 'bg-slate-800 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-raised-2 text-white'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
@@ -325,7 +325,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                 </button>
               </div>
             ) : (
-              <span className="text-[11px] font-semibold text-slate-600 px-2">
+              <span className="text-xs font-semibold text-ink-soft px-2">
                 Perbesar untuk cek detail struk
               </span>
             )}
@@ -336,31 +336,31 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   type="button"
                   onClick={() => setZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))))}
                   disabled={zoom <= 1}
-                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  className="p-1.5 rounded-lg bg-surface hover:bg-raised-2 disabled:opacity-40 cursor-pointer"
                   title="Perkecil"
                 >
-                  <ZoomOut className="w-3.5 h-3.5 text-slate-700" />
+                  <ZoomOut className="w-3.5 h-3.5 text-ink-soft" />
                 </button>
-                <span className="text-[11px] font-bold text-slate-700 w-11 text-center tabular-nums">
+                <span className="text-xs font-bold text-ink-soft w-11 text-center tabular-nums">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
                   disabled={zoom >= 3}
-                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  className="p-1.5 rounded-lg bg-surface hover:bg-raised-2 disabled:opacity-40 cursor-pointer"
                   title="Perbesar"
                 >
-                  <ZoomIn className="w-3.5 h-3.5 text-slate-700" />
+                  <ZoomIn className="w-3.5 h-3.5 text-ink-soft" />
                 </button>
                 {zoom > 1 && (
                   <button
                     type="button"
                     onClick={() => setZoom(1)}
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                    className="p-1.5 rounded-lg bg-surface hover:bg-raised-2 cursor-pointer"
                     title="Reset Zoom"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-slate-700" />
+                    <RotateCcw className="w-3.5 h-3.5 text-ink-soft" />
                   </button>
                 )}
               </div>
@@ -369,14 +369,14 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
         )}
 
         {canEnhanceLegacy && (
-          <div className="flex items-center justify-between gap-2 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2">
-            <span className="text-[11px] text-sky-900 font-medium">
+          <div className="flex items-center justify-between gap-2 bg-raised rounded-xl px-3 py-2">
+            <span className="text-xs text-ink-soft font-medium">
               Tingkatkan kontras &amp; rapikan foto struk lama agar lebih mudah dibaca.
             </span>
             <button
               type="button"
               onClick={handleEnhanceLegacyOnce}
-              className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
+              className="px-2.5 py-1.5 bg-raised-2 hover:bg-raised-2 text-white text-xs font-bold rounded-lg flex items-center gap-1 shrink-0"
             >
               <Sparkles className="w-3 h-3" />
               <span>Rapikan Scan</span>
@@ -397,8 +397,8 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
         uploadingReplacement ||
         (viewMode === 'original' && loadingOriginal) ? (
           <div className="py-12 text-center space-y-2">
-            <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
-            <p className="text-xs text-slate-500">
+            <Loader2 className="w-6 h-6 text-ink-soft animate-spin mx-auto" />
+            <p className="text-xs text-muted">
               {enhancingLegacy
                 ? 'Merapikan & memperjelas scan struk...'
                 : uploadingReplacement
@@ -409,13 +409,13 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
             </p>
           </div>
         ) : errorMsg ? (
-          <div className="p-4 text-center space-y-3 bg-amber-50/80 rounded-xl border border-amber-200">
-            <p className="text-xs text-amber-950 leading-relaxed font-medium">{errorMsg}</p>
+          <div className="p-4 text-center space-y-3 bg-warn-soft rounded-xl border border-warn-line">
+            <p className="text-xs text-warn leading-relaxed font-medium">{errorMsg}</p>
             <div className="flex items-center justify-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => void loadReceiptFromLocalOrCloud(true)}
-                className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 bg-surface hover:bg-warn-soft text-warn border border-warn-line rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Periksa Ulang Cloud</span>
@@ -424,7 +424,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Unggah Foto di Perangkat Ini</span>
@@ -433,7 +433,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
             </div>
           </div>
         ) : activeImageSrc ? (
-          <div className="max-h-[66vh] overflow-auto rounded-xl bg-slate-100 border border-slate-200 p-2">
+          <div className="max-h-[66vh] overflow-auto rounded-xl bg-raised p-2">
             <div className={zoom === 1 ? 'flex justify-center' : 'inline-block min-w-full'}>
               <img
                 src={activeImageSrc}

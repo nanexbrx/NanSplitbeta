@@ -255,9 +255,9 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div
-        className={`bg-white rounded-2xl w-full p-5 sm:p-6 shadow-xl border border-slate-200 transition-all ${
+        className={`bg-surface rounded-2xl w-full p-5 sm:p-6 shadow-xl transition-all ${
           isFullScreen ? 'max-w-md' : 'max-w-sm'
         } space-y-4`}
       >
@@ -266,15 +266,15 @@ export const QrisModal: React.FC<QrisModalProps> = ({
           <div className="flex items-center gap-2.5">
             <div
               className="w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm font-bold shrink-0"
-              style={{ backgroundColor: member.color || '#4F46E5' }}
+              style={{ backgroundColor: member.color || '#8A5A5E' }}
             >
               {member.memberName.charAt(0).toUpperCase()}
             </div>
             <div>
-              <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
+              <div className="text-xs font-bold text-muted">
                 Payment Destination
               </div>
-              <h3 className="font-bold text-slate-900 text-lg leading-tight">
+              <h3 className="font-bold text-ink text-lg leading-tight">
                 {member.memberName}'s QRIS
               </h3>
             </div>
@@ -284,7 +284,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             <button
               type="button"
               onClick={() => setIsFullScreen(!isFullScreen)}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
+              className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
               title={isFullScreen ? 'Exit full screen' : 'Expand full screen'}
             >
               {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -292,7 +292,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
+              className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -300,28 +300,28 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         </div>
 
         {/* Amount Banner */}
-        <div className="bg-slate-900 text-white rounded-xl p-4 text-center space-y-1 shadow-xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="bg-raised-2 text-white rounded-xl p-4 text-center space-y-1">
+          <span className="text-xs font-bold text-muted">
             Exact Amount to Pay
           </span>
-          <div className="text-2xl sm:text-3xl font-black text-indigo-400">
+          <div className="text-2xl sm:text-3xl font-black text-brand-ink">
             {formatCurrency(finalAmount, currency)}
           </div>
-          <div className="text-xs text-slate-300 font-medium truncate max-w-[260px] mx-auto">
+          <div className="text-xs text-muted font-medium truncate max-w-[260px] mx-auto">
             Pay to: <strong className="text-white font-semibold">{merchantName}</strong>
           </div>
         </div>
 
         {/* QR Code Container */}
         {verificationError ? (
-          <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 text-center space-y-2">
-            <AlertCircle className="w-8 h-8 text-rose-600 mx-auto" />
-            <p className="text-xs text-rose-700 font-medium leading-relaxed">
+          <div className="bg-danger-soft border border-danger-line rounded-xl p-4 text-center space-y-2">
+            <AlertCircle className="w-8 h-8 text-danger mx-auto" />
+            <p className="text-xs text-danger font-medium leading-relaxed">
               {verificationError}
             </p>
           </div>
         ) : (
-          <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 flex flex-col items-center justify-center space-y-2">
+          <div className="bg-white rounded-xl p-4 flex flex-col items-center justify-center space-y-2">
             <div className="flex items-center justify-center mb-1">
               <img
                 src={QRIS_LOGO_DATA_URI}
@@ -331,23 +331,23 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             </div>
             <canvas
               ref={canvasRef}
-              className="rounded-lg bg-white p-2 shadow-xs border border-slate-200"
+              className="rounded-lg bg-surface p-2"
             />
-            <div className="font-extrabold text-slate-900 text-sm tracking-tight text-center mt-1">
+            <div className="font-extrabold text-ink text-sm tracking-tight text-center mt-1">
               {formatCurrency(finalAmount, currency)}
             </div>
-            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider text-center">
+            <div className="text-xs font-semibold text-muted text-center">
               Scan QRIS di sini
             </div>
 
             {encodedAmountVerified && (
-              <div className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md mt-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+              <div className="inline-flex items-center gap-1 text-xs font-bold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md mt-1">
+                <ShieldCheck className="w-3.5 h-3.5 text-success" />
                 <span>Verified: Encoded amount matches {formatCurrency(finalAmount, currency)}</span>
               </div>
             )}
 
-            <p className="text-[11px] text-slate-500 text-center max-w-[260px] pt-1">
+            <p className="text-xs text-muted text-center max-w-[260px] pt-1">
               Scan with mobile banking (BCA, Mandiri, BRI, BNI) or e-wallets (GoPay, OVO, Dana, ShopeePay).
             </p>
           </div>
@@ -360,7 +360,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               type="button"
               onClick={handleShareQris}
               disabled={sharingQris}
-              className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5"
+              className="w-full py-2.5 px-3 bg-brand hover:bg-card active:bg-card disabled:opacity-60 text-white text-xs font-bold rounded-full transition-colors flex items-center justify-center gap-1.5"
             >
               {sharingQris ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -374,7 +374,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Save QR Image</span>
@@ -383,9 +383,9 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               <button
                 type="button"
                 onClick={handleCopyPayload}
-                className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied Payload!' : 'Copy String'}</span>
               </button>
             </div>
@@ -393,7 +393,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             {shareNotice && (
               <p
                 role="status"
-                className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 leading-relaxed"
+                className="text-xs text-ink-soft bg-raised rounded-lg px-2.5 py-2 leading-relaxed"
               >
                 {shareNotice}
               </p>
@@ -402,20 +402,20 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         )}
 
         {/* Payment confirmation section */}
-        <div className="pt-2 border-t border-slate-200 space-y-2">
+        <div className="pt-2 border-t border-line space-y-2">
           <button
             type="button"
             onClick={() => {
               onMarkPaid(member.memberId);
               onClose();
             }}
-            className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-medium rounded-lg shadow-sm transition-colors flex items-center justify-center gap-1.5"
+            className="w-full py-2.5 bg-brand hover:bg-card active:bg-card text-white text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>Mark as Paid</span>
           </button>
 
-          <p className="text-[10px] text-slate-400 text-center leading-tight">
+          <p className="text-xs text-muted text-center leading-tight">
             * This confirmation is manual and has not been automatically verified by a payment gateway.
           </p>
         </div>

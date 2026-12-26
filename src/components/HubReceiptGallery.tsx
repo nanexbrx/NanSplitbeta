@@ -99,13 +99,13 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
       }}
       aria-label={cardAriaLabel}
       title={canOpen ? `Ketuk untuk membuka & zoom ${title}` : undefined}
-      className={`group w-full h-full text-left bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 ${
+      className={`group w-full h-full text-left bg-surface rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
         canOpen || isRetryableError
-          ? 'cursor-pointer hover:border-indigo-300 active:bg-slate-50/80'
+          ? 'cursor-pointer hover:border-brand-line active:bg-raised'
           : 'cursor-default opacity-90'
       }`}
     >
-      <div className="relative w-full h-36 sm:h-44 bg-slate-200 border-b border-slate-200/80 overflow-hidden flex items-center justify-center shrink-0">
+      <div className="relative w-full h-36 sm:h-44 bg-raised-2 border-b border-line overflow-hidden flex items-center justify-center shrink-0">
         {thumbUrl ? (
           <>
             <img
@@ -116,11 +116,11 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
             />
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-slate-900/15 group-hover:bg-slate-900/20 transition-colors pointer-events-none"
+              className="absolute inset-0 bg-black/15 group-hover:bg-black/20 transition-colors pointer-events-none"
             />
             <span
               aria-hidden="true"
-              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/55 border border-white/30 text-white flex items-center justify-center shadow-xs pointer-events-none group-hover:bg-indigo-600 group-hover:scale-105 transition-all"
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/70 border border-white/30 text-white flex items-center justify-center pointer-events-none group-hover:bg-brand group-hover:scale-105 transition-all"
             >
               <ZoomIn className="w-4 h-4" />
             </span>
@@ -128,39 +128,39 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
         ) : loading ? (
           <div
             role="status"
-            className="flex flex-col items-center gap-1.5 text-slate-600 text-[11px] px-2 text-center"
+            className="flex flex-col items-center gap-1.5 text-ink-soft text-xs px-2 text-center"
           >
-            <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" aria-hidden="true" />
+            <Loader2 className="w-5 h-5 text-brand-ink animate-spin" aria-hidden="true" />
             <span>Memuat pratinjau...</span>
           </div>
         ) : isRetryableError ? (
-          <div className="flex flex-col items-center gap-1.5 text-amber-800 text-[11px] px-2 text-center">
-            <RefreshCw className="w-4 h-4 text-amber-600" aria-hidden="true" />
+          <div className="flex flex-col items-center gap-1.5 text-warn text-xs px-2 text-center">
+            <RefreshCw className="w-4 h-4 text-warn" aria-hidden="true" />
             <span className="font-semibold leading-snug">Gagal memuat · Ketuk coba lagi</span>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-1 text-slate-500 text-[11px] px-2 text-center">
+          <div className="flex flex-col items-center gap-1 text-muted text-xs px-2 text-center">
             <ImageIcon className="w-5 h-5" aria-hidden="true" />
             <span>Tidak ada foto struk</span>
           </div>
         )}
 
-        <span className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold leading-tight pointer-events-none tabular-nums">
+        <span className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-xs font-bold leading-tight pointer-events-none tabular-nums">
           {indexLabel}
         </span>
       </div>
 
-      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1 bg-white w-full min-w-0">
-        <div className="text-xs font-extrabold text-slate-900 truncate leading-snug">
+      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1 bg-surface w-full min-w-0">
+        <div className="text-xs font-extrabold text-ink truncate leading-snug">
           {title}
         </div>
         <div className="space-y-0.5 leading-tight">
           {receipt.date && (
-            <div className="text-[10px] text-slate-500 tabular-nums truncate">
+            <div className="text-xs text-muted tabular-nums truncate">
               {receipt.date}
             </div>
           )}
-          <div className="text-xs font-bold text-slate-800 font-mono tabular-nums truncate">
+          <div className="text-xs font-bold text-ink tabular-nums truncate">
             {formattedTotal}
           </div>
         </div>
@@ -198,14 +198,14 @@ export const HubReceiptGallery: React.FC<HubReceiptGalleryProps> = ({
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
-          <div className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-            <ReceiptIcon className="w-4 h-4 text-indigo-600 shrink-0" />
+          <div className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+            <ReceiptIcon className="w-4 h-4 text-brand-ink shrink-0" />
             <span>
               {title || `Struk Tagihan Asli (${receiptsMeta.length})`}
             </span>
           </div>
           {subtitle && (
-            <p className="text-[11px] text-slate-500 mt-0.5">{subtitle}</p>
+            <p className="text-xs text-muted mt-0.5">{subtitle}</p>
           )}
         </div>
       </div>

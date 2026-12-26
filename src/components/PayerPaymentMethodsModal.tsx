@@ -638,19 +638,19 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl w-full max-w-xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
+        <div className="px-5 py-4 border-b flex items-center justify-between bg-raised shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 flex items-center justify-center text-amber-800 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-warn-soft border border-warn-line flex items-center justify-center text-warn shrink-0">
               <SlidersHorizontal className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="font-extrabold text-slate-900 text-sm sm:text-base truncate">
+              <h3 className="font-extrabold text-ink text-sm sm:text-base truncate">
                 Kelola QRIS, Rekening &amp; E-Wallet (Payer)
               </h3>
-              <p className="text-[11px] text-slate-500 truncate">
+              <p className="text-xs text-muted truncate">
                 Aktifkan atau nonaktifkan metode untuk tagihan ini tanpa menghapus metode tersimpan di NanSplit.
               </p>
             </div>
@@ -658,7 +658,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 shrink-0 cursor-pointer"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 shrink-0 cursor-pointer"
             aria-label="Tutup modal metode pembayaran"
           >
             <X className="w-5 h-5" />
@@ -668,39 +668,39 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1 text-xs">
           {saveError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-start gap-2">
+            <div className="p-3 rounded-xl bg-danger-soft border border-danger-line text-danger font-medium flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{saveError}</span>
             </div>
           )}
 
           {/* Active summary strip */}
-          <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between gap-2 flex-wrap">
-            <span className="font-bold text-indigo-950">
+          <div className="p-3 rounded-2xl bg-brand-soft border border-brand-line flex items-center justify-between gap-2 flex-wrap">
+            <span className="font-bold text-brand-ink">
               Aktif untuk Member Link: {activeQrisList.length} QRIS · {activeBankList.length} Rekening Bank ·{' '}
               {activeWalletList.length} E-Wallet
             </span>
-            <span className="text-[10px] font-semibold text-indigo-700">
+            <span className="text-xs font-semibold text-brand-ink">
               Tidak memengaruhi nominal pembagian Bill
             </span>
           </div>
 
           {/* QRIS Settings */}
-          <section className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+          <section className="bg-raised rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div
                   className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    includeQris ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-500'
+                    includeQris ? 'bg-brand text-white' : 'bg-raised-2 text-muted'
                   }`}
                 >
                   <QrCode className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-extrabold text-slate-900 text-xs uppercase tracking-wider">
+                  <div className="font-extrabold text-ink text-xs">
                     QRIS Dinamis ({activeQrisList.length}/{qrisCatalog.length} Aktif)
                   </div>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-xs text-muted">
                     Pilih satu atau beberapa QRIS tersimpan agar anggota dapat memindai sesuai nominalnya.
                   </p>
                 </div>
@@ -718,12 +718,12 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                   }
                 }}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                  includeQris ? 'bg-indigo-600' : 'bg-slate-300'
+                  includeQris ? 'bg-brand' : 'bg-raised-2'
                 }`}
               >
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition ${
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface transition ${
                     includeQris ? 'translate-x-5' : 'translate-x-0'
                   }`}
                 />
@@ -731,15 +731,15 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
             </div>
 
             {qrisCatalog.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-200/80">
+              <div className="space-y-2 pt-2 border-t border-line">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-slate-700">
+                  <span className="text-xs font-bold text-ink-soft">
                     Daftar QRIS Tersedia ({qrisCatalog.length})
                   </span>
                   <button
                     type="button"
                     onClick={() => setShowAddQrisForm((v) => !v)}
-                    className="text-[11px] font-bold text-indigo-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    className="text-xs font-bold text-brand-ink hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{showAddQrisForm ? 'Tutup Form Tambah QRIS' : 'Tambah QRIS Baru'}</span>
@@ -755,32 +755,32 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                         key={q.id}
                         className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors ${
                           isActive
-                            ? 'bg-white border-indigo-300 shadow-2xs'
-                            : 'bg-slate-100/70 border-slate-200 opacity-75'
+                            ? 'bg-surface border-brand-line'
+                            : 'bg-raised opacity-75'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                              isActive ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-200 text-slate-500'
+                              isActive ? 'bg-brand-soft text-brand-ink' : 'bg-raised-2 text-muted'
                             }`}
                           >
                             <QrCode className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <div className="font-extrabold text-ink flex items-center gap-1.5 flex-wrap">
                               <span className="truncate">{q.name}</span>
                               {q.isDefault && (
-                                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">
-                                  <Star className="w-2.5 h-2.5 fill-amber-600 text-amber-600" />
+                                <span className="inline-flex items-center gap-0.5 text-xs font-bold px-1.5 py-0.5 rounded bg-warn-soft text-warn">
+                                  <Star className="w-2.5 h-2.5 fill-warn text-warn" />
                                   Utama
                                 </span>
                               )}
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-raised text-ink-soft">
                                 {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-500 truncate">
+                            <div className="text-xs text-muted truncate">
                               Merchant: {q.merchantName || q.name}
                             </div>
                           </div>
@@ -790,10 +790,10 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                           <button
                             type="button"
                             onClick={() => toggleQrisEnabled(q.id)}
-                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            className={`min-h-11 px-2.5 py-1 rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
                               isActive
-                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
+                                ? 'bg-success-strong hover:bg-success-strong text-white border-success-line'
+                                : 'bg-surface hover:bg-raised text-ink-soft'
                             }`}
                           >
                             {isActive ? 'Aktif' : 'Nonaktif'}
@@ -803,7 +803,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                               type="button"
                               onClick={() => handleRemoveCustomPayerQris(q.id)}
                               title="Hapus QRIS tambahan Payer"
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              className="p-1.5 rounded-lg text-muted hover:text-danger hover:bg-danger-soft cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -817,9 +817,9 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
             )}
 
             {(showAddQrisForm || qrisCatalog.length === 0) && (
-              <div className="space-y-2.5 pt-2 border-t border-slate-200/80">
+              <div className="space-y-2.5 pt-2 border-t border-line">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-slate-800">Tambah QRIS untuk Tagihan Ini</span>
+                  <span className="font-bold text-ink">Tambah QRIS untuk Tagihan Ini</span>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
@@ -834,7 +834,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                     type="button"
                     disabled={decodingQr}
                     onClick={() => qrFileRef.current?.click()}
-                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 bg-brand hover:bg-card disabled:opacity-50 text-white font-bold rounded-full inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     {decodingQr ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -844,7 +844,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                     <span>{decodingQr ? 'Membaca QRIS...' : 'Unggah Gambar QRIS'}</span>
                   </button>
                   {qrisInfo?.isValid && (
-                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[11px]">
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-success-soft text-success font-bold text-xs">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>QRIS Valid • {qrisInfo.merchantName}</span>
                     </span>
@@ -853,10 +853,10 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
                 {qrisMessage && (
                   <div
-                    className={`p-2 rounded-xl text-[11px] border ${
+                    className={`p-2 rounded-xl text-xs border ${
                       qrisMessage.tone === 'error'
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        ? 'bg-danger-soft border-danger-line text-danger'
+                        : 'bg-success-soft border-success-line text-success'
                     }`}
                   >
                     {qrisMessage.text}
@@ -864,7 +864,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 )}
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">
+                  <label className="font-bold text-ink-soft block">
                     Payload QRIS Statis (EMVCo String)
                   </label>
                   <textarea
@@ -872,12 +872,12 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                     value={staticQrisPayload}
                     onChange={(e) => handlePayloadChange(e.target.value)}
                     placeholder="000201010211..."
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-brand"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">
+                  <label className="font-bold text-ink-soft block">
                     Nama Merchant / Label QRIS
                   </label>
                   <input
@@ -886,14 +886,14 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                     value={qrisMerchantName}
                     onChange={(e) => setQrisMerchantName(e.target.value)}
                     placeholder="Contoh: Warung Kopi / QRIS BCA"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-brand"
                   />
                 </div>
 
                 <button
                   type="button"
                   onClick={() => void handleAddPayerQrisToCatalog()}
-                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Tambahkan QRIS ke Daftar</span>
@@ -906,8 +906,8 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Building className="w-4 h-4 text-indigo-600" />
-                <h4 className="font-extrabold text-slate-900 text-xs uppercase tracking-wider">
+                <Building className="w-4 h-4 text-brand-ink" />
+                <h4 className="font-extrabold text-ink text-xs">
                   Rekening Bank ({activeBankList.length}/{bankCatalog.length} Aktif)
                 </h4>
               </div>
@@ -924,27 +924,27 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       key={b.id}
                       className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
-                          ? 'bg-white border-indigo-200 shadow-2xs'
-                          : 'bg-slate-100/70 border-slate-200 opacity-75'
+                          ? 'bg-surface border-brand-line'
+                          : 'bg-raised opacity-75'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
                           <div className="min-w-0">
-                            <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <div className="font-extrabold text-ink flex items-center gap-1.5 flex-wrap">
                               <span>{b.bankName}</span>
                               {b.isDefault && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                                <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink">
                                   Utama
                                 </span>
                               )}
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-raised text-ink-soft">
                                 {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
                               </span>
                             </div>
-                            <div className="font-mono font-bold text-indigo-700">{b.accountNumber}</div>
-                            <div className="text-[11px] text-slate-500 truncate">a.n. {b.accountHolder}</div>
+                            <div className=" font-bold text-brand-ink">{b.accountNumber}</div>
+                            <div className="text-xs text-muted truncate">a.n. {b.accountHolder}</div>
                           </div>
                         </div>
 
@@ -952,10 +952,10 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                           <button
                             type="button"
                             onClick={() => toggleBankEnabled(b.id)}
-                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            className={`min-h-11 px-2.5 py-1 rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
                               isActive
-                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
+                                ? 'bg-success-strong hover:bg-success-strong text-white border-success-line'
+                                : 'bg-surface hover:bg-raised text-ink-soft'
                             }`}
                           >
                             {isActive ? 'Aktif' : 'Nonaktif'}
@@ -967,7 +967,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                                 onClick={() => handleStartEditBank(b)}
                                 title="Edit rekening tambahan Payer"
                                 aria-label="Edit rekening tambahan Payer"
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                                className="p-1.5 rounded-lg text-muted hover:text-brand-ink hover:bg-brand-soft cursor-pointer"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -976,7 +976,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                                 onClick={() => handleRemoveCustomBank(b.id)}
                                 title="Hapus rekening tambahan Payer"
                                 aria-label="Hapus rekening tambahan Payer"
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                className="p-1.5 rounded-lg text-muted hover:text-danger hover:bg-danger-soft cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -986,42 +986,42 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       </div>
 
                       {isCustomPayer && isEditingThis && (
-                        <div className="pt-2 border-t border-slate-200 space-y-2">
+                        <div className="pt-2 border-t border-line space-y-2">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <input
                               type="text"
                               value={editBankName}
                               onChange={(e) => setEditBankName(e.target.value)}
                               placeholder="Nama Bank"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                             <input
                               type="text"
                               value={editBankNumber}
                               onChange={(e) => setEditBankNumber(e.target.value)}
                               placeholder="Nomor Rekening"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-mono bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                             <input
                               type="text"
                               value={editBankHolder}
                               onChange={(e) => setEditBankHolder(e.target.value)}
                               placeholder="Atas Nama"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                           </div>
                           <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setEditingBankId(null)}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-ink-soft text-xs font-bold cursor-pointer"
                             >
                               Batal Edit
                             </button>
                             <button
                               type="button"
                               onClick={handleSaveEditBank}
-                              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-brand hover:bg-card text-white text-xs font-bold cursor-pointer"
                             >
                               Simpan Edit
                             </button>
@@ -1033,23 +1033,23 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 })}
               </div>
             ) : (
-              <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
+              <div className="p-3 rounded-xl bg-raised border border-dashed border-line text-xs text-muted text-center">
                 Belum ada rekening bank aktif dari tagihan ini. Tambahkan di bawah jika perlu.
               </div>
             )}
 
-            <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
-              <div className="font-bold text-slate-700">Tambah Rekening Bank Baru (Khusus Sesi Ini)</div>
+            <div className="bg-surface rounded-2xl p-3 space-y-2.5">
+              <div className="font-bold text-ink-soft">Tambah Rekening Bank Baru (Khusus Sesi Ini)</div>
               <div className="flex flex-wrap gap-1">
                 {QUICK_BANKS.map((bank) => (
                   <button
                     key={bank}
                     type="button"
                     onClick={() => setBankName(bank)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                    className={`px-2 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
                       bankName === bank
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-brand text-white border-brand'
+                        : 'bg-raised text-ink-soft hover:bg-raised-2'
                     }`}
                   >
                     {bank}
@@ -1062,27 +1062,27 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   placeholder="Nama Bank (mis. BCA)"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
                 <input
                   type="text"
                   value={bankNumber}
                   onChange={(e) => setBankNumber(e.target.value)}
                   placeholder="Nomor Rekening"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
                 <input
                   type="text"
                   value={bankHolder}
                   onChange={(e) => setBankHolder(e.target.value)}
                   placeholder="Atas Nama"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleAddBank}
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah Rekening</span>
@@ -1094,8 +1094,8 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Wallet className="w-4 h-4 text-emerald-600" />
-                <h4 className="font-extrabold text-slate-900 text-xs uppercase tracking-wider">
+                <Wallet className="w-4 h-4 text-success" />
+                <h4 className="font-extrabold text-ink text-xs">
                   E-Wallet ({activeWalletList.length}/{walletCatalog.length} Aktif)
                 </h4>
               </div>
@@ -1112,27 +1112,27 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       key={w.id}
                       className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
-                          ? 'bg-white border-emerald-200 shadow-2xs'
-                          : 'bg-slate-100/70 border-slate-200 opacity-75'
+                          ? 'bg-surface border-success-line'
+                          : 'bg-raised opacity-75'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
                           <div className="min-w-0">
-                            <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <div className="font-extrabold text-ink flex items-center gap-1.5 flex-wrap">
                               <span>{w.walletType}</span>
                               {w.isDefault && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                                <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-success-soft text-success">
                                   Utama
                                 </span>
                               )}
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-raised text-ink-soft">
                                 {isCustomPayer ? 'Tambahan Payer' : 'Dari NanSplit'}
                               </span>
                             </div>
-                            <div className="font-mono font-bold text-emerald-700">{w.accountNumber}</div>
-                            <div className="text-[11px] text-slate-500 truncate">a.n. {w.accountHolder}</div>
+                            <div className=" font-bold text-success">{w.accountNumber}</div>
+                            <div className="text-xs text-muted truncate">a.n. {w.accountHolder}</div>
                           </div>
                         </div>
 
@@ -1140,10 +1140,10 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                           <button
                             type="button"
                             onClick={() => toggleWalletEnabled(w.id)}
-                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            className={`min-h-11 px-2.5 py-1 rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
                               isActive
-                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                                : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-300'
+                                ? 'bg-success-strong hover:bg-success-strong text-white border-success-line'
+                                : 'bg-surface hover:bg-raised text-ink-soft'
                             }`}
                           >
                             {isActive ? 'Aktif' : 'Nonaktif'}
@@ -1155,7 +1155,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                                 onClick={() => handleStartEditWallet(w)}
                                 title="Edit e-wallet tambahan Payer"
                                 aria-label="Edit e-wallet tambahan Payer"
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                                className="p-1.5 rounded-lg text-muted hover:text-success hover:bg-success-soft cursor-pointer"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -1164,7 +1164,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                                 onClick={() => handleRemoveCustomWallet(w.id)}
                                 title="Hapus e-wallet tambahan Payer"
                                 aria-label="Hapus e-wallet tambahan Payer"
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                className="p-1.5 rounded-lg text-muted hover:text-danger hover:bg-danger-soft cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1174,42 +1174,42 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       </div>
 
                       {isCustomPayer && isEditingThis && (
-                        <div className="pt-2 border-t border-slate-200 space-y-2">
+                        <div className="pt-2 border-t border-line space-y-2">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <input
                               type="text"
                               value={editWalletType}
                               onChange={(e) => setEditWalletType(e.target.value)}
                               placeholder="Jenis E-Wallet"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                             <input
                               type="text"
                               value={editWalletNumber}
                               onChange={(e) => setEditWalletNumber(e.target.value)}
                               placeholder="Nomor HP / ID"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-mono bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                             <input
                               type="text"
                               value={editWalletHolder}
                               onChange={(e) => setEditWalletHolder(e.target.value)}
                               placeholder="Atas Nama"
-                              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs bg-white"
+                              className="rounded-xl px-3 py-1.5 text-xs bg-surface"
                             />
                           </div>
                           <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setEditingWalletId(null)}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-ink-soft text-xs font-bold cursor-pointer"
                             >
                               Batal Edit
                             </button>
                             <button
                               type="button"
                               onClick={handleSaveEditWallet}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-success-strong hover:bg-success-strong text-white text-xs font-bold cursor-pointer"
                             >
                               Simpan Edit
                             </button>
@@ -1221,23 +1221,23 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 })}
               </div>
             ) : (
-              <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
+              <div className="p-3 rounded-xl bg-raised border border-dashed border-line text-xs text-muted text-center">
                 Belum ada e-wallet aktif dari tagihan ini. Tambahkan di bawah jika perlu.
               </div>
             )}
 
-            <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
-              <div className="font-bold text-slate-700">Tambah E-Wallet Baru (Khusus Sesi Ini)</div>
+            <div className="bg-surface rounded-2xl p-3 space-y-2.5">
+              <div className="font-bold text-ink-soft">Tambah E-Wallet Baru (Khusus Sesi Ini)</div>
               <div className="flex flex-wrap gap-1">
                 {QUICK_EWALLETS.map((ew) => (
                   <button
                     key={ew}
                     type="button"
                     onClick={() => setWalletType(ew)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                    className={`px-2 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
                       walletType === ew
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-success-strong text-white border-success-line'
+                        : 'bg-raised text-ink-soft hover:bg-raised-2'
                     }`}
                   >
                     {ew}
@@ -1250,27 +1250,27 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                   value={walletType}
                   onChange={(e) => setWalletType(e.target.value)}
                   placeholder="E-Wallet (mis. GoPay)"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
                 <input
                   type="text"
                   value={walletNumber}
                   onChange={(e) => setWalletNumber(e.target.value)}
                   placeholder="Nomor HP / ID"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
                 <input
                   type="text"
                   value={walletHolder}
                   onChange={(e) => setWalletHolder(e.target.value)}
                   placeholder="Atas Nama"
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  className="rounded-xl border border-line px-3 py-2 text-xs"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleAddWallet}
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah E-Wallet</span>
@@ -1280,12 +1280,12 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-5 py-3.5 border-t bg-raised flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-surface hover:bg-raised-2 text-ink-soft text-xs font-bold cursor-pointer"
           >
             Batal
           </button>
@@ -1293,7 +1293,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
             type="button"
             disabled={saving}
             onClick={handleSaveAll}
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            className="px-4 py-2 rounded-full bg-brand hover:bg-card disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
           >
             {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{saving ? 'Menyimpan...' : 'Simpan Metode Aktif'}</span>

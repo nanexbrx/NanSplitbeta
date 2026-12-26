@@ -2019,16 +2019,15 @@ async function runPaymentHubEnhancementTests() {
   const apiIndexSrc = fs.readFileSync(path.join(rootDir, 'api/index.ts'), 'utf8');
   const vercelJsonSrc = fs.readFileSync(path.join(rootDir, 'vercel.json'), 'utf8');
 
-  assert.equal(hubPageSrc.includes('⚡ BAYAR LANGSUNG DARI APP BANK!'), true);
   assert.equal(
     hubPageSrc.includes(
-      'QRIS ini bisa langsung dishare ke aplikasi bank atau e-wallet kamu untuk langsung melakukan pembayaran!.'
+      'Tombol Bayar QRIS membuka menu bagikan. Pilih aplikasi bank atau e-wallet kamu.'
     ),
     true
   );
-  assert.equal(hubPageSrc.includes('Bayar dengan QRIS'), true);
-  assert.equal(hubPageSrc.includes('Download QRIS'), false, 'Download QRIS button must be renamed to Bayar dengan QRIS');
-  assert.equal(hubPageSrc.includes('Salin QR'), false, 'Single Bayar dengan QRIS button only');
+  assert.equal(hubPageSrc.includes('<span>Bayar QRIS</span>'), true);
+  assert.equal(hubPageSrc.includes('Download QRIS'), false, 'Download QRIS button must be renamed to Bayar QRIS');
+  assert.equal(hubPageSrc.includes('Salin QR'), false, 'Single Bayar QRIS button only');
   assert.equal(hubPageSrc.includes('createFramedQrisPngBlob'), true);
   assert.equal(hubPageSrc.includes('navigator.canShare'), true);
   assert.equal(hubPageSrc.includes('navigator.share'), true);
@@ -3957,7 +3956,7 @@ async function runPublicHubRenderAndSafetyTests() {
     })
   );
   assert.equal(portalHtml.includes('Nan'), true);
-  assert.equal(portalHtml.includes('Buka Payment Hub'), true);
+  assert.equal(portalHtml.includes('Buka tagihanmu'), true);
 
   // 5. PaymentHubPage SSR render succeeds cleanly for both valid & invalid tokens (no uncaught init error)
   const validToken = 'sEaE9YCWS2s6Bz9j2uEeh-WJlxCrNYh4';
@@ -4602,10 +4601,10 @@ async function runDistinctPayerAndMemberDashboardTests() {
 
   // Payer top bar vs Member top bar switch cleanly + guard against member flash while verifying Payer key
   assert.equal(hubPageSrc.includes("isVerifiedPayerMode ? 'Payment Management' : 'Payment Hub'"), true);
-  assert.equal(hubPageSrc.includes('MODE ANGGOTA'), true);
+  assert.equal(hubPageSrc.includes('Mode anggota'), true);
   assert.equal(hubPageSrc.includes("if (payerKey && payerAccess.status === 'verifying')"), true);
   assert.equal(hubPageSrc.includes('Kartu Tagihan Pribadi'), true);
-  assert.equal(hubPageSrc.includes('Upload Bukti Pembayaran'), true);
+  assert.equal(hubPageSrc.includes('Kirim bukti pembayaran'), true);
   assert.equal(hubPageSrc.includes('Lihat Bukti Pembayaran Saya'), true);
   assert.equal(hubPageSrc.includes('Pembayaran Anda sudah LUNAS'), true);
 
@@ -4669,11 +4668,11 @@ async function runMemberHubSimplificationTests() {
 
   // 1. Unified single member selector & prominent Ganti Nama button (no small underlined link)
   assert.equal(memberModeSrc.includes('Kartu Anggota &amp; Tagihan Pribadi'), true);
-  assert.equal(memberModeSrc.includes('Pilih nama Anda untuk melihat tagihan &amp; membayar'), true);
+  assert.equal(memberModeSrc.includes('Pilih namamu untuk melihat tagihan.'), true);
   assert.equal(memberModeSrc.includes('Kartu Tagihan Pribadi'), true);
   assert.equal(memberModeSrc.includes('Ganti Nama'), true);
   assert.equal(
-    memberModeSrc.includes('min-h-[40px] px-3.5 py-2 bg-slate-100'),
+    /min-h-11[^"]*"\s*>\s*<span>Ganti Nama<\/span>/.test(memberModeSrc),
     true,
     'Ganti Nama button must be a clear, ergonomic interactive button'
   );
@@ -4691,8 +4690,7 @@ async function runMemberHubSimplificationTests() {
 
   // 3. Multi-QRIS + active Bank + E-Wallet section preserved cleanly & read-only
   assert.equal(memberModeSrc.includes('QRIS Pembayaran'), true);
-  assert.equal(memberModeSrc.includes('Bayar dengan QRIS'), true);
-  assert.equal(memberModeSrc.includes('⚡ BAYAR LANGSUNG DARI APP BANK!'), true);
+  assert.equal(memberModeSrc.includes('<span>Bayar QRIS</span>'), true);
   assert.equal(memberModeSrc.includes('<PaymentMethodLogo'), true);
   assert.equal(memberModeSrc.includes('CopyTextButton'), true);
 
@@ -4721,18 +4719,18 @@ async function runMemberHubSimplificationTests() {
   assert.equal(customLabelThumbHtml.includes('<svg'), true);
 
   // 6. Exact 5-section ordering in Member Mode:
-  // (1) Judul Tagihan -> (2) Kartu Anggota -> (3) Rincian Tagihan + Struk Asli -> (4) Informasi & QRIS -> (5) Upload Bukti
+  // (1) Judul Tagihan -> (2) Kartu Anggota -> (3) Informasi & QRIS -> (4) Upload Bukti -> (5) Rincian Tagihan + Struk Asli
   const billInfoIdx = memberModeSrc.indexOf('Tagihan Bersama');
   const selectorIdx = memberModeSrc.indexOf('Kartu Anggota &amp; Tagihan Pribadi');
   const rincianIdx = memberModeSrc.indexOf('Rincian Tagihan');
-  const qrisIdx = memberModeSrc.indexOf('Informasi &amp; QRIS Pembayaran');
-  const uploadIdx = memberModeSrc.indexOf('Upload Bukti Pembayaran');
+  const qrisIdx = memberModeSrc.indexOf('Cara bayar');
+  const uploadIdx = memberModeSrc.indexOf('Kirim bukti pembayaran');
   assert.equal(
     billInfoIdx >= 0 &&
       selectorIdx > billInfoIdx &&
-      rincianIdx > selectorIdx &&
-      qrisIdx > rincianIdx &&
-      uploadIdx > qrisIdx,
+      qrisIdx > selectorIdx &&
+      uploadIdx > qrisIdx &&
+      rincianIdx > uploadIdx,
     true,
     'Member Payment Hub sections must follow exact 5-step hierarchy'
   );

@@ -5,30 +5,16 @@ import {
   CheckCircle2,
   Circle,
   ChevronDown,
-  ChevronUp,
-  Users,
-  ArrowLeft,
-  Plus,
-  Sparkles,
-  ShieldCheck,
-  Edit3,
-  Image as ImageIcon,
-  Download,
-  Crown,
-  SlidersHorizontal,
   Building,
   Wallet,
-  CreditCard,
-  Tag,
   Link2,
-  FileText,
   Lock,
-  Unlock,
   Loader2,
   AlertCircle,
   Calendar,
   Check,
   X,
+  ChevronRight,
 } from 'lucide-react';
 import { BillSession, MemberConsolidatedBill, Receipt, TransferProofSubmission } from '../types';
 import {
@@ -36,6 +22,8 @@ import {
   formatMemberQuantity,
   getReceiptEffectiveCharges,
 } from '../services/calculationEngine';
+import { BillCard } from './BillCard';
+import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
 import {
@@ -282,6 +270,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     totalDiscount,
     discrepancy,
     isReconciled,
+    allocatedGrandTotal,
+    unallocatedItemsTotal,
   } = sessionCalculation;
 
   const { totalDiscountInSession, payerMember, paidCount, totalMembers, paidTotal } = useMemo(() => {
@@ -551,35 +541,26 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     });
   };
 
+  const memberActionClass =
+    'px-4 bg-raised hover:bg-raised-2 text-ink text-sm font-medium rounded-full transition-colors cursor-pointer';
+  const settingRowClass =
+    'w-full min-h-14 px-4 py-2 text-left text-base text-ink hover:bg-raised transition-colors flex items-center justify-between gap-3 cursor-pointer';
+
   return (
-    <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
-      {/* Session Title & Overview */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600">
-            Langkah 4 • Hasil Akhir Split Bill
-          </div>
-          {isClosed && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
-              <Lock className="w-2.5 h-2.5" />
-              Tagihan Ditutup (Final)
-            </span>
-          )}
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              {session.name || 'Ringkasan Patungan'}
-            </h1>
-            <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
+    <div className="max-w-xl lg:max-w-5xl mx-auto px-4 pt-5 pb-28">
+      <header className="mb-5">
+        <h1 className="text-2xl font-semibold tracking-tight text-ink break-words">
+          {session.name || 'Tagihan'}
+        </h1>
+        <div className="text-sm text-muted flex items-center gap-1.5 flex-wrap">
               {isEditingSessionDate ? (
-                <span className="inline-flex items-center gap-1 bg-white border border-indigo-200 rounded-lg px-2 py-0.5 shadow-2xs">
-                  <Calendar className="w-3 h-3 text-indigo-600" />
+                <span className="inline-flex items-center gap-1 bg-surface border border-brand-line rounded-lg px-2 py-0.5">
+                  <Calendar className="w-3 h-3 text-brand-ink" />
                   <input
                     type="date"
                     value={draftSessionDate}
                     onChange={(e) => setDraftSessionDate(e.target.value)}
-                    className="text-xs font-semibold text-slate-800 bg-transparent focus:outline-none"
+                    className="text-sm font-semibold text-ink bg-transparent focus:outline-none"
                     aria-label="Edit tanggal Bill"
                   />
                   <button
@@ -595,7 +576,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       }
                       setIsEditingSessionDate(false);
                     }}
-                    className="p-0.5 text-emerald-700 hover:bg-emerald-50 rounded"
+                    className="p-0.5 text-success hover:bg-success-soft rounded"
                     title="Simpan tanggal Bill"
                   >
                     <Check className="w-3.5 h-3.5" />
@@ -606,7 +587,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       setDraftSessionDate(session.date || '');
                       setIsEditingSessionDate(false);
                     }}
-                    className="p-0.5 text-slate-500 hover:bg-slate-100 rounded"
+                    className="p-0.5 text-muted hover:bg-raised-2 rounded"
                     title="Batal"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -619,150 +600,331 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     setDraftSessionDate(session.date || '');
                     setIsEditingSessionDate(true);
                   }}
-                  className="inline-flex items-center gap-1 hover:text-indigo-700 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 hover:text-brand-ink transition-colors cursor-pointer"
                   title="Ubah tanggal Bill/acara (digunakan untuk validasi kronologi bukti)"
                 >
-                  <Calendar className="w-3 h-3 text-slate-400" />
+                  <Calendar className="w-3 h-3 text-muted" />
                   <span className="underline decoration-dotted underline-offset-2">
                     {session.date}
                   </span>
                 </button>
               )}
-              {session.location ? `• ${session.location}` : ''} •{' '}
-              {session.receipts.length} struk
-            </div>
-          </div>
-
-          <div className="text-right">
-            <span className="text-[10px] font-bold tracking-wider text-slate-400 block uppercase">
-              Total Seluruhnya
-            </span>
-            {globalDiscount > 0 && preGlobalGrandTotal > grandTotal && (
-              <span className="text-xs text-slate-400 line-through block">
-                {formatCurrency(preGlobalGrandTotal, session.currency)}
-              </span>
-            )}
-            <span className="text-2xl sm:text-3xl font-black text-slate-900">
-              {formatCurrency(grandTotal, session.currency)}
-            </span>
-            {globalDiscount > 0 && (
-              <span className="text-[11px] font-bold text-rose-600 block">
-                Diskon Total Bill: -{formatCurrency(globalDiscount, session.currency)}
-              </span>
-            )}
-          </div>
+          <span>
+            {session.location ? `· ${session.location} ` : ''}· {session.receipts.length} struk
+          </span>
         </div>
-      </div>
+      </header>
 
-      {/* Payer Highlight Banner */}
-      <div className="bg-linear-to-r from-amber-50 to-orange-50/80 border border-amber-200/90 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-bold text-lg shadow-xs shrink-0">
-            👑
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 bg-amber-200/80 px-2 py-0.5 rounded-md flex items-center gap-1">
-                <Crown className="w-2.5 h-2.5 fill-amber-600 text-amber-700" />
-                Payer
-              </span>
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
-                Lunas
-              </span>
+      <div className="space-y-8 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-8 lg:items-start">
+        <div className="space-y-4">
+          {isClosed && (
+            <div className="p-4 rounded-2xl bg-warn-soft text-warn text-sm flex items-center gap-3">
+              <Lock className="w-5 h-5 shrink-0" />
+              <span>Tagihan ditutup. Teman tidak bisa mengirim bukti baru.</span>
             </div>
-            <div className="text-sm font-extrabold text-slate-900 mt-1 truncate">
-              {payerMember ? (
-                <span>
-                  {payerMember.memberName}{' '}
-                  <span className="text-slate-500 font-medium text-xs">
-                    • Total: {formatCurrency(grandTotal, session.currency)}
-                  </span>
-                </span>
-              ) : (
-                <span className="text-slate-500 font-medium text-xs">
-                  Belum ditentukan
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+          )}
 
-        <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-          <label className="text-[11px] font-bold text-amber-900 uppercase tracking-wider hidden sm:inline">
-            Payer:
-          </label>
-          <select
-            value={session.payerMemberId || ''}
-            onChange={(e) => handleSetPayer(e.target.value)}
-            className="w-full sm:w-auto text-xs font-bold text-amber-950 bg-white border border-amber-300 rounded-xl px-3 py-2 shadow-xs focus:ring-2 focus:ring-amber-500 focus:outline-hidden cursor-pointer"
+          <BillCard
+            paidCount={paidCount}
+            memberCount={totalMembers}
+            remaining={Math.max(0, allocatedGrandTotal - paidTotal)}
+            total={grandTotal}
+            currency={session.currency}
           >
-            <option value="">-- Pilih Payer --</option>
-            {session.members.map((m) => (
-              <option key={m.id} value={m.id}>
-                👑 {m.name} {session.payerMemberId === m.id ? '(Payer)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+            <label className="mt-5 flex items-center justify-between gap-3 text-sm text-on-card">
+              <span className="shrink-0">Ditalangi</span>
+              <select
+                value={session.payerMemberId || ''}
+                onChange={(e) => handleSetPayer(e.target.value)}
+                className="min-w-0 max-w-[65%] px-4 rounded-full bg-white/15 text-white text-base font-medium cursor-pointer [&>option]:bg-raised"
+              >
+                <option value="">Pilih orang</option>
+                {session.members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </BillCard>
 
-      {/* Session Payment Methods Customization Card */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
-              <CreditCard className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
-                  Tujuan Transfer Sesi Ini
+          {!isReconciled && (
+            <button
+              type="button"
+              onClick={onEditReceipts}
+              className="w-full p-4 rounded-2xl bg-warn-soft text-warn text-sm text-left flex items-center gap-3 cursor-pointer"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <span className="flex-1">
+                {formatCurrency(Math.abs(discrepancy) || unallocatedItemsTotal, session.currency)} belum dibagi
+                ke siapa pun
+              </span>
+              <span className="font-semibold">Bagi</span>
+            </button>
+          )}
+
+          {proofStats && (
+            <button
+              type="button"
+              onClick={() => setShowPaymentHubModal(true)}
+              className="w-full p-4 rounded-2xl bg-surface hover:bg-raised text-sm text-left flex items-center gap-3 transition-colors cursor-pointer"
+            >
+              {proofStats.analyzingCount > 0 && (
+                <Loader2 className="w-5 h-5 animate-spin text-muted shrink-0" />
+              )}
+              <span className="flex-1 min-w-0">
+                <span className="block text-base text-ink">
+                  {proofStats.analyzingCount > 0
+                    ? `Mengecek ${proofStats.analyzingCount} bukti baru`
+                    : proofStats.pendingReviewCount > 0
+                      ? `${proofStats.pendingReviewCount} bukti perlu kamu cek`
+                      : `${hubProofs.length} bukti masuk`}
                 </span>
-                {sessionPaymentMethods.isCustomSelection ? (
-                  <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
-                    Kustom ({sessionPaymentMethods.bankAccounts.length + sessionPaymentMethods.eWallets.length} Dipilih)
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                    Semua Rekening & E-Wallet ({sessionPaymentMethods.bankAccounts.length + sessionPaymentMethods.eWallets.length})
+                {(proofStats.autoApprovedCount > 0 || proofStats.failedAiCount > 0) && (
+                  <span className="block text-muted">
+                    {[
+                      proofStats.autoApprovedCount > 0 && `${proofStats.autoApprovedCount} otomatis lunas`,
+                      proofStats.failedAiCount > 0 && `${proofStats.failedAiCount} gagal dicek`,
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
                   </span>
                 )}
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
-                Rekening & e-wallet tujuan yang dicantumkan pada teks WA dan struk gambar
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={() => handleOpenDiscountModal()}
-              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-700 text-xs font-bold rounded-xl border border-rose-200 transition-colors flex items-center gap-1.5 shrink-0"
-              title="Lihat atau atur diskon per orang"
-            >
-              <Tag className="w-3.5 h-3.5 text-rose-600" />
-              <span>Diskon & Promo</span>
-              {totalDiscountInSession > 0 && (
-                <span className="bg-rose-200 text-rose-900 text-[10px] px-1.5 py-0.2 rounded-md font-black">
-                  -{formatCurrency(totalDiscountInSession, session.currency)}
-                </span>
-              )}
+              </span>
+              <ChevronRight className="w-5 h-5 text-muted shrink-0" />
             </button>
-
-            <button
-              type="button"
-              onClick={() => setShowPaymentMethodsModal(true)}
-              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition-colors flex items-center gap-1.5 shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Pilih Rekening</span>
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Active Payment Badges preview */}
-        <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-slate-100">
+        <section className="space-y-3 lg:row-span-2">
+          <h2 className="text-xl font-semibold text-ink">Tagihan tiap orang</h2>
+          <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
+            {visibleMemberBills.map((member) => {
+              const isPayer = member.isPayer || session.payerMemberId === member.memberId;
+              const isPaid = member.paymentStatus === 'manually_paid' || isPayer;
+              const isExpanded = !!expandedMembers[member.memberId];
+
+              return (
+                <div key={member.memberId}>
+                  <div className="flex items-center pl-1.5 pr-2">
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePaidStatus(member.memberId)}
+                      disabled={isPayer}
+                      className="w-11 h-11 shrink-0 flex items-center justify-center cursor-pointer disabled:cursor-default"
+                      aria-pressed={isPaid}
+                      aria-label={
+                        isPayer
+                          ? `${member.memberName} yang menalangi`
+                          : isPaid
+                            ? `Tandai ${member.memberName} belum bayar`
+                            : `Tandai ${member.memberName} sudah lunas`
+                      }
+                    >
+                      {isPaid ? (
+                        <CheckCircle2 className="w-6 h-6 text-success" />
+                      ) : (
+                        <Circle className="w-6 h-6 text-muted" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(member.memberId)}
+                      aria-expanded={isExpanded}
+                      className="flex-1 min-w-0 min-h-18 py-3 pl-1.5 pr-2 text-left flex items-center gap-3 cursor-pointer"
+                    >
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-base font-medium text-ink truncate">
+                          {member.memberName}
+                        </span>
+                        <span className={`block text-sm ${isPaid ? 'text-success' : 'text-muted'}`}>
+                          {isPayer ? 'Talangan' : isPaid ? 'Lunas' : 'Belum bayar'}
+                          {member.totalDiscount > 0 && (
+                            <span className="text-muted">
+                              {' '}
+                              · diskon {formatCurrency(member.totalDiscount, session.currency)}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="text-base text-ink whitespace-nowrap">
+                        {formatCurrency(member.finalTotal, session.currency)}
+                      </span>
+                      <ChevronDown
+                        className={`w-5 h-5 text-muted shrink-0 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="px-4 pb-4 space-y-4">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMemberForShare(member)}
+                          className="px-4 bg-brand hover:bg-card text-white text-sm font-semibold rounded-full transition-colors flex items-center gap-2 cursor-pointer"
+                        >
+                          <Share2 className="w-4 h-4" />
+                          <span>Kirim tagihan</span>
+                        </button>
+                        {sessionPaymentMethods.hasQris && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!sessionPaymentMethods.includeQris) {
+                                onUpdateSession({ ...session, includeQris: true, updatedAt: Date.now() });
+                              }
+                              setSelectedMemberForQris(member);
+                            }}
+                            className={memberActionClass}
+                          >
+                            QRIS
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDiscountModal(member.memberId)}
+                          className={memberActionClass}
+                        >
+                          Diskon
+                        </button>
+                        {!isPayer && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetPayer(member.memberId)}
+                            className={memberActionClass}
+                          >
+                            Jadikan penalang
+                          </button>
+                        )}
+                      </div>
+                  {member.receiptBreakdowns.map((b) => (
+                    <div key={b.receiptId} className="space-y-1 text-sm">
+                      <div className="font-bold text-ink text-sm">
+                        {b.receiptName || b.merchantName}
+                      </div>
+
+                      <div className="space-y-1 ">
+                        {b.items.map((i) => {
+                          const qtyText = formatMemberQuantity(
+                            i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
+                          );
+                          const hasItemDiscounts = Boolean(i.discountEntries && i.discountEntries.length > 0);
+                          if (!hasItemDiscounts) {
+                            return (
+                              <div key={i.itemId} className="flex justify-between text-ink-soft">
+                                <span>
+                                  <span className="font-bold text-ink mr-1.5">{qtyText}</span>
+                                  {i.itemName}
+                                </span>
+                                <span className="font-semibold">
+                                  {formatCurrency(i.amount, session.currency)}
+                                </span>
+                              </div>
+                            );
+                          }
+                          const grossDisp = i.grossAmount ?? i.amount;
+                          return (
+                            <div key={i.itemId} className="space-y-0.5 py-0.5 text-ink-soft">
+                              <div className="flex justify-between">
+                                <span>
+                                  <span className="font-bold text-ink mr-1.5">{qtyText}</span>
+                                  {i.itemName}
+                                </span>
+                                <span className="font-medium text-muted">
+                                  {formatCurrency(grossDisp, session.currency)}
+                                </span>
+                              </div>
+                              <div className="pl-3 space-y-0.5 text-sm">
+                                {i.discountEntries!.map((de, dIdx) => (
+                                  <div key={`${i.itemId}_disc_${dIdx}`} className="flex justify-between text-success">
+                                    <span>{de.name}</span>
+                                    <span className="font-medium">−{formatCurrency(de.amount, session.currency)}</span>
+                                  </div>
+                                ))}
+                                <div className="flex justify-between text-ink font-semibold">
+                                  <span>Harga setelah diskon</span>
+                                  <span>{formatCurrency(i.amount, session.currency)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {b.taxShare > 0 && (
+                          <div className="flex justify-between text-muted">
+                            <span>Pajak</span>
+                            <span>{formatCurrency(b.taxShare, session.currency)}</span>
+                          </div>
+                        )}
+
+                        {b.serviceShare > 0 && (
+                          <div className="flex justify-between text-muted">
+                            <span>Layanan</span>
+                            <span>{formatCurrency(b.serviceShare, session.currency)}</span>
+                          </div>
+                        )}
+
+                        {b.discountShare > 0 && (
+                          <div className="flex justify-between items-center text-success bg-success-soft px-2 py-0.5 rounded text-sm">
+                            <span className="flex items-center gap-1">
+                              <span>Porsi Diskon Struk</span>
+                              <span className="text-sm text-success font-semibold">(Proporsional)</span>
+                            </span>
+                            <span className="font-bold">-{formatCurrency(b.discountShare, session.currency)}</span>
+                          </div>
+                        )}
+
+                        {b.personalDiscount && b.personalDiscount > 0 ? (
+                          <div className="flex justify-between items-center text-danger bg-danger-soft px-2 py-0.5 rounded text-sm font-medium">
+                            <span>Diskon Pribadi ({member.memberName})</span>
+                            <span className="font-bold">-{formatCurrency(b.personalDiscount, session.currency)}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                  {(member.globalDiscountShare || 0) > 0 && (
+                    <div className="pt-2 border-t border-line space-y-1 text-sm">
+                      {member.preGlobalTotal !== undefined && (
+                        <div className="flex justify-between text-muted">
+                          <span>Subtotal Sebelum Diskon Total</span>
+                          <span className="font-semibold">
+                            {formatCurrency(member.preGlobalTotal, session.currency)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center text-danger bg-danger-soft border border-danger-line px-2.5 py-1 rounded-lg">
+                        <span className="font-semibold">
+                          Diskon Total Semua Bill ({member.memberName})
+                        </span>
+                        <span className="font-bold">
+                          -{formatCurrency(member.globalDiscountShare || 0, session.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {memberBills.length > visibleMemberCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleMemberCount((c) => c + 20)}
+              className="w-full bg-surface hover:bg-raised rounded-full text-sm font-medium text-ink transition-colors cursor-pointer"
+            >
+              Tampilkan {memberBills.length - visibleMemberCount} orang lagi
+            </button>
+          )}
+        </section>
+
+        <div className="space-y-8">
+          <section className="space-y-3">
+            <h2 className="text-xl font-semibold text-ink">Tujuan transfer</h2>
+            <div className="bg-surface rounded-3xl p-4 flex items-center gap-2 flex-wrap">
           {/* QRIS Status Button / Quick Toggle */}
           {sessionPaymentMethods.hasQris ? (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -775,10 +937,10 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     updatedAt: Date.now(),
                   })
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-all border ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-sm font-bold transition-all border ${
                   sessionPaymentMethods.includeQris
-                    ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
-                    : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200 opacity-75'
+                    ? 'bg-brand-soft border-brand-line text-brand-ink hover:bg-brand-soft'
+                    : 'bg-raised text-muted hover:bg-raised-2 opacity-75'
                 }`}
                 title={
                   sessionPaymentMethods.includeQris
@@ -813,7 +975,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       });
                     }
                   }}
-                  className="bg-white border border-indigo-200 text-indigo-900 rounded-lg px-2 py-1 text-xs font-semibold focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-2xs"
+                  className="bg-surface border border-brand-line text-brand-ink rounded-lg px-2 py-1 text-sm font-semibold focus:ring-1 focus:ring-brand cursor-pointer"
                   title="Ganti akun QRIS untuk sesi ini"
                 >
                   {sessionPaymentMethods.allQrisAccounts.map((q) => (
@@ -829,11 +991,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               <button
                 type="button"
                 onClick={onOpenQrisSettings}
-                className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors"
+                className="inline-flex items-center gap-1.5 bg-warn-soft border border-warn-line hover:bg-warn-soft text-warn rounded-lg px-2.5 py-1 text-sm font-bold transition-colors"
                 title="Masukkan / upload QRIS"
               >
-                <QrCode className="w-3.5 h-3.5 text-amber-600" />
-                <span>+ Masukkan QRIS</span>
+                <QrCode className="w-3.5 h-3.5 text-warn" />
+                <span>Tambah QRIS</span>
               </button>
             )
           )}
@@ -841,582 +1003,152 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           {sessionPaymentMethods.bankAccounts.map((b) => (
             <span
               key={b.id}
-              className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-800"
+              className="inline-flex items-center gap-1.5 bg-raised rounded-lg px-2.5 py-1 text-sm text-ink"
             >
-              <Building className="w-3 h-3 text-indigo-600 shrink-0" />
-              <span className="font-bold text-indigo-950">{b.bankName}</span>
-              <span className="font-mono text-slate-600 text-[11px]">{b.accountNumber}</span>
-              <span className="text-[10px] text-slate-400">({b.accountHolder})</span>
+              <Building className="w-3 h-3 text-brand-ink shrink-0" />
+              <span className="font-bold text-brand-ink">{b.bankName}</span>
+              <span className=" text-ink-soft text-sm">{b.accountNumber}</span>
+              <span className="text-sm text-muted">({b.accountHolder})</span>
             </span>
           ))}
           {sessionPaymentMethods.eWallets.map((w) => (
             <span
               key={w.id}
-              className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-800"
+              className="inline-flex items-center gap-1.5 bg-raised rounded-lg px-2.5 py-1 text-sm text-ink"
             >
-              <Wallet className="w-3 h-3 text-emerald-600 shrink-0" />
-              <span className="font-bold text-emerald-950">{w.walletType}</span>
-              <span className="font-mono text-slate-600 text-[11px]">{w.accountNumber}</span>
-              <span className="text-[10px] text-slate-400">({w.accountHolder})</span>
+              <Wallet className="w-3 h-3 text-success shrink-0" />
+              <span className="font-bold text-success">{w.walletType}</span>
+              <span className=" text-ink-soft text-sm">{w.accountNumber}</span>
+              <span className="text-sm text-muted">({w.accountHolder})</span>
             </span>
           ))}
-          {sessionPaymentMethods.bankAccounts.length === 0 && sessionPaymentMethods.eWallets.length === 0 && (
-            <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5 w-full flex items-center justify-between gap-2">
-              <span>Belum ada rekening/e-wallet yang dipilih untuk sesi ini.</span>
-              <button
-                type="button"
-                onClick={() => setShowPaymentMethodsModal(true)}
-                className="font-bold underline text-amber-900 shrink-0"
-              >
-                Pilih Sekarang
-              </button>
+              {sessionPaymentMethods.bankAccounts.length === 0 &&
+                sessionPaymentMethods.eWallets.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPaymentMethodsModal(true)}
+                    className="px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-sm font-medium transition-colors cursor-pointer"
+                  >
+                    Pilih rekening
+                  </button>
+                )}
             </div>
-          )}
-        </div>
-      </div>
+          </section>
 
-      {/* Reconciliation Card & Total Summary Actions */}
-      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-indigo-400" />
-            <span className="text-xs font-bold text-slate-200">
-              Verifikasi Matematika Presisi
-            </span>
-          </div>
-
-          <span
-            className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-lg ${
-              isReconciled
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-            }`}
-          >
-            {isReconciled ? 'Exact Match (Rp 0 Selisih)' : `Selisih: Rp ${discrepancy}`}
-          </span>
-        </div>
-
-        {(totalDiscount > 0 || globalDiscount > 0) && (
-          <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3 space-y-1 text-xs">
+          <section className="space-y-3">
+            <h2 className="text-xl font-semibold text-ink">Atur tagihan</h2>
+            <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
+              <button type="button" onClick={() => handleOpenDiscountModal()} className={settingRowClass}>
+                <span>Diskon</span>
+                <span className="text-sm text-muted">
+                  {totalDiscountInSession > 0
+                    ? `-${formatCurrency(totalDiscountInSession, session.currency)}`
+                    : 'Belum ada'}
+                </span>
+              </button>
+              {(totalDiscount > 0 || globalDiscount > 0) && (
+                <div className="px-4 py-3 space-y-1 text-sm">
             {(itemDiscountTotal || 0) > 0 && (
-              <div className="flex items-center justify-between text-slate-300">
-                <span>Diskon Item</span>
-                <span className="font-semibold text-emerald-300">
+              <div className="flex items-center justify-between text-muted">
+                <span>Diskon menu</span>
+                <span className="font-semibold text-success">
                   -{formatCurrency(itemDiscountTotal || 0, session.currency)}
                 </span>
               </div>
             )}
-            <div className="flex items-center justify-between text-slate-300">
-              <span>Diskon Per Struk</span>
-              <span className="font-semibold text-emerald-300">
+            <div className="flex items-center justify-between text-muted">
+              <span>Diskon struk</span>
+              <span className="font-semibold text-success">
                 -{formatCurrency(receiptDiscountTotal, session.currency)}
               </span>
             </div>
-            <div className="flex items-center justify-between text-slate-300">
+            <div className="flex items-center justify-between text-muted">
               <span className="flex items-center gap-1.5">
-                <span>Diskon Total Semua Bill (Per Orang)</span>
+                <span>Diskon seluruh tagihan</span>
                 <button
                   type="button"
                   onClick={() => handleOpenDiscountModal(undefined, 'all_bills')}
-                  className="text-[10px] font-bold text-indigo-300 hover:text-indigo-200 underline"
+                  className="text-sm font-bold text-on-card hover:text-on-card underline"
                 >
                   Ubah
                 </button>
               </span>
-              <span className="font-semibold text-rose-300">
+              <span className="font-semibold text-danger">
                 -{formatCurrency(globalDiscount, session.currency)}
               </span>
             </div>
-            <div className="flex items-center justify-between pt-1 border-t border-slate-700 text-white font-bold">
-              <span>Total Diskon Gabungan</span>
-              <span className="text-emerald-300">
+            <div className="flex items-center justify-between pt-1 border-t border-line text-white font-bold">
+              <span>Total diskon</span>
+              <span className="text-success">
                 -{formatCurrency(totalDiscount, session.currency)}
               </span>
             </div>
-          </div>
-        )}
-
-        {/* Progress: Paid vs Remaining */}
-        <div className="space-y-1.5 pt-1 border-t border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>
-              Terkumpul:{' '}
-              <strong className="text-white">
-                {paidCount} dari {totalMembers} lunas
-              </strong>
-            </span>
-            <span className="text-indigo-400 font-bold">
-              {formatCurrency(paidTotal, session.currency)}
-            </span>
-          </div>
-          <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-            <div
-              className="bg-indigo-500 h-full transition-all duration-300"
-              style={{
-                width: `${totalMembers > 0 ? (paidCount / totalMembers) * 100 : 0}%`,
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Primary Actions: PNG Summary + Public Payment Hub */}
-        <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => setShowTotalSummaryModal(true)}
-            className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 shadow-xs"
-          >
-            <ImageIcon className="w-4 h-4 text-indigo-200" />
-            <span>Bagikan / Unduh PNG Total</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowPaymentHubModal(true)}
-            className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 shadow-xs"
-          >
-            <Link2 className="w-4 h-4 text-emerald-100" />
-            <span>
-              {session.paymentHub?.shareToken
-                ? session.paymentHub.isActive
-                  ? isClosed
-                    ? 'Kelola Hub (Ditutup)'
-                    : 'Kelola Payment Hub (Aktif)'
-                  : 'Kelola Payment Hub (Nonaktif)'
-                : 'Buat Link Payment Hub'}
-            </span>
-          </button>
-        </div>
-
-        {/* Live AI Proof Verification Activity Banner */}
-        {proofStats && (
-          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-            <div className="flex items-center gap-2 flex-wrap text-slate-300">
-              {proofStats.analyzingCount > 0 ? (
-                <span className="inline-flex items-center gap-1.5 text-sky-300 font-bold">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>AI memverifikasi {proofStats.analyzingCount} bukti baru secara otomatis...</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-slate-200 font-semibold">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>
-                    {hubProofs.length} bukti masuk
-                    {proofStats.autoApprovedCount > 0 ? ` • ${proofStats.autoApprovedCount} otomatis LUNAS` : ''}
-                    {proofStats.pendingReviewCount > 0 ? ` • ${proofStats.pendingReviewCount} menunggu review` : ''}
-                    {proofStats.failedAiCount > 0 ? ` • ${proofStats.failedAiCount} gagal analisa AI` : ''}
-                  </span>
-                </span>
+                </div>
               )}
+              <button type="button" onClick={onEditMembers} className={settingRowClass}>
+                <span>Ubah anggota</span>
+                <span className="text-sm text-muted">{totalMembers} orang</span>
+              </button>
+              <button type="button" onClick={onEditReceipts} className={settingRowClass}>
+                <span>Ubah struk</span>
+                <span className="text-sm text-muted">{session.receipts.length} struk</span>
+              </button>
+              <button type="button" onClick={() => setShowTotalSummaryModal(true)} className={settingRowClass}>
+                <span>Bagikan gambar total</span>
+                <ChevronRight className="w-5 h-5 text-muted" />
+              </button>
+              <button
+                type="button"
+                disabled={togglingClosed}
+                onClick={handleToggleClosed}
+                className={settingRowClass}
+              >
+                <span>{isClosed ? 'Buka lagi tagihan' : 'Tutup tagihan'}</span>
+                {togglingClosed && <Loader2 className="w-5 h-5 animate-spin text-muted" />}
+              </button>
+              <button id="billing-start-new-btn" type="button" onClick={onNewSplit} className={settingRowClass}>
+                <span>Buat tagihan baru</span>
+                <ChevronRight className="w-5 h-5 text-muted" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowPaymentHubModal(true)}
-              className="text-sky-300 hover:text-sky-200 font-bold underline shrink-0"
-            >
-              Lihat Hasil Analisis AI
-            </button>
-          </div>
-        )}
-
-        {/* Bill Lifecycle: Close / Reopen without deleting history */}
-        <div className="pt-2 border-t border-slate-800 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <p className="text-[11px] text-slate-400">
-              {isClosed
-                ? 'Tagihan ditutup: riwayat tetap tersimpan & upload bukti baru di Payment Hub dinonaktifkan.'
-                : 'Tandai tagihan selesai jika semua sudah final (upload bukti baru ditutup, riwayat tetap tersimpan).'}
-            </p>
-            <button
-              type="button"
-              disabled={togglingClosed}
-              onClick={handleToggleClosed}
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60 ${
-                isClosed
-                  ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-500/40'
-                  : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-500/40'
-              }`}
-            >
-              {togglingClosed ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : isClosed ? (
-                <Unlock className="w-3.5 h-3.5" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" />
-              )}
-              <span>{isClosed ? 'Buka Kembali Tagihan' : 'Tutup Tagihan'}</span>
-            </button>
-          </div>
           {lifecycleError && (
-            <div className="p-2.5 bg-rose-950/70 border border-rose-500/40 rounded-lg text-[11px] text-rose-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="p-2.5 bg-danger-strong border border-danger-line rounded-lg text-sm text-danger flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <span>{lifecycleError}</span>
             </div>
           )}
-        </div>
-      </div>
+          </section>
 
-      {/* Quick navigation to adjust prior steps */}
-      <div className="flex items-center justify-between text-xs text-slate-600 px-1">
-        <span className="font-bold text-[11px] uppercase tracking-wider text-slate-400">
-          Edit Data Sesi:
-        </span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onEditMembers}
-            className="text-indigo-600 hover:text-indigo-700 font-semibold hover:underline flex items-center gap-1"
-          >
-            <Edit3 className="w-3 h-3" />
-            <span>Edit Anggota</span>
-          </button>
-          <span className="text-slate-300">•</span>
-          <button
-            type="button"
-            onClick={onEditReceipts}
-            className="text-indigo-600 hover:text-indigo-700 font-semibold hover:underline flex items-center gap-1"
-          >
-            <Edit3 className="w-3 h-3" />
-            <span>Edit Struk</span>
-          </button>
-          <span className="text-slate-300">•</span>
-          <button
-            type="button"
-            onClick={() => handleOpenDiscountModal()}
-            className="text-rose-600 hover:text-rose-700 font-semibold hover:underline flex items-center gap-1"
-          >
-            <Tag className="w-3 h-3" />
-            <span>Atur Diskon</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Prominent Receipt Inspection Strip (distinct from emerald approval & indigo billing actions) */}
-      {receiptPhotosToInspect.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-2xs space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-sky-600" />
-              <span>Arsip Foto &amp; Hasil Scan Struk</span>
-            </span>
-          </div>
-          <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+          {receiptPhotosToInspect.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-xl font-semibold text-ink">Foto struk</h2>
+              <div className="space-y-2">
             {receiptPhotosToInspect.map((rec) => (
               <div
                 key={rec.id}
-                className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex-1 min-w-[230px]"
+                className="flex items-center justify-between gap-3 bg-raised rounded-2xl px-4 py-3 flex-1 min-w-0"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 truncate">
+                  <div className="text-base text-ink truncate">
                     {rec.merchantName || rec.name}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-mono">
+                  <div className="text-sm text-muted">
                     {formatCurrency(rec.grandTotal, session.currency)}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setViewingReceiptPhoto(rec)}
-                  className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center gap-1.5 shrink-0"
+                  className="px-4 bg-raised-2 hover:bg-line text-ink text-sm font-medium rounded-full shrink-0 cursor-pointer"
                 >
-                  <FileText className="w-4 h-4 text-sky-700 shrink-0" />
                   <span>Lihat Struk</span>
                 </button>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* Members Consolidated Cards */}
-      <div className="space-y-3">
-        <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-          Rincian Tagihan Tiap Orang ({memberBills.length})
-        </div>
-
-        {visibleMemberBills.map((member) => {
-          const isPayer = member.isPayer || session.payerMemberId === member.memberId;
-          const isPaid = member.paymentStatus === 'manually_paid' || isPayer;
-          const isExpanded = !!expandedMembers[member.memberId];
-
-          return (
-            <div
-              key={member.memberId}
-              className={`bg-white rounded-2xl border transition-colors p-4 space-y-3 shadow-xs ${
-                isPayer
-                  ? 'border-amber-300 bg-amber-50/25 ring-1 ring-amber-200'
-                  : isPaid
-                  ? 'border-emerald-200 bg-emerald-50/10'
-                  : 'border-slate-200'
-              }`}
-            >
-              {/* Member Header */}
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => handleTogglePaidStatus(member.memberId)}
-                    disabled={isPayer}
-                    className={`shrink-0 transition-colors ${
-                      isPayer
-                        ? 'cursor-default'
-                        : 'text-slate-400 hover:text-indigo-600'
-                    }`}
-                    title={
-                      isPayer
-                        ? 'Status Payer'
-                        : isPaid
-                        ? 'Tandai belum bayar'
-                        : 'Tandai sudah lunas'
-                    }
-                  >
-                    {isPaid ? (
-                      <CheckCircle2
-                        className={`w-6 h-6 ${
-                          isPayer
-                            ? 'text-emerald-600 fill-emerald-100'
-                            : 'text-emerald-600'
-                        }`}
-                      />
-                    ) : (
-                      <Circle className="w-6 h-6 text-slate-300 hover:text-indigo-500" />
-                    )}
-                  </button>
-
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: member.color }}
-                      />
-                      <h3 className="font-bold text-slate-900 text-base truncate">
-                        {member.memberName}
-                      </h3>
-                      {isPayer ? (
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1 shadow-2xs">
-                          <Crown className="w-2.5 h-2.5 fill-amber-500 text-amber-600" />
-                          Payer
-                        </span>
-                      ) : isPaid ? (
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          Lunas
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                          Belum Bayar
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
-                      <span>{member.receiptBreakdowns.length} struk</span>
-                      {member.totalDiscount > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDiscountModal(member.memberId)}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold transition-colors cursor-pointer"
-                          title={`Total diskon: -${formatCurrency(member.totalDiscount, session.currency)}${
-                            (member.globalDiscountShare || 0) > 0
-                              ? ` (termasuk diskon total semua bill -${formatCurrency(member.globalDiscountShare || 0, session.currency)})`
-                              : ''
-                          }`}
-                        >
-                          <Tag className="w-2.5 h-2.5 text-emerald-600" />
-                          <span>Diskon: -{formatCurrency(member.totalDiscount, session.currency)}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDiscountModal(member.memberId)}
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                          title="Tambah diskon / voucher khusus untuk anggota ini"
-                        >
-                          <Tag className="w-2.5 h-2.5" />
-                          <span>+ Diskon</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <div className="text-lg font-black text-slate-900">
-                    {formatCurrency(member.finalTotal, session.currency)}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleExpand(member.memberId)}
-                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 inline-flex items-center gap-0.5 mt-0.5"
-                  >
-                    <span>{isExpanded ? 'Tutup rincian' : 'Lihat rincian'}</span>
-                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-                </div>
               </div>
-
-              {/* Action Buttons: Show QRIS & Share PNG/WA + Set Payer if not */}
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                {!isPayer && (
-                  <button
-                    type="button"
-                    onClick={() => handleSetPayer(member.memberId)}
-                    className="py-2 px-2.5 bg-amber-50 hover:bg-amber-100 active:bg-amber-200 text-amber-900 text-xs font-bold rounded-xl border border-amber-200 transition-colors flex items-center justify-center gap-1 shrink-0"
-                    title="Jadikan member ini sebagai Payer"
-                  >
-                    <Crown className="w-3.5 h-3.5 text-amber-600" />
-                    <span className="hidden sm:inline">Set Payer</span>
-                  </button>
-                )}
-
-                {sessionPaymentMethods.hasQris && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!sessionPaymentMethods.includeQris) {
-                        onUpdateSession({ ...session, includeQris: true, updatedAt: Date.now() });
-                      }
-                      setSelectedMemberForQris(member);
-                    }}
-                    className="py-2 px-3 bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-indigo-700 text-xs font-bold rounded-xl border border-indigo-200 transition-colors flex items-center justify-center gap-1.5"
-                    title="Lihat QRIS personal"
-                  >
-                    <QrCode className="w-4 h-4 text-indigo-600" />
-                    <span>QRIS</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedMemberForShare(member)}
-                  className="flex-1 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5"
-                >
-                  <Share2 className="w-4 h-4" />
-                  <span>Kirim Tagihan (PNG / WA)</span>
-                </button>
-              </div>
-
-              {/* Expanded Breakdown per Receipt */}
-              {isExpanded && (
-                <div className="pt-3 border-t border-slate-200/80 space-y-3 bg-slate-50 -mx-4 -mb-4 p-4 rounded-b-2xl">
-                  {member.receiptBreakdowns.map((b) => (
-                    <div key={b.receiptId} className="space-y-1 text-xs">
-                      <div className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">
-                        {b.receiptName || b.merchantName}
-                      </div>
-
-                      <div className="space-y-1 pl-2 border-l-2 border-slate-200">
-                        {b.items.map((i) => {
-                          const qtyText = formatMemberQuantity(
-                            i.memberQuantity ?? ((i.portions / (i.totalPortions || 1)) * (i.quantity || 1))
-                          );
-                          const hasItemDiscounts = Boolean(i.discountEntries && i.discountEntries.length > 0);
-                          if (!hasItemDiscounts) {
-                            return (
-                              <div key={i.itemId} className="flex justify-between text-slate-700">
-                                <span>
-                                  <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                                  {i.itemName}
-                                </span>
-                                <span className="font-semibold">
-                                  {formatCurrency(i.amount, session.currency)}
-                                </span>
-                              </div>
-                            );
-                          }
-                          const grossDisp = i.grossAmount ?? i.amount;
-                          return (
-                            <div key={i.itemId} className="space-y-0.5 py-0.5 text-slate-700">
-                              <div className="flex justify-between">
-                                <span>
-                                  <span className="font-bold text-slate-900 mr-1.5">{qtyText}</span>
-                                  {i.itemName}
-                                </span>
-                                <span className="font-medium text-slate-500">
-                                  {formatCurrency(grossDisp, session.currency)}
-                                </span>
-                              </div>
-                              <div className="pl-3 space-y-0.5 text-[11px]">
-                                {i.discountEntries!.map((de, dIdx) => (
-                                  <div key={`${i.itemId}_disc_${dIdx}`} className="flex justify-between text-emerald-700">
-                                    <span>{de.name}</span>
-                                    <span className="font-medium">−{formatCurrency(de.amount, session.currency)}</span>
-                                  </div>
-                                ))}
-                                <div className="flex justify-between text-slate-900 font-semibold">
-                                  <span>Harga setelah diskon</span>
-                                  <span>{formatCurrency(i.amount, session.currency)}</span>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {b.taxShare > 0 && (
-                          <div className="flex justify-between text-slate-500">
-                            <span>Pajak</span>
-                            <span>{formatCurrency(b.taxShare, session.currency)}</span>
-                          </div>
-                        )}
-
-                        {b.serviceShare > 0 && (
-                          <div className="flex justify-between text-slate-500">
-                            <span>Layanan</span>
-                            <span>{formatCurrency(b.serviceShare, session.currency)}</span>
-                          </div>
-                        )}
-
-                        {b.discountShare > 0 && (
-                          <div className="flex justify-between items-center text-emerald-700 bg-emerald-50/70 px-2 py-0.5 rounded text-xs">
-                            <span className="flex items-center gap-1">
-                              <span>Porsi Diskon Struk</span>
-                              <span className="text-[10px] text-emerald-600 font-semibold">(Proporsional)</span>
-                            </span>
-                            <span className="font-bold">-{formatCurrency(b.discountShare, session.currency)}</span>
-                          </div>
-                        )}
-
-                        {b.personalDiscount && b.personalDiscount > 0 ? (
-                          <div className="flex justify-between items-center text-rose-700 bg-rose-50/70 px-2 py-0.5 rounded text-xs font-medium">
-                            <span>Diskon Pribadi ({member.memberName})</span>
-                            <span className="font-bold">-{formatCurrency(b.personalDiscount, session.currency)}</span>
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
-                  {(member.globalDiscountShare || 0) > 0 && (
-                    <div className="pt-2 border-t border-slate-200 space-y-1 text-xs">
-                      {member.preGlobalTotal !== undefined && (
-                        <div className="flex justify-between text-slate-500">
-                          <span>Subtotal Sebelum Diskon Total</span>
-                          <span className="font-semibold">
-                            {formatCurrency(member.preGlobalTotal, session.currency)}
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex justify-between items-center text-rose-700 bg-rose-50/80 border border-rose-200/70 px-2.5 py-1 rounded-lg">
-                        <span className="font-semibold">
-                          Diskon Total Semua Bill ({member.memberName})
-                        </span>
-                        <span className="font-bold">
-                          -{formatCurrency(member.globalDiscountShare || 0, session.currency)}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      {memberBills.length > visibleMemberCount && (
-        <button
-          type="button"
-          onClick={() => setVisibleMemberCount((c) => c + 20)}
-          className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors shadow-2xs"
-        >
-          Tampilkan lebih banyak ({memberBills.length - visibleMemberCount} anggota lagi)
-        </button>
-      )}
+            </section>
+          )}
+        </div>
       </div>
 
       {/* Floating Modal for QRIS */}
@@ -1533,30 +1265,17 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
         </Suspense>
       )}
 
-      {/* Sticky Bottom Actions */}
-      <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
-        <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onEditReceipts}
-            className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors flex items-center gap-1.5"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Kembali ke Struk</span>
+      <BottomBar>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => setShowPaymentHubModal(true)} className={barPrimaryClass}>
+            <Link2 className="w-5 h-5" />
+            <span>{session.paymentHub?.shareToken ? 'Kelola link' : 'Buat link'}</span>
           </button>
-
-          <button
-            id="billing-start-new-btn"
-            type="button"
-            onClick={onNewSplit}
-            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-xs sm:text-sm rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4 text-white" />
-            <span>Mulai Sesi Baru</span>
+          <button type="button" onClick={() => setShowPaymentMethodsModal(true)} className={barSecondaryClass}>
+            Rekening
           </button>
         </div>
-      </div>
+      </BottomBar>
     </div>
   );
 };
-

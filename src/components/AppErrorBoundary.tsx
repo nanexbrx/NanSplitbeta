@@ -76,14 +76,14 @@ export class AppErrorBoundary extends React.Component<
 
     if (compact) {
       return (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 sm:p-5 space-y-3 text-rose-950">
+        <div className="bg-danger-soft border border-danger-line rounded-2xl p-4 sm:p-5 space-y-3 text-danger">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <AlertCircle className="w-5 h-5 text-danger shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
-              <h3 className="text-xs font-extrabold text-rose-950">{title}</h3>
-              <p className="text-xs text-rose-800 leading-relaxed">{description}</p>
+              <h3 className="text-xs font-extrabold text-danger">{title}</h3>
+              <p className="text-xs text-danger leading-relaxed">{description}</p>
               {this.state.errorMessage && (
-                <p className="text-[11px] font-mono text-rose-700/90 break-words bg-white/70 border border-rose-200/80 rounded-lg px-2.5 py-1.5 mt-1">
+                <p className="text-xs text-danger break-words bg-white/70 border border-danger-line rounded-lg px-2.5 py-1.5 mt-1">
                   {this.state.errorMessage}
                 </p>
               )}
@@ -93,7 +93,7 @@ export class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleRetry}
-              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition-colors inline-flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-danger-strong hover:bg-danger-strong text-white text-xs font-bold rounded-full transition-colors inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Coba Lagi</span>
@@ -105,7 +105,7 @@ export class AppErrorBoundary extends React.Component<
                   this.handleRetry();
                   onResetAction();
                 }}
-                className="px-3 py-1.5 bg-white border border-rose-200 hover:bg-rose-100 text-rose-900 text-xs font-semibold rounded-xl transition-colors"
+                className="px-3 py-1.5 bg-surface border border-danger-line hover:bg-danger-soft text-danger text-xs font-semibold rounded-xl transition-colors"
               >
                 {resetActionLabel}
               </button>
@@ -116,16 +116,16 @@ export class AppErrorBoundary extends React.Component<
     }
 
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 max-w-md w-full text-center space-y-4 shadow-sm">
-          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mx-auto">
+      <div className="min-h-screen bg-base flex items-center justify-center p-4">
+        <div className="bg-surface rounded-2xl p-6 sm:p-8 max-w-md w-full text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-danger-soft text-danger border border-danger-line flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-lg font-extrabold text-slate-900">{title}</h1>
-            <p className="text-xs text-slate-600 leading-relaxed">{description}</p>
+            <h1 className="text-lg font-extrabold text-ink">{title}</h1>
+            <p className="text-xs text-ink-soft leading-relaxed">{description}</p>
             {this.state.errorMessage && (
-              <p className="text-[11px] font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 break-words text-left">
+              <p className="text-xs text-danger bg-danger-soft border border-danger-line rounded-xl px-3 py-2 break-words text-left">
                 {this.state.errorMessage}
               </p>
             )}
@@ -134,7 +134,7 @@ export class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleRetry}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors inline-flex items-center gap-1.5"
+              className="px-4 py-2 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Coba Lagi</span>
@@ -142,7 +142,7 @@ export class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors"
+              className="px-4 py-2 bg-raised-2 hover:bg-raised-2 text-white text-xs font-bold rounded-xl transition-colors"
             >
               Muat Ulang Halaman
             </button>
@@ -153,7 +153,7 @@ export class AppErrorBoundary extends React.Component<
                   this.handleRetry();
                   onResetAction();
                 }}
-                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+                className="px-4 py-2 bg-surface hover:bg-raised text-ink-soft text-xs font-semibold rounded-xl transition-colors"
               >
                 {resetActionLabel}
               </button>

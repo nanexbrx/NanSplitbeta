@@ -186,15 +186,15 @@ export function resolvePayerQrisSelectionCatalog(
 const MATCH_STATE_BADGE: Record<FieldMatchState, { label: string; className: string }> = {
   MATCH: {
     label: 'MATCH',
-    className: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+    className: 'bg-success-soft text-success border border-success-line',
   },
   MISMATCH: {
     label: 'MISMATCH',
-    className: 'bg-rose-100 text-rose-800 border border-rose-200',
+    className: 'bg-danger-soft text-danger border border-danger-line',
   },
   'NOT AVAILABLE': {
     label: 'NOT AVAILABLE',
-    className: 'bg-slate-100 text-slate-600 border border-slate-200',
+    className: 'bg-raised text-ink-soft',
   },
 };
 
@@ -999,19 +999,19 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
     return (
       <article
         key={proof.proofId}
-        className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3"
+        className="p-4 rounded-2xl bg-surface space-y-3"
       >
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-extrabold text-sm text-slate-900">{proof.memberName}</span>
+              <span className="font-extrabold text-sm text-ink">{proof.memberName}</span>
               <span
-                className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
+                className={`text-xs font-extrabold px-2 py-0.5 rounded ${
                   proof.status === 'approved'
-                    ? 'bg-emerald-100 text-emerald-800'
+                    ? 'bg-success-soft text-success'
                     : proof.status === 'rejected'
-                      ? 'bg-rose-100 text-rose-800'
-                      : 'bg-amber-100 text-amber-900'
+                      ? 'bg-danger-soft text-danger'
+                      : 'bg-warn-soft text-warn'
                 }`}
               >
                 {proof.status === 'approved'
@@ -1021,34 +1021,34 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                     : 'Menunggu Review'}
               </span>
               <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                className={`text-xs font-bold px-2 py-0.5 rounded ${
                   isMemberPaid
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-slate-50 text-slate-600 border border-slate-200'
+                    ? 'bg-success-soft text-success border border-success-line'
+                    : 'bg-raised text-ink-soft'
                 }`}
               >
                 Tagihan: {isMemberPaid ? 'LUNAS' : 'Belum Bayar'}
               </span>
             </div>
-            <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap tabular-nums">
+            <div className="text-xs text-muted flex items-center gap-1.5 flex-wrap tabular-nums">
               <span>Diunggah: {formatDateTimeShort(proof.submittedAt)}</span>
               <span aria-hidden="true">·</span>
               <span>{Math.round((proof.sizeBytes || 0) / 1024)} KB</span>
               <span aria-hidden="true">·</span>
               <span>
                 Tagihan:{' '}
-                <strong className="font-mono text-slate-800">
+                <strong className=" text-ink">
                   {formatCurrency(expectedAmount, currency)}
                 </strong>
               </span>
             </div>
             {proof.senderNote && (
-              <div className="text-[11px] text-slate-600">
-                Catatan Pengirim: <span className="font-medium text-slate-800">"{proof.senderNote}"</span>
+              <div className="text-xs text-ink-soft">
+                Catatan Pengirim: <span className="font-medium text-ink">"{proof.senderNote}"</span>
               </div>
             )}
             {proof.reviewNote && (
-              <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+              <div className="text-xs text-ink-soft bg-raised rounded-lg px-2.5 py-1.5">
                 <strong>Catatan Verifikasi:</strong> {proof.reviewNote}
               </div>
             )}
@@ -1074,8 +1074,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         />
 
         {duplicateHashSiblings.length > 0 && (
-          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2">
-            <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs flex items-start gap-2">
+            <ShieldAlert className="w-4 h-4 text-danger shrink-0 mt-0.5" />
             <span>
               <strong>Duplikat Gambar (SHA-256):</strong> File identik juga ditemukan pada{' '}
               {duplicateHashSiblings.map((d) => d.memberName).join(', ')}.
@@ -1088,21 +1088,21 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           <div
             className={`p-3.5 rounded-xl border space-y-2.5 text-xs ${
               riskLevel === 'high'
-                ? 'bg-rose-50/70 border-rose-200'
+                ? 'bg-danger-soft border-danger-line'
                 : riskLevel === 'medium'
-                  ? 'bg-amber-50/70 border-amber-200'
-                  : 'bg-emerald-50/70 border-emerald-200'
+                  ? 'bg-warn-soft border-warn-line'
+                  : 'bg-success-soft border-success-line'
             }`}
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
                 <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-white font-extrabold text-[11px] ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-white font-extrabold text-xs ${
                     riskLevel === 'high'
-                      ? 'bg-rose-600'
+                      ? 'bg-danger-strong'
                       : riskLevel === 'medium'
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-600'
+                        ? 'bg-warn-strong'
+                        : 'bg-success-strong'
                   }`}
                 >
                   {riskLevel === 'high' ? (
@@ -1118,7 +1118,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         : 'Risiko Rendah'}
                   </span>
                 </span>
-                <span className="text-[11px] font-bold text-slate-700 tabular-nums">
+                <span className="text-xs font-bold text-ink-soft tabular-nums">
                   Skor Risiko: {report.riskScore}% · OCR: {report.confidenceScore}%
                 </span>
               </div>
@@ -1128,7 +1128,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   type="button"
                   disabled={isAiBusy}
                   onClick={() => handleRunAiForProof(proof, expectedAmount)}
-                  className="min-h-[34px] px-2 text-[11px] font-bold text-indigo-700 hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-11 px-2 text-xs font-bold text-brand-ink hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3 h-3 ${isAiBusy ? 'animate-spin' : ''}`} />
                   <span>Analisa Ulang AI</span>
@@ -1141,7 +1141,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       [proof.proofId]: !prev[proof.proofId],
                     }))
                   }
-                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-11 px-2.5 py-1 rounded-lg bg-surface text-xs font-bold text-ink-soft inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span>{reportExpanded ? 'Ringkas' : 'Detail AI'}</span>
                   {reportExpanded ? (
@@ -1154,43 +1154,43 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             </div>
 
             {/* Extracted Transaction Fields Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white/95 border border-slate-200/90 rounded-xl p-2.5 text-[11px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-base/90 border border-line rounded-xl p-2.5 text-xs">
               <div>
-                <span className="text-slate-400 block">Nominal Terdeteksi</span>
-                <strong className="font-mono text-slate-900 tabular-nums">
+                <span className="text-muted block">Nominal Terdeteksi</span>
+                <strong className=" text-ink tabular-nums">
                   {detectedNominal != null
                     ? formatCurrency(detectedNominal, report.extracted.currency || currency)
                     : 'Tidak terbaca'}
                 </strong>
               </div>
               <div>
-                <span className="text-slate-400 block">Nama Pengirim</span>
-                <strong className="text-slate-900 break-words">
+                <span className="text-muted block">Nama Pengirim</span>
+                <strong className="text-ink break-words">
                   {detectedSender || 'Tidak tercantum'}
                 </strong>
               </div>
               <div>
-                <span className="text-slate-400 block">Rekening / Merchant Tujuan</span>
-                <strong className="text-slate-900 break-words">
+                <span className="text-muted block">Rekening / Merchant Tujuan</span>
+                <strong className="text-ink break-words">
                   {detectedDest || 'Tidak tercantum'}
                 </strong>
               </div>
               <div>
-                <span className="text-slate-400 block">Referensi Transaksi</span>
-                <strong className="font-mono text-slate-900 break-all">
+                <span className="text-muted block">Referensi Transaksi</span>
+                <strong className=" text-ink break-all">
                   {detectedRef || 'Tidak tercantum'}
                 </strong>
               </div>
               <div className="sm:col-span-2">
-                <span className="text-slate-400 block">Waktu Transaksi Terdeteksi</span>
-                <strong className="text-slate-900 tabular-nums">
+                <span className="text-muted block">Waktu Transaksi Terdeteksi</span>
+                <strong className="text-ink tabular-nums">
                   {detectedTxTime || 'Tidak tercantum'}
                 </strong>
               </div>
             </div>
 
             {report.decisionReason && (
-              <div className="bg-white/90 rounded-lg px-2.5 py-1.5 border border-slate-200/80 text-[11px] text-slate-800">
+              <div className="bg-base/90 rounded-lg px-2.5 py-1.5 border border-line text-xs text-ink">
                 <strong>Ringkasan AI:</strong> {report.decisionReason}
               </div>
             )}
@@ -1199,7 +1199,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               <div className="space-y-2 pt-1">
                 {fieldEvaluations.length > 0 && (
                   <div className="space-y-1">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
+                    <div className="text-xs font-extrabold text-ink-soft">
                       Indikator Kecocokan AI
                     </div>
                     {fieldEvaluations.map((ev, idx) => {
@@ -1207,14 +1207,14 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       return (
                         <div
                           key={`${ev.field}_${idx}`}
-                          className="bg-white rounded-lg px-2.5 py-1.5 border border-slate-200 flex items-start justify-between gap-2 text-[11px]"
+                          className="bg-surface rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900">{ev.label}</div>
-                            <div className="text-slate-600">{ev.detail}</div>
+                            <div className="font-bold text-ink">{ev.label}</div>
+                            <div className="text-ink-soft">{ev.detail}</div>
                           </div>
                           <span
-                            className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
+                            className={`text-xs font-extrabold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
                           >
                             {badge.label}
                           </span>
@@ -1226,19 +1226,19 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
                 {report.suspiciousIndicators.length > 0 && (
                   <div className="space-y-1">
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                    <div className="text-xs font-extrabold text-danger">
                       Indikator Risiko AI ({report.suspiciousIndicators.length})
                     </div>
                     {report.suspiciousIndicators.map((ind, idx) => (
                       <div
                         key={idx}
-                        className="bg-white rounded-lg p-2 border border-rose-200 text-[11px]"
+                        className="bg-surface rounded-lg p-2 border border-danger-line text-xs"
                       >
-                        <span className="font-bold text-rose-800 mr-1.5">
+                        <span className="font-bold text-danger mr-1.5">
                           [{INDICATOR_CATEGORY_LABELS[ind.category]}]
                         </span>
-                        <span className="font-bold text-slate-900">{ind.title}:</span>{' '}
-                        <span className="text-slate-600">{ind.explanation}</span>
+                        <span className="font-bold text-ink">{ind.title}:</span>{' '}
+                        <span className="text-ink-soft">{ind.explanation}</span>
                       </div>
                     ))}
                   </div>
@@ -1254,7 +1254,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           [proof.proofId]: !prev[proof.proofId],
                         }))
                       }
-                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1.5 bg-surface rounded-lg text-xs font-bold text-ink-soft inline-flex items-center gap-1 cursor-pointer"
                     >
                       <FileText className="w-3 h-3" />
                       <span>{ocrExpanded ? 'Sembunyikan Teks OCR' : 'Lihat Teks OCR'}</span>
@@ -1269,7 +1269,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           [proof.proofId]: !prev[proof.proofId],
                         }))
                       }
-                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1.5 bg-surface rounded-lg text-xs font-bold text-ink-soft inline-flex items-center gap-1 cursor-pointer"
                     >
                       <History className="w-3 h-3" />
                       <span>Riwayat Analisis ({report.analysisHistory.length})</span>
@@ -1278,19 +1278,19 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 </div>
 
                 {ocrExpanded && report.extracted.rawExtractedText && (
-                  <pre className="bg-slate-900 text-slate-100 rounded-lg p-2.5 text-[10px] font-mono whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
+                  <pre className="bg-raised-2 text-ink rounded-lg p-2.5 text-xs whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
                     {report.extracted.rawExtractedText}
                   </pre>
                 )}
 
                 {historyExpanded && report.analysisHistory && (
-                  <div className="bg-white rounded-lg p-2 border border-slate-200 space-y-1 text-[10px]">
+                  <div className="bg-surface rounded-lg p-2 space-y-1 text-xs">
                     {report.analysisHistory.map((h, idx) => (
                       <div key={idx} className="flex items-center justify-between gap-2">
-                        <span className="text-slate-600 tabular-nums">
+                        <span className="text-ink-soft tabular-nums">
                           {new Date(h.analyzedAt).toLocaleString('id-ID')} · {h.trigger}
                         </span>
-                        <span className="font-bold text-slate-900 tabular-nums">
+                        <span className="font-bold text-ink tabular-nums">
                           {h.riskLevel.toUpperCase()} ({h.riskScore}%)
                         </span>
                       </div>
@@ -1301,8 +1301,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             )}
           </div>
         ) : proof.aiHintStatus === 'available' && proof.aiHint ? (
-          <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs flex items-center justify-between gap-2 flex-wrap">
-            <div className="text-indigo-950 space-y-0.5">
+          <div className="p-3 rounded-xl bg-brand-soft border border-brand-line text-xs flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-brand-ink space-y-0.5">
               <div>
                 <strong>Ringkasan AI:</strong>{' '}
                 {proof.aiHint.detectedAmount != null
@@ -1311,18 +1311,18 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 {proof.aiHint.detectedBankOrWallet ? `(${proof.aiHint.detectedBankOrWallet})` : ''}
               </div>
               {proof.aiHint.detectedSender && (
-                <div className="text-[11px] text-indigo-900">
+                <div className="text-xs text-brand-ink">
                   Pengirim: {proof.aiHint.detectedSender}
                   {proof.aiHint.detectedTimestamp ? ` · Waktu: ${proof.aiHint.detectedTimestamp}` : ''}
                 </div>
               )}
-              {proof.aiHint.notes && <div className="text-[11px]">{proof.aiHint.notes}</div>}
+              {proof.aiHint.notes && <div className="text-xs">{proof.aiHint.notes}</div>}
             </div>
             <button
               type="button"
               disabled={isAiBusy}
               onClick={() => handleRunAiForProof(proof, expectedAmount)}
-              className="min-h-[38px] px-3 py-1.5 bg-white border border-indigo-200 text-indigo-700 font-bold text-[11px] rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-11 px-3 py-1.5 bg-surface border border-brand-line text-brand-ink font-bold text-xs rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               {isAiBusy ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1345,41 +1345,41 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               <div
                 className={`p-3 rounded-xl border flex items-center justify-between gap-2 flex-wrap text-xs ${
                   isRetryingAuto
-                    ? 'bg-amber-50/80 border-amber-200'
+                    ? 'bg-warn-soft border-warn-line'
                     : isAnalyzingNow
-                      ? 'bg-indigo-50/70 border-indigo-200'
+                      ? 'bg-brand-soft border-brand-line'
                       : isPendingReanalysis
-                        ? 'bg-amber-50/70 border-amber-200'
-                        : 'bg-slate-50 border-slate-200'
+                        ? 'bg-warn-soft border-warn-line'
+                        : 'bg-raised'
                 }`}
               >
-                <span className="text-slate-700 flex items-center gap-1.5 min-w-0">
+                <span className="text-ink-soft flex items-center gap-1.5 min-w-0">
                   {isRetryingAuto ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
-                      <span className="font-semibold text-amber-950">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-warn shrink-0" />
+                      <span className="font-semibold text-warn">
                         Layanan AI sedang sibuk, mencoba kembali otomatis...
                         {proof.aiRetryCount ? ` (Percobaan ${proof.aiRetryCount}/3)` : ''}
                       </span>
                     </>
                   ) : isAnalyzingNow ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
-                      <span className="font-semibold text-indigo-950">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-ink shrink-0" />
+                      <span className="font-semibold text-brand-ink">
                         Menganalisis bukti pembayaran...
                       </span>
                     </>
                   ) : isPendingReanalysis ? (
                     <>
-                      <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span className="break-words text-amber-950">
+                      <Clock className="w-3.5 h-3.5 text-warn shrink-0" />
+                      <span className="break-words text-warn">
                         <strong>Menunggu analisis ulang</strong>
                         {proof.aiLastError ? ` — ${proof.aiLastError}` : ''}
                       </span>
                     </>
                   ) : (
                     <>
-                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <Clock className="w-3.5 h-3.5 text-muted shrink-0" />
                       <span>Analisis AI belum dijalankan untuk bukti ini.</span>
                     </>
                   )}
@@ -1388,7 +1388,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   type="button"
                   disabled={isAnalyzingNow || isRetryingAuto}
                   onClick={() => handleRunAiForProof(proof, expectedAmount)}
-                  className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 font-bold text-[11px] rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-11 px-3 py-1.5 bg-surface hover:bg-brand-soft border border-brand-line text-brand-ink font-bold text-xs rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-3 h-3" />
                   <span>
@@ -1401,7 +1401,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         )}
 
         {/* Manual Payer Verification Decision */}
-        <div className="space-y-2 pt-2 border-t border-slate-100">
+        <div className="space-y-2 pt-2 border-t border-line">
           <input
             type="text"
             maxLength={300}
@@ -1410,7 +1410,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               setRejectNotes((prev) => ({ ...prev, [proof.proofId]: e.target.value }))
             }
             placeholder="Tulis alasan penolakan atau catatan verifikasi (opsional)..."
-            className="w-full min-h-[40px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            className="w-full min-h-11 bg-raised border border-line rounded-xl px-3 py-2 text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
           />
 
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1419,10 +1419,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 type="button"
                 disabled={Boolean(busyKey)}
                 onClick={() => handleReviewProof(proof, 'approved', false)}
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
                   proof.status === 'approved'
-                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                    : 'bg-white hover:bg-emerald-50 text-emerald-800 border-emerald-200'
+                    ? 'bg-success-soft text-success border-success-line'
+                    : 'bg-surface hover:bg-success-soft text-success border-success-line'
                 }`}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1434,7 +1434,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   type="button"
                   disabled={Boolean(busyKey)}
                   onClick={() => handleReviewProof(proof, 'approved', true)}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-11 px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-success-strong hover:bg-success-strong text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   {busyKey === `rev_${proof.proofId}_approved_lunas` ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1450,10 +1450,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               type="button"
               disabled={Boolean(busyKey)}
               onClick={() => handleReviewProof(proof, 'rejected', false)}
-              className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+              className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
                 proof.status === 'rejected'
-                  ? 'bg-rose-600 text-white border-rose-600'
-                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200'
+                  ? 'bg-danger-strong text-white border-danger-line'
+                  : 'bg-danger-soft hover:bg-danger-soft text-danger border-danger-line'
               }`}
             >
               <XCircle className="w-3.5 h-3.5" />
@@ -1468,24 +1468,24 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   return (
     <div className="space-y-5">
       {/* A. Operational Administrative Header Strip */}
-      <section className="rounded-2xl bg-slate-900 text-white p-5 sm:p-6 shadow-xs space-y-4">
+      <section className="rounded-2xl bg-raised-2 text-white p-5 sm:p-6 space-y-4">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[11px] font-black tracking-wide whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-warn-strong text-ink text-xs font-black whitespace-nowrap shrink-0">
                 <Crown className="w-3.5 h-3.5" />
                 <span>MODE PAYER</span>
               </span>
-              <span className="text-xs font-semibold text-slate-300">
+              <span className="text-xs font-semibold text-muted">
                 Payment Management
               </span>
               {isHubClosed ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 border border-rose-400/30 text-[10px] font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-danger-strong text-danger border border-danger-line text-xs font-bold">
                   <Lock className="w-3 h-3" />
                   <span>Sesi Ditutup</span>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[10px] font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-strong text-success border border-success-line text-xs font-bold">
                   <span>Sesi Aktif</span>
                 </span>
               )}
@@ -1495,7 +1495,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               {hub.sessionName}
             </h1>
 
-            <div className="flex items-center gap-2 flex-wrap text-xs text-slate-300 tabular-nums">
+            <div className="flex items-center gap-2 flex-wrap text-xs text-muted tabular-nums">
               <span>{hub.date}</span>
               <span aria-hidden="true">·</span>
               <span>{metrics.totalCount} anggota</span>
@@ -1512,7 +1512,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             <button
               type="button"
               onClick={onOpenMethodsModal}
-              className="min-h-[44px] px-3.5 py-2 bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[44px] px-3.5 py-2 bg-brand hover:bg-brand text-white text-xs font-extrabold rounded-full inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>Kelola QRIS &amp; Rekening</span>
@@ -1521,13 +1521,13 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             <button
               type="button"
               onClick={onCopyMemberLink}
-              className="min-h-[44px] px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[44px] px-3.5 py-2 bg-raised-2 hover:bg-raised-2 border border-line text-ink text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               title="Salin Member Link aman untuk anggota tanpa akses Payer"
             >
               {copiedMemberLink ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <Check className="w-3.5 h-3.5 text-success" />
               ) : (
-                <Share2 className="w-3.5 h-3.5 text-indigo-300" />
+                <Share2 className="w-3.5 h-3.5 text-on-card" />
               )}
               <span>{copiedMemberLink ? 'Link Anggota Disalin' : 'Salin Link Anggota'}</span>
             </button>
@@ -1535,25 +1535,25 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         </div>
 
         {/* Collection Progress + Read-Only Integrity Note */}
-        <div className="pt-3 border-t border-slate-800 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-300 tabular-nums">
+        <div className="pt-3 border-t border-line space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted tabular-nums">
             <span>
               Progres Pelunasan:{' '}
               <strong className="text-white">
                 {metrics.paidCount} dari {metrics.totalCount} anggota LUNAS ({metrics.completionPct}%)
               </strong>
             </span>
-            <span className="font-mono font-bold text-emerald-300">
+            <span className=" font-bold text-success">
               {formatCurrency(metrics.paidSum, currency)} / {formatCurrency(metrics.totalBill, currency)}
             </span>
           </div>
-          <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+          <div className="w-full h-2 rounded-full bg-raised-2 overflow-hidden">
             <div
-              className="h-full bg-emerald-400 transition-all duration-300"
+              className="h-full bg-success-strong transition-all duration-300"
               style={{ width: `${metrics.completionPct}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-400 leading-relaxed">
+          <p className="text-xs text-muted leading-relaxed">
             Perhitungan Bill, item struk, diskon, pajak, dan service charge dari NanSplit terkunci read-only untuk menjaga integritas nominal tagihan.
           </p>
         </div>
@@ -1562,42 +1562,42 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       {/* B. Real-Time Payment Administration Metrics (6 Live Cards) */}
       <section aria-label="Ringkasan pembayaran real-time" className="space-y-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div className="bg-white border border-slate-200 rounded-2xl p-3.5">
-            <div className="text-[11px] font-semibold text-slate-500">Total Tagihan</div>
-            <div className="text-lg font-black font-mono tabular-nums text-slate-900 mt-0.5">
+          <div className="bg-surface rounded-2xl p-3.5">
+            <div className="text-xs font-semibold text-muted">Total Tagihan</div>
+            <div className="text-lg font-black tabular-nums text-ink mt-0.5">
               {formatCurrency(metrics.totalBill, currency)}
             </div>
           </div>
-          <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5">
-            <div className="text-[11px] font-semibold text-emerald-800">Sudah Diterima</div>
-            <div className="text-lg font-black font-mono tabular-nums text-emerald-900 mt-0.5">
+          <div className="bg-success-soft border border-success-line rounded-2xl p-3.5">
+            <div className="text-xs font-semibold text-success">Sudah Diterima</div>
+            <div className="text-lg font-black tabular-nums text-success mt-0.5">
               {formatCurrency(metrics.paidSum, currency)}
             </div>
           </div>
-          <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-3.5">
-            <div className="text-[11px] font-semibold text-rose-800">Masih Tertunda</div>
-            <div className="text-lg font-black font-mono tabular-nums text-rose-900 mt-0.5">
+          <div className="bg-danger-soft border border-danger-line rounded-2xl p-3.5">
+            <div className="text-xs font-semibold text-danger">Masih Tertunda</div>
+            <div className="text-lg font-black tabular-nums text-danger mt-0.5">
               {formatCurrency(metrics.unpaidSum, currency)}
             </div>
           </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <div className="bg-white border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] font-semibold text-slate-500">Anggota LUNAS</div>
-            <div className="text-base sm:text-lg font-black font-mono tabular-nums text-emerald-700 mt-0.5">
+          <div className="bg-surface rounded-xl p-3">
+            <div className="text-xs font-semibold text-muted">Anggota LUNAS</div>
+            <div className="text-base sm:text-lg font-black tabular-nums text-success mt-0.5">
               {metrics.paidCount}
             </div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] font-semibold text-slate-500">Menunggu Verifikasi</div>
-            <div className="text-base sm:text-lg font-black font-mono tabular-nums text-amber-600 mt-0.5">
+          <div className="bg-surface rounded-xl p-3">
+            <div className="text-xs font-semibold text-muted">Menunggu Verifikasi</div>
+            <div className="text-base sm:text-lg font-black tabular-nums text-warn mt-0.5">
               {metrics.awaitingVerificationCount}
             </div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] font-semibold text-slate-500">Belum Membayar</div>
-            <div className="text-base sm:text-lg font-black font-mono tabular-nums text-rose-600 mt-0.5">
+          <div className="bg-surface rounded-xl p-3">
+            <div className="text-xs font-semibold text-muted">Belum Membayar</div>
+            <div className="text-base sm:text-lg font-black tabular-nums text-danger mt-0.5">
               {metrics.notYetPaidCount}
             </div>
           </div>
@@ -1605,14 +1605,14 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       </section>
 
       {payerAccess.warning && (
-        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        <div className="p-3 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-warn shrink-0 mt-0.5" />
           <span>{payerAccess.warning}</span>
         </div>
       )}
 
       {actionError && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start justify-between gap-2">
+        <div className="p-3 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-medium flex items-start justify-between gap-2">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{actionError}</span>
@@ -1620,7 +1620,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="text-rose-700 font-bold cursor-pointer shrink-0"
+            className="text-danger font-bold cursor-pointer shrink-0"
           >
             Tutup
           </button>
@@ -1628,7 +1628,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       )}
 
       {actionSuccess && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+        <div className="p-3 rounded-xl bg-success-soft border border-success-line text-success text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{actionSuccess}</span>
         </div>
@@ -1637,15 +1637,15 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       {/* Workspace Navigation Tabs */}
       <nav
         aria-label="Navigasi Payment Management"
-        className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 border border-slate-200 rounded-2xl"
+        className="grid grid-cols-3 gap-1.5 p-1 bg-raised rounded-2xl"
       >
         <button
           type="button"
           onClick={() => setActiveTab('members')}
           className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'members'
-              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-surface text-ink'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
           <Users className="w-3.5 h-3.5 shrink-0" />
@@ -1657,8 +1657,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           onClick={() => setActiveTab('proofs')}
           className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'proofs'
-              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-surface text-ink'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -1672,8 +1672,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           onClick={() => setActiveTab('manage')}
           className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === 'manage'
-              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-surface text-ink'
+              : 'text-ink-soft hover:text-ink'
           }`}
         >
           <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -1683,18 +1683,18 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
       {/* TAB 1: C. Daftar Anggota + D. Detail Pembayaran Anggota */}
       {activeTab === 'members' && (
-        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+        <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              <h2 className="text-sm sm:text-base font-extrabold text-ink">
                 Daftar Anggota &amp; Status Pembayaran
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 Ketuk anggota untuk memeriksa bukti asli, analisis AI, rincian pesanan, atau ubah status pelunasan.
               </p>
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold overflow-x-auto max-w-full">
+            <div className="flex items-center gap-1 bg-raised p-1 rounded-xl text-xs font-bold overflow-x-auto max-w-full">
               {(
                 [
                   ['all', `Semua (${metrics.totalCount})`],
@@ -1707,10 +1707,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   key={key}
                   type="button"
                   onClick={() => setMemberFilter(key)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-11 px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     memberFilter === key
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-surface text-brand-ink'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   {label}
@@ -1720,11 +1720,11 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </div>
 
           {filteredMembers.length === 0 ? (
-            <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+            <div className="p-6 rounded-2xl bg-raised text-xs text-muted text-center">
               Tidak ada anggota pada kategori filter ini.
             </div>
           ) : (
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="divide-y divide-line border border-line rounded-2xl overflow-hidden">
               {filteredMembers.map((m) => {
                 const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                 const memberProofs = proofsByMember.get(m.memberId) || [];
@@ -1750,17 +1750,17 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           : 'Belum Bayar';
 
                 const statusBadgeClass = m.isPayer
-                  ? 'bg-amber-100 text-amber-900'
+                  ? 'bg-warn-soft text-warn'
                   : isPaid
-                    ? 'bg-emerald-100 text-emerald-800'
+                    ? 'bg-success-soft text-success'
                     : effectiveProofStatus === 'rejected'
-                      ? 'bg-rose-100 text-rose-800'
+                      ? 'bg-danger-soft text-danger'
                       : effectiveProofStatus === 'pending_review' || effectiveProofStatus === 'approved'
-                        ? 'bg-amber-100 text-amber-900'
-                        : 'bg-rose-50 text-rose-700 border border-rose-200';
+                        ? 'bg-warn-soft text-warn'
+                        : 'bg-danger-soft text-danger border border-danger-line';
 
                 return (
-                  <div key={m.memberId} className="bg-white">
+                  <div key={m.memberId} className="bg-surface">
                     <div
                       role="button"
                       tabIndex={0}
@@ -1784,27 +1784,27 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         }
                       }}
                       className={`p-3.5 sm:px-4 flex items-center justify-between gap-3 flex-wrap cursor-pointer transition-colors ${
-                        isExpanded ? 'bg-indigo-50/50' : 'hover:bg-slate-50/80'
+                        isExpanded ? 'bg-brand-soft' : 'hover:bg-raised'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div
                           className="w-9 h-9 rounded-xl text-white font-bold text-xs flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: m.color || '#4F46E5' }}
+                          style={{ backgroundColor: m.color || '#8A5A5E' }}
                         >
                           {(m.name || 'A').charAt(0).toUpperCase()}
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-extrabold text-slate-900 text-sm truncate">
+                            <span className="font-extrabold text-ink text-sm truncate">
                               {m.name}
                             </span>
-                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${statusBadgeClass}`}>
+                            <span className={`text-xs font-extrabold px-2 py-0.5 rounded ${statusBadgeClass}`}>
                               {statusLabel}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap tabular-nums">
-                            <span className="font-mono font-bold text-slate-800">
+                          <div className="text-xs text-muted flex items-center gap-2 flex-wrap tabular-nums">
+                            <span className=" font-bold text-ink">
                               {formatCurrency(m.finalTotal ?? 0, currency)}
                             </span>
                             <span aria-hidden="true">·</span>
@@ -1833,10 +1833,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                             onClick={() =>
                               handleToggleMemberPaid(m.memberId, isPaid ? 'unpaid' : 'manually_paid')
                             }
-                            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
+                            className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${
                               isPaid
-                                ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900'
-                                : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                ? 'bg-success-soft hover:bg-success-soft text-success'
+                                : 'bg-brand hover:bg-card text-white'
                             }`}
                           >
                             {isBusyMember ? (
@@ -1849,10 +1849,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         )}
                         <span
                           aria-hidden="true"
-                          className="w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 flex items-center justify-center"
+                          className="w-8 h-8 rounded-lg bg-surface text-muted flex items-center justify-center"
                         >
                           {isExpanded ? (
-                            <ChevronUp className="w-4 h-4 text-indigo-600" />
+                            <ChevronUp className="w-4 h-4 text-brand-ink" />
                           ) : (
                             <ChevronDown className="w-4 h-4" />
                           )}
@@ -1862,9 +1862,9 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
                     {/* D. Detail Pembayaran Anggota (Inline Expanded Drawer) */}
                     {isExpanded && (
-                      <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-200 space-y-4">
+                      <div className="p-4 sm:p-5 bg-raised border-t space-y-4">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                          <div className="text-xs font-extrabold text-brand-ink">
                             Detail Pembayaran · {m.name}
                           </div>
                           {!m.isPayer && (
@@ -1877,10 +1877,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                   isPaid ? 'unpaid' : 'manually_paid'
                                 )
                               }
-                              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                              className={`min-h-11 px-3 py-1 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                                 isPaid
-                                  ? 'bg-white border-rose-200 text-rose-700 hover:bg-rose-50'
-                                  : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                                  ? 'bg-surface border-danger-line text-danger hover:bg-danger-soft'
+                                  : 'bg-success-strong border-success-line text-white hover:bg-success-strong'
                               }`}
                             >
                               <Check className="w-3.5 h-3.5" />
@@ -1892,12 +1892,12 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         {/* Uploaded Proofs & AI Analysis for this Member */}
                         {!m.isPayer && (
                           <div className="space-y-2.5">
-                            <div className="text-xs font-bold text-slate-700">
+                            <div className="text-xs font-bold text-ink-soft">
                               Bukti Pembayaran &amp; Analisis AI ({memberProofs.length})
                             </div>
                             {loadingProofs ? (
-                              <div className="p-4 rounded-xl bg-white border border-slate-200 text-xs text-slate-500 flex items-center gap-2">
-                                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                              <div className="p-4 rounded-xl bg-surface text-xs text-muted flex items-center gap-2">
+                                <Loader2 className="w-4 h-4 animate-spin text-brand-ink" />
                                 <span>Memuat bukti transfer...</span>
                               </div>
                             ) : memberProofs.length > 0 ? (
@@ -1912,8 +1912,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                 )}
                               </div>
                             ) : refPointer ? (
-                              <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
-                                <div className="text-xs text-slate-600">
+                              <div className="p-3.5 rounded-xl bg-surface space-y-2.5">
+                                <div className="text-xs text-ink-soft">
                                   Bukti tersedia (diunggah {formatDateTimeShort(refPointer.submittedAt)}). Ketuk gambar untuk memperbesar atau periksa status di Tab Antrean Bukti.
                                 </div>
                                 <BlurredProofThumbnailButton
@@ -1927,7 +1927,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                 />
                               </div>
                             ) : (
-                              <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-500">
+                              <div className="p-3.5 rounded-xl bg-surface text-xs text-muted">
                                 Anggota ini belum mengunggah bukti pembayaran. Anda tetap dapat menandai LUNAS secara manual jika pembayaran diterima langsung.
                               </div>
                             )}
@@ -1935,16 +1935,16 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         )}
 
                         {/* Read-Only Bill Breakdown for Member */}
-                        <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                        <div className="space-y-2 pt-2 border-t border-line">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="text-xs font-bold text-slate-700">
+                            <div className="text-xs font-bold text-ink-soft">
                               Rincian Item &amp; Perhitungan Tagihan (Read-Only)
                             </div>
                             {detailError && (
                               <button
                                 type="button"
                                 onClick={onRetryMemberDetail}
-                                className="text-[11px] font-bold text-indigo-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                className="text-xs font-bold text-brand-ink hover:underline inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <RefreshCw className="w-3 h-3" />
                                 <span>Muat Ulang</span>
@@ -1953,8 +1953,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           </div>
 
                           {loadingDetail && (!memberDetail || memberDetail.memberId !== m.memberId) ? (
-                            <div className="p-4 rounded-xl bg-white border border-slate-200 text-xs text-slate-500 flex items-center gap-2">
-                              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                            <div className="p-4 rounded-xl bg-surface text-xs text-muted flex items-center gap-2">
+                              <Loader2 className="w-4 h-4 animate-spin text-brand-ink" />
                               <span>Memuat rincian pesanan...</span>
                             </div>
                           ) : memberDetail && memberDetail.memberId === m.memberId ? (
@@ -1962,13 +1962,13 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                               {(memberDetail.receiptBreakdowns || []).map((b) => (
                                 <div
                                   key={b.receiptId}
-                                  className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs"
+                                  className="bg-surface rounded-xl p-3 space-y-1.5 text-xs"
                                 >
-                                  <div className="flex items-center justify-between border-b border-slate-100 pb-1">
-                                    <span className="font-bold text-slate-800">
+                                  <div className="flex items-center justify-between border-b border-line pb-1">
+                                    <span className="font-bold text-ink">
                                       {b.receiptName || b.merchantName || 'Struk'}
                                     </span>
-                                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                    <span className=" font-bold text-ink tabular-nums">
                                       {formatCurrency(b.netTotal ?? 0, currency)}
                                     </span>
                                   </div>
@@ -1976,44 +1976,44 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                     const hasItemDiscounts = Array.isArray(it.discountEntries) && it.discountEntries.length > 0;
                                     if (!hasItemDiscounts) {
                                       return (
-                                        <div key={it.itemId} className="flex justify-between gap-2 text-slate-600">
+                                        <div key={it.itemId} className="flex justify-between gap-2 text-ink-soft">
                                           <span>
-                                            <strong className="text-slate-800 mr-1">
+                                            <strong className="text-ink mr-1">
                                               {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                             </strong>
                                             {it.itemName}
                                           </span>
-                                          <span className="font-mono font-semibold tabular-nums shrink-0">
+                                          <span className=" font-semibold tabular-nums shrink-0">
                                             {formatCurrency(it.amount ?? 0, currency)}
                                           </span>
                                         </div>
                                       );
                                     }
                                     return (
-                                      <div key={it.itemId} className="space-y-0.5 py-0.5 text-slate-600">
+                                      <div key={it.itemId} className="space-y-0.5 py-0.5 text-ink-soft">
                                         <div className="flex justify-between gap-2">
                                           <span>
-                                            <strong className="text-slate-800 mr-1">
+                                            <strong className="text-ink mr-1">
                                               {formatMemberQuantity(it.memberQuantity ?? it.quantity ?? 1)}
                                             </strong>
                                             {it.itemName}
                                           </span>
-                                          <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                                          <span className=" tabular-nums text-muted shrink-0">
                                             {formatCurrency(it.grossAmount ?? it.amount ?? 0, currency)}
                                           </span>
                                         </div>
-                                        <div className="pl-3 space-y-0.5 text-[11px]">
+                                        <div className="pl-3 space-y-0.5 text-xs">
                                           {it.discountEntries!.map((de, dIdx) => (
-                                            <div key={`${it.itemId}_disc_${dIdx}`} className="flex justify-between gap-2 text-emerald-700">
+                                            <div key={`${it.itemId}_disc_${dIdx}`} className="flex justify-between gap-2 text-success">
                                               <span>{de.name}</span>
-                                              <span className="font-mono tabular-nums shrink-0">
+                                              <span className=" tabular-nums shrink-0">
                                                 −{formatCurrency(de.amount ?? 0, currency)}
                                               </span>
                                             </div>
                                           ))}
-                                          <div className="flex justify-between gap-2 font-semibold text-slate-900">
+                                          <div className="flex justify-between gap-2 font-semibold text-ink">
                                             <span>Harga setelah diskon</span>
-                                            <span className="font-mono tabular-nums shrink-0">
+                                            <span className=" tabular-nums shrink-0">
                                               {formatCurrency(it.amount ?? 0, currency)}
                                             </span>
                                           </div>
@@ -2022,25 +2022,25 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                     );
                                   })}
                                   {(b.taxShare ?? 0) > 0 && (
-                                    <div className="flex justify-between text-slate-500">
+                                    <div className="flex justify-between text-muted">
                                       <span>Pajak</span>
-                                      <span className="font-mono tabular-nums">
+                                      <span className=" tabular-nums">
                                         {formatCurrency(b.taxShare, currency)}
                                       </span>
                                     </div>
                                   )}
                                   {(b.serviceShare ?? 0) > 0 && (
-                                    <div className="flex justify-between text-slate-500">
+                                    <div className="flex justify-between text-muted">
                                       <span>Layanan</span>
-                                      <span className="font-mono tabular-nums">
+                                      <span className=" tabular-nums">
                                         {formatCurrency(b.serviceShare, currency)}
                                       </span>
                                     </div>
                                   )}
                                   {(b.totalDiscount ?? 0) > 0 && (
-                                    <div className="flex justify-between text-emerald-700 font-semibold">
+                                    <div className="flex justify-between text-success font-semibold">
                                       <span>Diskon</span>
-                                      <span className="font-mono tabular-nums">
+                                      <span className=" tabular-nums">
                                         -{formatCurrency(b.totalDiscount, currency)}
                                       </span>
                                     </div>
@@ -2048,16 +2048,16 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                                 </div>
                               ))}
                               {(memberDetail.globalDiscountShare || 0) > 0 && (
-                                <div className="bg-rose-50/70 border border-rose-200 rounded-xl px-3 py-2 flex justify-between text-xs font-bold text-rose-800">
+                                <div className="bg-danger-soft border border-danger-line rounded-xl px-3 py-2 flex justify-between text-xs font-bold text-danger">
                                   <span>Diskon Total Bill ({memberDetail.memberName})</span>
-                                  <span className="font-mono tabular-nums">
+                                  <span className=" tabular-nums">
                                     -{formatCurrency(memberDetail.globalDiscountShare || 0, currency)}
                                   </span>
                                 </div>
                               )}
                             </div>
                           ) : (
-                            <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-500">
+                            <div className="p-3 rounded-xl bg-surface text-xs text-muted">
                               {detailError || 'Rincian pesanan belum tersedia.'}
                             </div>
                           )}
@@ -2074,17 +2074,17 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
       {/* TAB 2: Antrean Verifikasi Bukti Pembayaran & Analisis AI */}
       {activeTab === 'proofs' && (
-        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+        <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div>
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              <h2 className="text-sm sm:text-base font-extrabold text-ink">
                 Antrean Verifikasi Bukti &amp; AI ({proofCounts.total})
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 Periksa seluruh foto bukti pembayaran, nominal/pengirim/referensi hasil AI, lalu setujui atau tolak bukti.
               </p>
             </div>
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold overflow-x-auto max-w-full">
+            <div className="flex items-center gap-1 bg-raised p-1 rounded-xl text-xs font-bold overflow-x-auto max-w-full">
               {(
                 [
                   ['all', `Semua (${proofCounts.total})`],
@@ -2097,10 +2097,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   key={tabKey}
                   type="button"
                   onClick={() => setProofFilter(tabKey)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-11 px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     proofFilter === tabKey
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-surface text-brand-ink'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   {label}
@@ -2110,19 +2110,19 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </div>
 
           {proofsError && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <div className="p-3 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-warn" />
               <span>{proofsError}</span>
             </div>
           )}
 
           {loadingProofs ? (
-            <div className="py-10 text-center text-xs text-slate-500 space-y-2">
-              <Loader2 className="w-6 h-6 text-indigo-600 animate-spin mx-auto" />
+            <div className="py-10 text-center text-xs text-muted space-y-2">
+              <Loader2 className="w-6 h-6 text-brand-ink animate-spin mx-auto" />
               <div>Memuat seluruh bukti transfer dari anggota...</div>
             </div>
           ) : filteredProofs.length === 0 ? (
-            <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+            <div className="p-6 rounded-2xl bg-raised text-xs text-muted text-center">
               {proofs.length === 0
                 ? 'Belum ada anggota yang mengunggah bukti transfer pada Payment Hub ini.'
                 : 'Tidak ada bukti transfer pada kategori filter ini.'}
@@ -2151,20 +2151,20 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       {activeTab === 'manage' && (
         <div className="space-y-4">
           {/* QRIS & Payment Methods Management */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+          <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                <h2 className="text-sm sm:text-base font-extrabold text-ink">
                   Pengelolaan QRIS &amp; Rekening Tujuan
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-muted">
                   Perubahan QRIS atau rekening tujuan langsung memperbarui portal seluruh anggota secara real-time.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={onOpenMethodsModal}
-                className="min-h-[42px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-11 px-3.5 py-2 bg-brand hover:bg-card text-white text-xs font-extrabold rounded-full inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>Ubah Metode Pembayaran</span>
@@ -2173,10 +2173,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {/* QRIS Status Card */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3.5 rounded-xl bg-raised space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
-                    <QrCode className="w-4 h-4 text-indigo-600" />
+                  <span className="text-xs font-extrabold text-ink inline-flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4 text-brand-ink" />
                     <span>
                       QRIS Dinamis (
                       {Array.isArray(hub.qrisOptions)
@@ -2191,10 +2191,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                     </span>
                   </span>
                   <span
-                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${
+                    className={`text-xs font-extrabold px-2 py-0.5 rounded ${
                       hub.hasQris
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-slate-200 text-slate-600'
+                        ? 'bg-success-soft text-success'
+                        : 'bg-raised-2 text-ink-soft'
                     }`}
                   >
                     {hub.hasQris ? 'Aktif' : 'Nonaktif'}
@@ -2202,9 +2202,9 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 </div>
                 {hub.hasQris ? (
                   Array.isArray(hub.qrisOptions) && hub.qrisOptions.length > 0 ? (
-                    <div className="space-y-1 text-xs text-slate-700">
+                    <div className="space-y-1 text-xs text-ink-soft">
                       {hub.qrisOptions.map((q) => (
-                        <div key={q.id} className="truncate font-semibold text-slate-800">
+                        <div key={q.id} className="truncate font-semibold text-ink">
                           • {q.name}
                           {q.merchantName && q.merchantName !== q.name
                             ? ` (${q.merchantName})`
@@ -2213,22 +2213,22 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       ))}
                     </div>
                   ) : (
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-ink-soft">
                       Merchant: {hub.qrisMerchantName || hub.sessionName}. Nominal tagihan otomatis disematkan untuk setiap anggota.
                     </p>
                   )
                 ) : (
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs text-ink-soft">
                     QRIS belum diaktifkan pada Payment Hub ini.
                   </p>
                 )}
               </div>
 
               {/* Bank Accounts Card */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3.5 rounded-xl bg-raised space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
-                    <Landmark className="w-4 h-4 text-indigo-600" />
+                  <span className="text-xs font-extrabold text-ink inline-flex items-center gap-1.5">
+                    <Landmark className="w-4 h-4 text-brand-ink" />
                     <span>
                       Rekening Bank ({bankAccounts.length}
                       {methodsConfig?.availableBankAccounts?.length
@@ -2239,7 +2239,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   </span>
                 </div>
                 {bankAccounts.length === 0 ? (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-muted">
                     {methodsConfig?.availableBankAccounts?.length
                       ? 'Semua rekening bank dinonaktifkan untuk tagihan ini.'
                       : 'Belum ada rekening bank terdaftar.'}
@@ -2247,11 +2247,11 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 ) : (
                   <div className="space-y-1.5">
                     {bankAccounts.map((b) => (
-                      <div key={b.id} className="flex items-center gap-2 text-xs text-slate-700">
+                      <div key={b.id} className="flex items-center gap-2 text-xs text-ink-soft">
                         <PaymentMethodLogo name={b.bankName} category="bank" size="sm" />
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">{b.bankName}</div>
-                          <div className="font-mono text-[11px] text-slate-600 truncate">
+                          <div className="font-bold text-ink truncate">{b.bankName}</div>
+                          <div className=" text-xs text-ink-soft truncate">
                             {b.accountNumber} · {b.accountHolder}
                           </div>
                         </div>
@@ -2262,10 +2262,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               </div>
 
               {/* E-Wallets Card */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3.5 rounded-xl bg-raised space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
-                    <Wallet className="w-4 h-4 text-emerald-600" />
+                  <span className="text-xs font-extrabold text-ink inline-flex items-center gap-1.5">
+                    <Wallet className="w-4 h-4 text-success" />
                     <span>
                       E-Wallet ({eWallets.length}
                       {methodsConfig?.availableEWallets?.length
@@ -2276,7 +2276,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   </span>
                 </div>
                 {eWallets.length === 0 ? (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-muted">
                     {methodsConfig?.availableEWallets?.length
                       ? 'Semua e-wallet dinonaktifkan untuk tagihan ini.'
                       : 'Belum ada e-wallet terdaftar.'}
@@ -2284,11 +2284,11 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 ) : (
                   <div className="space-y-1.5">
                     {eWallets.map((w) => (
-                      <div key={w.id} className="flex items-center gap-2 text-xs text-slate-700">
+                      <div key={w.id} className="flex items-center gap-2 text-xs text-ink-soft">
                         <PaymentMethodLogo name={w.walletType} category="ewallet" size="sm" />
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">{w.walletType}</div>
-                          <div className="font-mono text-[11px] text-slate-600 truncate">
+                          <div className="font-bold text-ink truncate">{w.walletType}</div>
+                          <div className=" text-xs text-ink-soft truncate">
                             {w.accountNumber} · {w.accountHolder}
                           </div>
                         </div>
@@ -2301,17 +2301,17 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </section>
 
           {/* Session Close / Reopen Control */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4 flex-wrap">
+          <section className="bg-surface rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4 flex-wrap">
             <div className="space-y-1 min-w-0">
-              <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+              <h2 className="text-sm font-extrabold text-ink flex items-center gap-1.5">
                 {isHubClosed ? (
-                  <Lock className="w-4 h-4 text-rose-600" />
+                  <Lock className="w-4 h-4 text-danger" />
                 ) : (
-                  <Unlock className="w-4 h-4 text-emerald-600" />
+                  <Unlock className="w-4 h-4 text-success" />
                 )}
                 <span>Status Sesi Pembayaran</span>
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 {isHubClosed
                   ? 'Sesi ditutup: anggota tetap bisa melihat ringkasan akhir, namun upload bukti transfer baru diblokir.'
                   : 'Sesi terbuka: anggota dapat memilih nama dan mengunggah bukti pembayaran baru.'}
@@ -2323,8 +2323,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               onClick={handleToggleClosed}
               className={`min-h-[44px] px-4 py-2 text-xs font-extrabold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
                 isHubClosed
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200'
+                  ? 'bg-success-strong hover:bg-success-strong text-white border-success-line'
+                  : 'bg-danger-soft hover:bg-danger-soft text-danger border-danger-line'
               }`}
             >
               {busyKey === 'toggle_close' ? (
@@ -2339,39 +2339,39 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </section>
 
           {/* Payment Recap Table + Original Receipts (Read-Only) */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+          <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                <Banknote className="w-4 h-4 text-indigo-600" />
+              <h2 className="text-sm font-extrabold text-ink flex items-center gap-1.5">
+                <Banknote className="w-4 h-4 text-brand-ink" />
                 <span>Rekap Pembayaran Sesi</span>
               </h2>
-              <span className="text-xs font-mono font-bold text-slate-700 tabular-nums">
+              <span className="text-xs font-bold text-ink-soft tabular-nums">
                 {metrics.completionPct}% Terkumpul
               </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-slate-500 block text-[11px]">Subtotal Awal</span>
-                <strong className="font-mono tabular-nums text-slate-900">
+              <div className="p-2.5 rounded-xl bg-raised">
+                <span className="text-muted block text-xs">Subtotal Awal</span>
+                <strong className=" tabular-nums text-ink">
                   {formatCurrency(hub.preGlobalGrandTotal ?? metrics.totalBill, currency)}
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-slate-500 block text-[11px]">Total Diskon</span>
-                <strong className="font-mono tabular-nums text-emerald-700">
+              <div className="p-2.5 rounded-xl bg-raised">
+                <span className="text-muted block text-xs">Total Diskon</span>
+                <strong className=" tabular-nums text-success">
                   -{formatCurrency(hub.totalDiscount ?? 0, currency)}
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-slate-500 block text-[11px]">Sudah Diterima</span>
-                <strong className="font-mono tabular-nums text-emerald-800">
+              <div className="p-2.5 rounded-xl bg-raised">
+                <span className="text-muted block text-xs">Sudah Diterima</span>
+                <strong className=" tabular-nums text-success">
                   {formatCurrency(metrics.paidSum, currency)}
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-slate-500 block text-[11px]">Sisa Tagihan</span>
-                <strong className="font-mono tabular-nums text-rose-700">
+              <div className="p-2.5 rounded-xl bg-raised">
+                <span className="text-muted block text-xs">Sisa Tagihan</span>
+                <strong className=" tabular-nums text-danger">
                   {formatCurrency(metrics.unpaidSum, currency)}
                 </strong>
               </div>
@@ -2379,27 +2379,27 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </section>
 
           {/* Activity History */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
-            <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-              <History className="w-4 h-4 text-indigo-600" />
+          <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-3">
+            <h2 className="text-sm font-extrabold text-ink flex items-center gap-1.5">
+              <History className="w-4 h-4 text-brand-ink" />
               <span>Riwayat Aktivitas Pembayaran</span>
             </h2>
             {activityLog.length === 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+              <div className="p-4 rounded-xl bg-raised text-xs text-muted">
                 Belum ada aktivitas pembayaran tercatat.
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              <div className="divide-y divide-line border border-line rounded-xl overflow-hidden">
                 {activityLog.map((ev) => (
                   <div
                     key={ev.id}
-                    className="px-3.5 py-2.5 bg-white flex items-start justify-between gap-3 text-xs"
+                    className="px-3.5 py-2.5 bg-surface flex items-start justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-900">{ev.title}</div>
-                      <div className="text-[11px] text-slate-500 break-words">{ev.detail}</div>
+                      <div className="font-bold text-ink">{ev.title}</div>
+                      <div className="text-xs text-muted break-words">{ev.detail}</div>
                     </div>
-                    <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                    <span className="text-xs text-muted tabular-nums shrink-0">
                       {formatDateTimeShort(ev.timestamp)}
                     </span>
                   </div>
@@ -2414,20 +2414,20 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       <section
         aria-label="Pilih QRIS Pembayaran"
         data-testid="payer-qris-selector-section"
-        className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
+        className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
-            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-indigo-600 shrink-0" />
+            <h2 className="text-sm sm:text-base font-extrabold text-ink flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-brand-ink shrink-0" />
               <span>Pilih QRIS Pembayaran</span>
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Pilih QRIS tersimpan milik pemilik tagihan untuk ditampilkan atau dibagikan sementara di Payer Link tanpa mengubah pengaturan NanSplit.
             </p>
           </div>
           {payerQrisCatalog.items.length > 0 && (
-            <span className="text-[11px] font-bold text-slate-600 tabular-nums shrink-0">
+            <span className="text-xs font-bold text-ink-soft tabular-nums shrink-0">
               {payerQrisCatalog.items.length} QRIS tersimpan
             </span>
           )}
@@ -2436,14 +2436,14 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         {payerQrisCatalog.items.length === 0 ? (
           <div
             data-testid="payer-qris-empty-state"
-            className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-3 text-xs text-slate-600"
+            className="p-4 sm:p-5 rounded-xl bg-raised flex items-start gap-3 text-xs text-ink-soft"
           >
-            <QrCode className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+            <QrCode className="w-5 h-5 text-muted shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <div className="font-bold text-slate-800">
+              <div className="font-bold text-ink">
                 Belum ada QRIS tersimpan milik pemilik untuk sesi ini.
               </div>
-              <p className="text-slate-500 leading-relaxed">
+              <p className="text-muted leading-relaxed">
                 Tambahkan QRIS di Pengaturan NanSplit atau lewat menu Kelola QRIS &amp; Rekening jika ingin membagikan kode QRIS pembayaran.
               </p>
             </div>
@@ -2456,37 +2456,37 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 data-testid="payer-main-qris-card"
                 data-selected-qris-id={effectiveSelectedPayerQris.id}
                 data-selected-qris-payload={effectiveSelectedPayerQris.payload}
-                className="lg:col-span-5 rounded-2xl bg-indigo-50/70 border border-indigo-200 p-4 flex flex-col items-center text-center space-y-3"
+                className="lg:col-span-5 rounded-2xl bg-brand-soft border border-brand-line p-4 flex flex-col items-center text-center space-y-3"
               >
                 <div className="w-full flex items-center justify-between gap-2 text-left">
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
+                    <div className="text-xs font-bold text-brand-ink">
                       QRIS Aktif Ditampilkan
                     </div>
                     <div
                       data-testid="payer-main-qris-name"
-                      className="text-sm font-extrabold text-slate-900 truncate"
+                      className="text-sm font-extrabold text-ink truncate"
                     >
                       {effectiveSelectedPayerQris.name}
                     </div>
                     <div
                       data-testid="payer-main-qris-merchant"
-                      className="text-xs font-semibold text-slate-600 truncate"
+                      className="text-xs font-semibold text-ink-soft truncate"
                     >
                       {effectiveSelectedPayerQris.merchantName}
                       {effectiveSelectedPayerQris.nmid ? ` · NMID ${effectiveSelectedPayerQris.nmid}` : ''}
                     </div>
                   </div>
                   {effectiveSelectedPayerQris.isSessionActive && (
-                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                    <span className="text-xs font-extrabold px-2 py-0.5 rounded bg-success-soft text-success border border-success-line shrink-0">
                       Aktif Sesi
                     </span>
                   )}
                 </div>
 
-                <div className="w-48 h-48 sm:w-52 sm:h-52 bg-white p-2.5 rounded-2xl border border-indigo-200/80 shadow-2xs flex items-center justify-center">
+                <div className="w-48 h-48 sm:w-52 sm:h-52 bg-white p-2.5 rounded-2xl border border-brand-line flex items-center justify-center">
                   {qrisCanvasError ? (
-                    <span className="text-xs text-rose-700 px-2">{qrisCanvasError}</span>
+                    <span className="text-xs text-danger px-2">{qrisCanvasError}</span>
                   ) : (
                     <canvas
                       ref={payerQrisCanvasRef}
@@ -2502,7 +2502,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   data-testid="payer-share-qris-btn"
                   onClick={handleShareSelectedPayerQris}
                   disabled={sharingPayerQris || Boolean(qrisCanvasError)}
-                  className="w-full min-h-[44px] px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  className="w-full min-h-[44px] px-4 py-2.5 bg-brand hover:bg-card disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold rounded-full inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   {sharingPayerQris ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2516,10 +2516,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   <p
                     role="status"
                     data-testid="payer-qris-share-notice"
-                    className={`w-full text-[11px] leading-relaxed rounded-lg px-2.5 py-2 border text-left ${
+                    className={`w-full text-xs leading-relaxed rounded-lg px-2.5 py-2 border text-left ${
                       payerQrisShareNotice.tone === 'warning'
-                        ? 'bg-amber-50 text-amber-900 border-amber-200'
-                        : 'bg-white text-slate-700 border-indigo-200'
+                        ? 'bg-warn-soft text-warn border-warn-line'
+                        : 'bg-surface text-ink-soft border-brand-line'
                     }`}
                   >
                     {payerQrisShareNotice.message}
@@ -2530,7 +2530,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
             {/* Dynamic List of All Owner Saved QRIS */}
             <div className="lg:col-span-7 space-y-2.5">
-              <div className="text-xs font-bold text-slate-700">
+              <div className="text-xs font-bold text-ink-soft">
                 Daftar QRIS Tersimpan ({payerQrisCatalog.items.length})
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2551,13 +2551,13 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         setSelectedPayerQrisId(qrisItem.id);
                         setPayerQrisShareNotice(null);
                       }}
-                      className={`min-h-[76px] w-full text-left p-3 rounded-xl border transition-all flex items-center gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                      className={`min-h-[76px] w-full text-left p-3 rounded-xl border transition-all flex items-center gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                         isSelected
-                          ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20'
-                          : 'bg-slate-50/70 hover:bg-slate-100/80 border-slate-200 hover:border-slate-300'
+                          ? 'bg-brand-soft border-brand ring-2 ring-brand'
+                          : 'bg-raised hover:bg-raised-2'
                       }`}
                     >
-                      <div className="w-14 h-14 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                      <div className="w-14 h-14 rounded-lg bg-white border border-line p-1 flex items-center justify-center shrink-0 overflow-hidden">
                         {thumbSrc ? (
                           <img
                             src={thumbSrc}
@@ -2565,23 +2565,23 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                             className="w-full h-full object-contain"
                           />
                         ) : (
-                          <QrCode className="w-6 h-6 text-slate-400" aria-hidden="true" />
+                          <QrCode className="w-6 h-6 text-muted" aria-hidden="true" />
                         )}
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-extrabold text-slate-900 truncate">
+                          <span className="text-xs font-extrabold text-ink truncate">
                             {qrisItem.name}
                           </span>
                           {isSelected && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold shrink-0">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand text-white text-xs font-bold shrink-0">
                               <Check className="w-3 h-3" />
                               <span>Dipilih</span>
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-semibold text-slate-600 truncate">
+                        <div className="text-xs font-semibold text-ink-soft truncate">
                           {showDistinctLabel
                             ? qrisItem.merchantName
                             : qrisItem.nmid
@@ -2589,7 +2589,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                               : qrisItem.merchantName}
                         </div>
                         {qrisItem.isSessionActive && (
-                          <div className="text-[10px] font-bold text-emerald-700">
+                          <div className="text-xs font-bold text-success">
                             Aktif di sesi ini
                           </div>
                         )}
@@ -2607,7 +2607,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
       {receiptsMeta.length > 0 && (
         <section
           aria-label="Struk tagihan asli"
-          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5"
+          className="bg-surface rounded-2xl p-4 sm:p-5"
         >
           <HubReceiptGallery
             ownerUid={hub.ownerUid}

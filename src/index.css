@@ -1,8 +1,87 @@
 @import "tailwindcss";
 
+/* Desain merah: satu tempat untuk semua warna. Komponen hanya memakai nama di bawah ini. */
+@theme {
+  --color-base: #120d0e;
+  --color-surface: #1d1516;
+  --color-raised: #2b2021;
+  --color-raised-2: #3b2d2f;
+  --color-line: #3b2d2f;
+  --color-ink: #f7f3f3;
+  --color-ink-soft: #ddd3d4;
+  --color-muted: #b3a6a7;
+  --color-card: #b0101a;
+  --color-on-card: #ffdcdc;
+  --color-card-ink: #9c0d16;
+  --color-brand: #d61f2b;
+  --color-brand-soft: #3d161a;
+  --color-brand-line: #6b2329;
+  --color-brand-ink: #ffa3a6;
+  --color-success: #6fcf97;
+  --color-success-soft: #16281d;
+  --color-success-strong: #1d7546;
+  --color-success-line: #2a5a3e;
+  --color-warn: #f5bd4f;
+  --color-warn-soft: #30240f;
+  --color-warn-strong: #8f5a00;
+  --color-warn-line: #5e4715;
+  --color-danger: #ffad7a;
+  --color-danger-soft: #351c10;
+  --color-danger-strong: #ad4312;
+  --color-danger-line: #6e3a1f;
+
+  /* Hierarki dari ukuran dan warna, bukan dari huruf super tebal */
+  --font-weight-bold: 600;
+  --font-weight-extrabold: 600;
+  --font-weight-black: 600;
+
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.375rem;
+
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.5rem;
+  --radius-3xl: 1.75rem;
+}
+
 @layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+
+  .export-card * {
+    border-color: currentColor;
+  }
+
+  html {
+    color-scheme: dark;
+    background: var(--color-base);
+  }
+
+  /* Semua tombol minimal 44px supaya mudah ditekan. Pakai min-h-0 kalau memang perlu lebih kecil. */
+  button,
+  select,
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']) {
+    min-height: 2.75rem;
+  }
+
+  button {
+    min-width: 2.75rem;
+  }
+
+  :focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -57,7 +136,7 @@
     appearance: none;
     display: flex;
     align-items: center;
-    color-scheme: light;
+    color-scheme: dark;
   }
 
   input[type="date"].date-currency-control::-webkit-datetime-edit,
@@ -87,5 +166,36 @@
     appearance: none;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+/* Kartu PNG yang dibagikan tetap memakai ukuran standar, tidak ikut tema layar. */
+.export-card {
+  --text-xs: 0.75rem;
+  --text-xs--line-height: calc(1 / 0.75);
+  --text-sm: 0.875rem;
+  --text-sm--line-height: calc(1.25 / 0.875);
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+  --font-weight-bold: 700;
+  --font-weight-extrabold: 800;
+  --font-weight-black: 900;
+  color-scheme: light;
+}
+
+/* Bar bawah: satu-satunya permukaan kaca di layar */
+.glass-bar {
+  background: rgb(58 42 44 / 0.8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  border-radius: 34px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-bar {
+    background: var(--color-raised);
   }
 }

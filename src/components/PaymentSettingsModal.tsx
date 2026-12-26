@@ -311,8 +311,8 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-8">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-8">
         {/* Hidden inputs for QR upload */}
         <input
           ref={fileInputRef}
@@ -339,14 +339,14 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100/80 shadow-xs">
-              <CreditCard className="w-5 h-5 text-indigo-600" />
+            <div className="w-10 h-10 rounded-2xl bg-brand-soft text-brand-ink flex items-center justify-center border border-brand-line">
+              <CreditCard className="w-5 h-5 text-brand-ink" />
             </div>
             <div>
-              <h2 className="font-extrabold text-slate-900 text-lg sm:text-xl tracking-tight">
+              <h2 className="font-extrabold text-ink text-lg sm:text-xl tracking-tight">
                 Rekening, E-Wallet & QRIS
               </h2>
-              <p className="text-xs text-slate-500 font-medium">
+              <p className="text-xs text-muted font-medium">
                 Tujuan pembayaran host yang tersimpan di Google Cloud
               </p>
             </div>
@@ -355,7 +355,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors"
+            className="p-1.5 text-muted hover:text-ink-soft hover:bg-raised-2 rounded-xl transition-colors"
             title="Tutup"
           >
             <X className="w-5 h-5" />
@@ -363,20 +363,20 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex p-1 bg-slate-100/90 rounded-2xl gap-1 text-xs font-bold">
+        <div className="flex p-1 bg-raised rounded-2xl gap-1 text-xs font-bold">
           <button
             type="button"
             onClick={() => setActiveTab('banks')}
             className={`flex-1 py-2 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 ${
               activeTab === 'banks'
-                ? 'bg-white text-indigo-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-surface text-brand-ink'
+                : 'text-ink-soft hover:text-ink'
             }`}
           >
             <Landmark className="w-3.5 h-3.5" />
             <span>Rekening Bank</span>
             {bankAccounts.length > 0 && (
-              <span className="ml-1 text-[10px] bg-indigo-50 text-indigo-600 px-1.5 py-0.2 rounded-full font-extrabold">
+              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-extrabold">
                 {bankAccounts.length}
               </span>
             )}
@@ -387,14 +387,14 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             onClick={() => setActiveTab('ewallets')}
             className={`flex-1 py-2 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 ${
               activeTab === 'ewallets'
-                ? 'bg-white text-indigo-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-surface text-brand-ink'
+                : 'text-ink-soft hover:text-ink'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
             <span>E-Wallet</span>
             {eWallets.length > 0 && (
-              <span className="ml-1 text-[10px] bg-indigo-50 text-indigo-600 px-1.5 py-0.2 rounded-full font-extrabold">
+              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-extrabold">
                 {eWallets.length}
               </span>
             )}
@@ -405,14 +405,14 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             onClick={() => setActiveTab('qris')}
             className={`flex-1 py-2 px-3 rounded-xl transition-all flex items-center justify-center gap-1.5 ${
               activeTab === 'qris'
-                ? 'bg-white text-indigo-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-surface text-brand-ink'
+                : 'text-ink-soft hover:text-ink'
             }`}
           >
             <QrCode className="w-3.5 h-3.5" />
             <span>QRIS Statis</span>
             {qrisPayload && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span className="w-2 h-2 rounded-full bg-success-strong" />
             )}
           </button>
         </div>
@@ -421,9 +421,9 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         {activeTab === 'banks' && (
           <div className="space-y-4">
             {/* Input Form Card */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-              <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <Plus className="w-4 h-4 text-indigo-600" />
+            <div className="p-4 rounded-2xl bg-raised space-y-3">
+              <div className="text-xs font-bold text-ink flex items-center gap-1.5">
+                <Plus className="w-4 h-4 text-brand-ink" />
                 <span>Tambah Nomor Rekening Bank</span>
               </div>
 
@@ -434,10 +434,10 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     key={b}
                     type="button"
                     onClick={() => setBankName(b)}
-                    className={`text-[11px] font-bold py-1 px-2.5 rounded-lg border transition-all ${
+                    className={`text-xs font-bold py-1 px-2.5 rounded-lg border transition-all ${
                       bankName === b
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                        ? 'bg-brand text-white border-brand'
+                        : 'bg-surface text-ink-soft'
                     }`}
                   >
                     {b}
@@ -447,7 +447,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Nama Bank
                   </label>
                   <input
@@ -455,12 +455,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
                     placeholder="Contoh: BCA / Mandiri"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Nomor Rekening
                   </label>
                   <input
@@ -468,12 +468,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={bankAccountNumber}
                     onChange={(e) => setBankAccountNumber(e.target.value)}
                     placeholder="1234567890"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Atas Nama (a.n.)
                   </label>
                   <input
@@ -481,13 +481,13 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={bankAccountHolder}
                     onChange={(e) => setBankAccountHolder(e.target.value)}
                     placeholder="Nama Pemilik"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
               </div>
 
               {bankError && (
-                <div className="text-[11px] font-semibold text-rose-600 flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-danger flex items-center gap-1.5">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>{bankError}</span>
                 </div>
@@ -497,7 +497,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddBank}
-                  className="py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Simpan ke Daftar Rekening</span>
@@ -507,33 +507,33 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
             {/* List of Saved Bank Accounts */}
             <div className="space-y-2">
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              <div className="text-xs font-bold text-muted">
                 Daftar Rekening Bank Tersimpan ({bankAccounts.length})
               </div>
 
               {bankAccounts.length === 0 ? (
-                <div className="p-4 rounded-2xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
+                <div className="p-4 rounded-2xl border border-dashed border-line text-center text-xs text-muted">
                   Belum ada rekening bank. Tambahkan di atas agar teman dapat mentransfer via bank.
                 </div>
               ) : (
                 bankAccounts.map((account) => (
                   <div
                     key={account.id}
-                    className="p-3 rounded-2xl bg-white border border-slate-200 shadow-2xs flex items-center justify-between gap-3"
+                    className="p-3 rounded-2xl bg-surface flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 font-extrabold text-xs flex items-center justify-center border border-blue-100 shrink-0">
+                      <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink font-extrabold text-xs flex items-center justify-center border border-brand-line shrink-0">
                         {account.bankName.slice(0, 3).toUpperCase()}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-900 text-xs">{account.bankName}</span>
-                          <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">
+                          <span className="font-extrabold text-ink text-xs">{account.bankName}</span>
+                          <span className=" text-xs font-bold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
                             {account.accountNumber}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          a.n. <span className="font-semibold text-slate-700">{account.accountHolder}</span>
+                        <div className="text-xs text-muted">
+                          a.n. <span className="font-semibold text-ink-soft">{account.accountHolder}</span>
                         </div>
                       </div>
                     </div>
@@ -542,15 +542,15 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleCopy(account.id, `${account.bankName} ${account.accountNumber} a.n. ${account.accountHolder}`)}
-                        className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                        className="p-1.5 text-muted hover:text-brand-ink hover:bg-brand-soft rounded-lg transition-colors"
                         title="Salin Rekening"
                       >
-                        {copiedId === account.id ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        {copiedId === account.id ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteBank(account.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                        className="p-1.5 text-muted hover:text-danger hover:bg-danger-soft rounded-lg transition-colors"
                         title="Hapus Rekening"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -567,9 +567,9 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         {activeTab === 'ewallets' && (
           <div className="space-y-4">
             {/* Input Form Card */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-              <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <Plus className="w-4 h-4 text-indigo-600" />
+            <div className="p-4 rounded-2xl bg-raised space-y-3">
+              <div className="text-xs font-bold text-ink flex items-center gap-1.5">
+                <Plus className="w-4 h-4 text-brand-ink" />
                 <span>Tambah Akun E-Wallet</span>
               </div>
 
@@ -580,10 +580,10 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     key={w}
                     type="button"
                     onClick={() => setWalletType(w)}
-                    className={`text-[11px] font-bold py-1 px-2.5 rounded-lg border transition-all ${
+                    className={`text-xs font-bold py-1 px-2.5 rounded-lg border transition-all ${
                       walletType === w
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                        ? 'bg-brand text-white border-brand'
+                        : 'bg-surface text-ink-soft'
                     }`}
                   >
                     {w}
@@ -593,7 +593,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Jenis E-Wallet
                   </label>
                   <input
@@ -601,12 +601,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={walletType}
                     onChange={(e) => setWalletType(e.target.value)}
                     placeholder="GoPay / DANA / OVO"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Nomor HP / Akun
                   </label>
                   <input
@@ -614,12 +614,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={walletNumber}
                     onChange={(e) => setWalletNumber(e.target.value)}
                     placeholder="08123456789"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                  <label className="text-xs font-bold text-muted block mb-1">
                     Atas Nama (a.n.)
                   </label>
                   <input
@@ -627,13 +627,13 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     value={walletHolder}
                     onChange={(e) => setWalletHolder(e.target.value)}
                     placeholder="Nama Pemilik"
-                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full text-xs font-semibold px-3 py-2 bg-surface rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                   />
                 </div>
               </div>
 
               {walletError && (
-                <div className="text-[11px] font-semibold text-rose-600 flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-danger flex items-center gap-1.5">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>{walletError}</span>
                 </div>
@@ -643,7 +643,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddWallet}
-                  className="py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Simpan ke Daftar E-Wallet</span>
@@ -653,33 +653,33 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
             {/* List of Saved E-Wallets */}
             <div className="space-y-2">
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              <div className="text-xs font-bold text-muted">
                 Daftar E-Wallet Tersimpan ({eWallets.length})
               </div>
 
               {eWallets.length === 0 ? (
-                <div className="p-4 rounded-2xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
+                <div className="p-4 rounded-2xl border border-dashed border-line text-center text-xs text-muted">
                   Belum ada akun e-wallet. Tambahkan di atas agar teman dapat membayar via GoPay, OVO, atau DANA.
                 </div>
               ) : (
                 eWallets.map((wallet) => (
                   <div
                     key={wallet.id}
-                    className="p-3 rounded-2xl bg-white border border-slate-200 shadow-2xs flex items-center justify-between gap-3"
+                    className="p-3 rounded-2xl bg-surface flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 font-extrabold text-xs flex items-center justify-center border border-emerald-100 shrink-0">
+                      <div className="w-8 h-8 rounded-xl bg-success-soft text-success font-extrabold text-xs flex items-center justify-center border border-success-line shrink-0">
                         {wallet.walletType.slice(0, 3).toUpperCase()}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-900 text-xs">{wallet.walletType}</span>
-                          <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">
+                          <span className="font-extrabold text-ink text-xs">{wallet.walletType}</span>
+                          <span className=" text-xs font-bold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
                             {wallet.accountNumber}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          a.n. <span className="font-semibold text-slate-700">{wallet.accountHolder}</span>
+                        <div className="text-xs text-muted">
+                          a.n. <span className="font-semibold text-ink-soft">{wallet.accountHolder}</span>
                         </div>
                       </div>
                     </div>
@@ -688,15 +688,15 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleCopy(wallet.id, `${wallet.walletType} ${wallet.accountNumber} a.n. ${wallet.accountHolder}`)}
-                        className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                        className="p-1.5 text-muted hover:text-brand-ink hover:bg-brand-soft rounded-lg transition-colors"
                         title="Salin E-Wallet"
                       >
-                        {copiedId === wallet.id ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        {copiedId === wallet.id ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteWallet(wallet.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                        className="p-1.5 text-muted hover:text-danger hover:bg-danger-soft rounded-lg transition-colors"
                         title="Hapus E-Wallet"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -712,12 +712,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         {/* Tab 3: QRIS Statis Host */}
         {activeTab === 'qris' && (
           <div className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-100 text-xs text-slate-700 space-y-1.5">
-              <div className="font-bold text-indigo-900 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-indigo-600" />
+            <div className="p-3.5 rounded-2xl bg-brand-soft border border-brand-line text-xs text-ink-soft space-y-1.5">
+              <div className="font-bold text-brand-ink flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-brand-ink" />
                 <span>QRIS Statis Host & Otomatis Dinamis Per Orang</span>
               </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
+              <p className="text-xs text-ink-soft leading-relaxed">
                 Upload atau tempel QRIS statis toko/rekening Anda. NanSplit akan otomatis menghasilkan QRIS dinamis ber-nominal tepat untuk masing-masing teman di tagihan!
               </p>
             </div>
@@ -728,9 +728,9 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isDecodingQr}
-                className="py-2.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5"
+                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5"
               >
-                <Upload className="w-4 h-4 text-indigo-600" />
+                <Upload className="w-4 h-4 text-brand-ink" />
                 <span>{isDecodingQr ? 'Membaca...' : 'Upload Gambar QRIS'}</span>
               </button>
 
@@ -738,16 +738,16 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={isDecodingQr}
-                className="py-2.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl shadow-2xs transition-colors flex items-center justify-center gap-1.5"
+                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5"
               >
-                <Camera className="w-4 h-4 text-indigo-600" />
+                <Camera className="w-4 h-4 text-brand-ink" />
                 <span>Foto QRIS (Kamera)</span>
               </button>
             </div>
 
             {/* Textarea for raw string */}
             <div className="space-y-1.5">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+              <label className="text-xs font-bold text-muted block">
                 Teks Payload EMVCo QRIS (Opsional Tempel Langsung)
               </label>
               <textarea
@@ -755,52 +755,52 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 onChange={(e) => handleQrisTextChange(e.target.value)}
                 placeholder="00020101021126590014ID.LINKAJA.WWW0118936009110022097782..."
                 rows={3}
-                className="w-full text-xs font-mono p-3 bg-slate-50 rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                className="w-full text-xs p-3 bg-raised rounded-xl border border-line focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
               />
             </div>
 
             {qrisError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="p-3 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-danger shrink-0" />
                 <span>{qrisError}</span>
               </div>
             )}
 
             {/* QR Inspection Card & Preview */}
             {merchantInfo && (
-              <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs flex items-center gap-4">
-                <div className="bg-white p-2 rounded-xl border border-slate-200 shrink-0 shadow-xs">
+              <div className="p-4 rounded-2xl bg-surface flex items-center gap-4">
+                <div className="bg-white p-2 rounded-xl border border-line shrink-0">
                   <canvas ref={qrisCanvasRef} className="w-[100px] h-[100px] block" />
-                  <div className="text-[9px] font-bold text-center text-slate-400 mt-1 uppercase">
+                  <div className="text-xs font-bold text-center text-muted mt-1">
                     Preview Statis
                   </div>
                 </div>
 
                 <div className="space-y-1.5 text-xs flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-extrabold text-slate-900 text-sm truncate">
+                    <span className="font-extrabold text-ink text-sm truncate">
                       {merchantInfo.merchantName}
                     </span>
                     {merchantInfo.crcValid && (
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full shrink-0">
+                      <span className="text-xs font-bold text-success bg-success-soft px-2 py-0.5 rounded-full shrink-0">
                         CRC Valid
                       </span>
                     )}
                   </div>
 
-                  <div className="text-[11px] text-slate-500">
-                    Kota: <span className="font-semibold text-slate-700">{merchantInfo.merchantCity}</span>
+                  <div className="text-xs text-muted">
+                    Kota: <span className="font-semibold text-ink-soft">{merchantInfo.merchantCity}</span>
                   </div>
 
-                  <div className="text-[11px] text-slate-500">
-                    Tipe: <span className="font-semibold text-slate-700">{merchantInfo.pointOfInitiation === '11' ? 'Statis (Merchant)' : 'Dinamis'}</span>
+                  <div className="text-xs text-muted">
+                    Tipe: <span className="font-semibold text-ink-soft">{merchantInfo.pointOfInitiation === '11' ? 'Statis (Merchant)' : 'Dinamis'}</span>
                   </div>
 
                   <div className="pt-1">
                     <button
                       type="button"
                       onClick={() => handleQrisTextChange('')}
-                      className="text-[11px] font-bold text-rose-600 hover:text-rose-700 flex items-center gap-1"
+                      className="text-xs font-bold text-danger hover:text-danger flex items-center gap-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Hapus QRIS Ini</span>
@@ -814,16 +814,16 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
         {/* Feedback Message */}
         {cloudFeedback && (
-          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <div className="p-3 rounded-2xl bg-success-soft border border-success-line text-success text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+            <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
             <span>{cloudFeedback}</span>
           </div>
         )}
 
         {/* Action Footer: Save to Google Cloud */}
-        <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-            <Cloud className="w-4 h-4 text-indigo-600" />
+        <div className="pt-2 border-t border-line flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 text-xs text-muted">
+            <Cloud className="w-4 h-4 text-brand-ink" />
             <span>Tersinkron ke Google Cloud Firestore</span>
           </div>
 
@@ -831,7 +831,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 sm:flex-initial py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors"
+              className="flex-1 sm:flex-initial py-2.5 px-4 bg-raised hover:bg-raised-2 text-ink-soft text-xs font-bold rounded-xl transition-colors"
             >
               Tutup
             </button>
@@ -841,7 +841,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
               id="save-cloud-payment-btn"
               onClick={handleSaveToCloud}
               disabled={isSavingCloud}
-              className="flex-1 sm:flex-initial py-2.5 px-5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              className="flex-1 sm:flex-initial py-2.5 px-5 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Cloud className="w-4 h-4" />
               <span>{isSavingCloud ? 'Menyimpan ke Cloud...' : 'Simpan ke Google Cloud'}</span>

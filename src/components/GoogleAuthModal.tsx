@@ -101,19 +101,19 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-5 my-auto animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+        <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-700 shadow-2xs">
+            <div className="w-10 h-10 rounded-2xl bg-brand-soft border border-brand-line flex items-center justify-center text-brand-ink">
               <Cloud className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-extrabold text-slate-900 text-base leading-snug">
+              <h3 className="font-extrabold text-ink text-base leading-snug">
                 Akun Google & Cloud Sync
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 Penyimpanan data cloud otomatis NanSplit
               </p>
             </div>
@@ -122,7 +122,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -130,15 +130,15 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 
         {/* Feedback / Alerts */}
         {syncFeedback && (
-          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <div className="p-3 rounded-2xl bg-success-soft border border-success-line text-success text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
             <span>{syncFeedback}</span>
           </div>
         )}
 
         {errorMsg && (
-          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <div className="p-3 rounded-2xl bg-danger-soft border border-danger-line text-danger text-xs font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-danger shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
@@ -147,31 +147,31 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         {currentUser ? (
           <div className="space-y-4">
             {/* User Profile Card */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center gap-3">
+            <div className="p-4 rounded-2xl bg-raised flex items-center gap-3">
               {currentUser.photoURL ? (
                 <img
                   src={currentUser.photoURL}
                   alt={currentUser.displayName || 'Google User'}
                   referrerPolicy="no-referrer"
-                  className="w-12 h-12 rounded-full border-2 border-white shadow-xs"
+                  className="w-12 h-12 rounded-full border-2 border-white"
                 />
               ) : (
-                <div className="w-12 h-12 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold text-lg shadow-xs">
+                <div className="w-12 h-12 rounded-full bg-brand text-white flex items-center justify-center font-bold text-lg">
                   {(currentUser.displayName || currentUser.email || 'U').charAt(0).toUpperCase()}
                 </div>
               )}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-extrabold text-slate-900 text-sm truncate">
+                  <span className="font-extrabold text-ink text-sm truncate">
                     {currentUser.displayName || 'Pengguna Google'}
                   </span>
-                  <span className="text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                  <span className="text-xs font-bold text-success bg-success-soft px-1.5 py-0.5 rounded">
                     TERHUBUNG
                   </span>
                 </div>
-                <div className="text-xs text-slate-500 truncate">{currentUser.email}</div>
-                <div className="text-[10px] text-indigo-600 font-medium mt-0.5 flex items-center gap-1">
+                <div className="text-xs text-muted truncate">{currentUser.email}</div>
+                <div className="text-xs text-brand-ink font-medium mt-0.5 flex items-center gap-1">
                   <ShieldCheck className="w-3 h-3" />
                   Google Firestore Database
                 </div>
@@ -180,24 +180,24 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 
             {/* Cloud Status Breakdown */}
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              <div className="p-3 rounded-xl bg-raised space-y-1">
+                <span className="text-xs font-bold text-muted block">
                   Riwayat Patungan
                 </span>
-                <span className="font-extrabold text-slate-900 block text-sm">
+                <span className="font-extrabold text-ink block text-sm">
                   {StorageService.getSessions().length} Sesi Aktif
                 </span>
-                <span className="text-[10px] text-emerald-600 font-medium">✓ Tersimpan di Cloud</span>
+                <span className="text-xs text-success font-medium">✓ Tersimpan di Cloud</span>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              <div className="p-3 rounded-xl bg-raised space-y-1">
+                <span className="text-xs font-bold text-muted block">
                   Rekening & QRIS
                 </span>
-                <span className="font-extrabold text-slate-900 block text-sm">
+                <span className="font-extrabold text-ink block text-sm">
                   {StorageService.getBankAccounts().length + StorageService.getEWallets().length} Akun
                 </span>
-                <span className="text-[10px] text-emerald-600 font-medium">✓ Siap Dibagikan</span>
+                <span className="text-xs text-success font-medium">✓ Siap Dibagikan</span>
               </div>
             </div>
 
@@ -207,7 +207,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 type="button"
                 onClick={handleManualSyncNow}
                 disabled={isLoading}
-                className="w-full py-2.5 px-4 rounded-xl bg-indigo-50 hover:bg-indigo-100 active:bg-indigo-200 text-indigo-700 font-bold text-xs flex items-center justify-center gap-2 border border-indigo-200 transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-brand-soft hover:bg-brand-soft active:bg-brand-soft text-brand-ink font-bold text-xs flex items-center justify-center gap-2 border border-brand-line transition-colors"
               >
                 {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
                 <span>Sinkronkan Sekarang dengan Cloud</span>
@@ -217,7 +217,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 type="button"
                 onClick={handleGoogleLogout}
                 disabled={isLoading}
-                className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 active:bg-slate-100 text-rose-600 font-bold text-xs flex items-center justify-center gap-2 border border-slate-200 transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-danger font-bold text-xs flex items-center justify-center gap-2 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
                 <span>Keluar dari Akun Google</span>
@@ -228,7 +228,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           <div className="space-y-4 text-center">
             {/* Google Prompt */}
             <div className="py-1 space-y-2">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100 shadow-xs">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-brand-soft text-brand-ink flex items-center justify-center border border-brand-line">
                 <svg className="w-6 h-6" viewBox="0 0 24 24">
                   <path
                     fill="#4285F4"
@@ -249,11 +249,11 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 </svg>
               </div>
 
-              <h4 className="font-extrabold text-slate-900 text-lg">
+              <h4 className="font-extrabold text-ink text-lg">
                 Masuk dengan Akun Google
               </h4>
 
-              <p className="text-xs text-slate-600 leading-relaxed px-2">
+              <p className="text-xs text-ink-soft leading-relaxed px-2">
                 Simpan riwayat patungan, nomor rekening bank, QRIS, dan data kontak langsung aman di Google Firestore.
               </p>
             </div>
@@ -263,7 +263,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={isLoading}
-                className="w-full py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2.5"
+                className="w-full py-3 px-4 rounded-full bg-brand hover:bg-card active:bg-card text-white font-bold text-sm hover:shadow-lg transition-all flex items-center justify-center gap-2.5"
               >
                 {isLoading ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
@@ -273,12 +273,12 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 <span>Masuk dengan Google</span>
               </button>
 
-              <div className="flex items-center justify-between px-1 text-[11px] pt-2">
+              <div className="flex items-center justify-between px-1 text-xs pt-2">
                 <a
                   href={window.location.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-slate-500 hover:text-indigo-600 font-medium flex items-center gap-1"
+                  className="text-muted hover:text-brand-ink font-medium flex items-center gap-1"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Buka di Tab Baru
@@ -286,7 +286,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="text-slate-400 hover:text-slate-700 font-medium"
+                  className="text-muted hover:text-ink-soft font-medium"
                 >
                   Tutup
                 </button>

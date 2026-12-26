@@ -193,15 +193,15 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 my-auto">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+        <div className="flex items-start justify-between border-b border-line pb-3">
           <div>
-            <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600">
+            <div className="text-xs font-bold text-brand-ink">
               Rekapitulasi Total
             </div>
-            <h3 className="font-bold text-slate-900 text-lg leading-tight">
+            <h3 className="font-bold text-ink text-lg leading-tight">
               Ringkasan Split Bill Semua Member
             </h3>
           </div>
@@ -209,14 +209,14 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Scrollable Card Container */}
-        <div className="bg-slate-100/70 p-3 rounded-2xl flex justify-center overflow-x-auto max-h-[480px] overflow-y-auto border border-slate-200/60">
+        <div className="bg-raised p-3 rounded-2xl flex justify-center overflow-x-auto max-h-[480px] overflow-y-auto">
           <div className="scale-90 sm:scale-95 origin-top transition-transform">
             <TotalSummaryExportCard
               session={session}
@@ -233,7 +233,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
         </div>
 
         {exportFeedback && (
-          <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs text-center font-semibold animate-in fade-in">
+          <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs text-center font-semibold animate-in fade-in">
             {exportFeedback}
           </div>
         )}
@@ -245,7 +245,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
               type="button"
               onClick={handleSharePng}
               disabled={isExporting}
-              className="py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5"
+              className="py-2.5 px-4 bg-brand hover:bg-card active:bg-card disabled:opacity-50 text-white text-xs font-bold rounded-full transition-all flex items-center justify-center gap-1.5"
             >
               {isExporting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -259,9 +259,9 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
               type="button"
               onClick={handleDownloadPngOnly}
               disabled={isExporting}
-              className="py-2.5 px-4 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl shadow-xs transition-colors flex items-center justify-center gap-1.5"
+              className="py-2.5 px-4 bg-surface hover:bg-raised text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
             >
-              <Download className="w-4 h-4 text-slate-600" />
+              <Download className="w-4 h-4 text-ink-soft" />
               <span>Unduh File PNG</span>
             </button>
           </div>
@@ -270,19 +270,19 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
             <button
               type="button"
               onClick={handleShareWhatsAppText}
-              className="flex-1 py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
+              className="flex-1 py-2 px-3 bg-success-soft hover:bg-success-soft text-success border border-success-line text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
             >
-              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+              <MessageCircle className="w-3.5 h-3.5 text-success" />
               <span>Share Teks ke WhatsApp Grup</span>
             </button>
 
             <button
               type="button"
               onClick={handleCopySummaryText}
-              className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
+              className="py-2 px-3 bg-raised hover:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
               title="Salin rekap teks"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? 'Tersalin!' : 'Salin Teks'}</span>
             </button>
           </div>

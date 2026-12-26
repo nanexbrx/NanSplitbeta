@@ -63,15 +63,15 @@ const ReceiptPhotoModal = lazy(() =>
 const MATCH_STATE_BADGE: Record<FieldMatchState, { label: string; className: string }> = {
   MATCH: {
     label: 'MATCH',
-    className: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+    className: 'bg-success-soft text-success border border-success-line',
   },
   MISMATCH: {
     label: 'MISMATCH',
-    className: 'bg-rose-100 text-rose-800 border border-rose-200',
+    className: 'bg-danger-soft text-danger border border-danger-line',
   },
   'NOT AVAILABLE': {
     label: 'NOT AVAILABLE',
-    className: 'bg-slate-100 text-slate-600 border border-slate-200',
+    className: 'bg-raised text-ink-soft',
   },
 };
 
@@ -146,7 +146,7 @@ const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
       type="button"
       onClick={onClick}
       title={`Buka pratinjau ${receipt.name || receipt.merchantName || `Struk ${receiptIndex + 1}`}`}
-      className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:border-sky-400 transition-colors"
+      className="w-12 h-12 rounded-lg bg-raised overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-colors"
     >
       {thumbUrl ? (
         <img
@@ -155,9 +155,9 @@ const ManageHubReceiptThumb: React.FC<ManageHubReceiptThumbProps> = ({
           className="w-full h-full object-cover object-top"
         />
       ) : loading ? (
-        <Loader2 className="w-4 h-4 text-sky-600 animate-spin" />
+        <Loader2 className="w-4 h-4 text-ink-soft animate-spin" />
       ) : (
-        <ImageIcon className="w-4 h-4 text-slate-400" />
+        <ImageIcon className="w-4 h-4 text-muted" />
       )}
     </button>
   );
@@ -840,19 +840,19 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-5 my-auto max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-auto max-h-[92vh] overflow-y-auto">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+        <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-700 shrink-0">
+            <div className="w-10 h-10 rounded-2xl bg-brand-soft border border-brand-line flex items-center justify-center text-brand-ink shrink-0">
               <Link2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-extrabold text-slate-900 text-base">
+              <h3 className="font-extrabold text-ink text-base">
                 Payment Hub (Payer Link &amp; Member Link)
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 Bagikan Payer Link ke 1 penanggung jawab pembayaran dan Member Link ke seluruh anggota.
               </p>
             </div>
@@ -861,7 +861,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -870,7 +870,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         {(errorMsg || warningMsg || successMsg) && (
           <div className="sticky top-0 z-20 space-y-2">
             {errorMsg && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start justify-between gap-2 shadow-sm">
+              <div className="p-3 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-medium flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span className="break-words">{errorMsg}</span>
@@ -878,7 +878,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setErrorMsg(null)}
-                  className="p-0.5 text-rose-500 hover:text-rose-800 rounded cursor-pointer shrink-0"
+                  className="p-0.5 text-danger hover:text-danger rounded cursor-pointer shrink-0"
                   aria-label="Tutup pesan error"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -887,14 +887,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             )}
 
             {warningMsg && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2 shadow-sm">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div className="p-3 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs font-medium flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-warn" />
                 <span className="break-words">{warningMsg}</span>
               </div>
             )}
 
             {successMsg && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2 shadow-sm">
+              <div className="p-3 rounded-xl bg-success-soft border border-success-line text-success text-xs font-semibold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{successMsg}</span>
               </div>
@@ -903,14 +903,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         )}
 
         {!currentUser ? (
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center mx-auto">
+          <div className="bg-raised rounded-2xl p-6 text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-brand-soft text-brand-ink flex items-center justify-center mx-auto">
               <ShieldCheck className="w-6 h-6" />
             </div>
-            <h4 className="font-extrabold text-slate-900 text-sm">
+            <h4 className="font-extrabold text-ink text-sm">
               Login Google Diperlukan untuk Pemilik
             </h4>
-            <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+            <p className="text-xs text-muted max-w-md mx-auto leading-relaxed">
               Pengunjung link Payment Hub tidak perlu login, tetapi Anda sebagai pemilik perlu login Google agar hanya Anda yang dapat mengelola link, membaca bukti transfer, dan mengonfirmasi status Lunas.
             </p>
             <button
@@ -919,7 +919,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 onClose();
                 onRequestGoogleLogin();
               }}
-              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-2 shadow-xs"
+              className="px-4 py-2.5 bg-brand hover:bg-card text-white text-xs font-bold rounded-full inline-flex items-center gap-2"
             >
               <LogIn className="w-4 h-4" />
               <span>Masuk dengan Google</span>
@@ -927,12 +927,12 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
           </div>
         ) : !shareToken ? (
           <>
-            <div className="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-5 space-y-4 text-center">
+            <div className="bg-brand-soft border border-brand-line rounded-2xl p-5 space-y-4 text-center">
               <div className="space-y-1">
-                <h4 className="font-extrabold text-slate-900 text-base">
+                <h4 className="font-extrabold text-ink text-base">
                   Siapkan Link Payment Hub untuk Sesi Ini
                 </h4>
-                <p className="text-xs text-slate-600 max-w-md mx-auto">
+                <p className="text-xs text-ink-soft max-w-md mx-auto">
                   Semua anggota ({memberBills.length} orang), rincian item, foto struk, QRIS, dan rekening tujuan sesi ini akan tersedia dalam satu link publik yang aman.
                 </p>
               </div>
@@ -940,7 +940,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={handlePublishOrSync}
-                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl shadow-xs inline-flex items-center gap-2"
+                className="px-5 py-2.5 bg-brand hover:bg-card disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold rounded-full inline-flex items-center gap-2"
               >
                 {busyAction === 'publish' ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -956,14 +956,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
 
             {(session.receipts || []).length > 0 && (
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="bg-raised rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 text-sky-600" />
+                    <h4 className="text-xs font-extrabold text-ink-soft flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-ink-soft" />
                       <span>Status Foto Struk Tagihan ({session.receipts.length})</span>
                     </h4>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-xs text-muted">
                       Foto struk tersinkron otomatis ke cloud agar bisa diakses di iPad, Payer Link, dan Member Link.
                     </p>
                   </div>
@@ -973,7 +973,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         type="button"
                         disabled={busyAction !== null}
                         onClick={handleForceSyncOwnerReceipts}
-                        className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                       >
                         {busyAction === 'sync_receipts' ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -987,7 +987,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       type="button"
                       disabled={inspectingReceipts}
                       onClick={() => void loadReceiptSyncInspection()}
-                      className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-bold text-brand-ink hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${inspectingReceipts ? 'animate-spin' : ''}`} />
                       <span>Periksa Ulang</span>
@@ -996,13 +996,13 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
 
                 {receiptInspectWarning && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 font-medium">
+                  <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-xs text-warn font-medium">
                     {receiptInspectWarning}
                   </div>
                 )}
 
                 {receiptSyncItems.some((i) => i.status === 'missing_cloud_and_local') && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 leading-relaxed">
+                  <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-xs text-danger leading-relaxed">
                     <strong>Perhatian:</strong> Ada foto struk yang belum tersinkron ke cloud dari perangkat asal. Buka NanSplit di perangkat yang mengunggah foto tersebut dalam kondisi online, atau buka &quot;Lihat Foto&quot; untuk unggah ulang sebelum mengaktifkan Payment Hub.
                   </div>
                 )}
@@ -1014,37 +1014,37 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       !item || inspectingReceipts
                         ? {
                             label: 'Memeriksa...',
-                            cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                            cls: 'bg-raised text-ink-soft',
                           }
                         : item.status === 'synced_cloud'
                           ? {
                               label: 'Tersedia di Cloud',
-                              cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                              cls: 'bg-success-soft text-success border-success-line',
                             }
                           : item.status === 'local_ready'
                             ? {
                                 label: 'Siap di Perangkat Ini',
-                                cls: 'bg-sky-50 text-sky-700 border-sky-200',
+                                cls: 'bg-raised text-ink-soft',
                               }
                             : item.status === 'missing_cloud_and_local'
                               ? {
                                   label: 'Belum Tersinkron dari Perangkat Asal',
-                                  cls: 'bg-rose-50 text-rose-700 border-rose-200',
+                                  cls: 'bg-danger-soft text-danger border-danger-line',
                                 }
                               : item.status === 'offline_or_unauth'
                                 ? {
                                     label: 'Butuh Login Google',
-                                    cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                    cls: 'bg-warn-soft text-warn border-warn-line',
                                   }
                                 : {
                                     label: 'Tanpa Foto',
-                                    cls: 'bg-slate-100 text-slate-500 border-slate-200',
+                                    cls: 'bg-raised text-muted',
                                   };
 
                     return (
                       <div
                         key={rec.id || idx}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 flex-wrap"
+                        className="bg-surface rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 flex-wrap"
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <ManageHubReceiptThumb
@@ -1061,17 +1061,17 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-slate-900 truncate">
+                              <span className="text-xs font-bold text-ink truncate">
                                 {rec.name || rec.merchantName || `Struk ${idx + 1}`}
                               </span>
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
+                                className={`text-xs font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
                               >
                                 {item?.status === 'synced_cloud' && <CloudCheck className="w-3 h-3" />}
                                 <span>{statusBadge.label}</span>
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
+                            <p className="text-xs text-muted mt-0.5">
                               {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
                             </p>
                           </div>
@@ -1079,7 +1079,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setViewingReceiptInHubModal({ receipt: rec, index: idx })}
-                          className="px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          className="px-2.5 py-1.5 bg-raised hover:bg-raised text-ink-soft rounded-lg text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span>Lihat Foto</span>
@@ -1094,25 +1094,25 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         ) : (
           <>
             {/* Link Controls */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+            <div className="bg-raised rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span
-                    className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md ${
+                    className={`text-xs font-extrabold px-2 py-0.5 rounded-md ${
                       isActive
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                        : 'bg-slate-200 text-slate-700'
+                        ? 'bg-success-soft text-success border border-success-line'
+                        : 'bg-raised-2 text-ink-soft'
                     }`}
                   >
                     {isActive ? 'Link Aktif' : 'Link Nonaktif'}
                   </span>
                   {isClosed && (
-                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 inline-flex items-center gap-1">
+                    <span className="text-xs font-extrabold px-2 py-0.5 rounded-md bg-warn-soft text-warn border border-warn-line inline-flex items-center gap-1">
                       <Lock className="w-2.5 h-2.5" />
                       <span>Ditutup (Final)</span>
                     </span>
                   )}
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-xs text-muted">
                     Token unik {shareToken.length} karakter
                   </span>
                 </div>
@@ -1124,8 +1124,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     onClick={handleToggleClosed}
                     className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
                       isClosed
-                        ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
-                        : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                        ? 'bg-brand border-brand text-white hover:bg-card'
+                        : 'bg-surface text-ink hover:bg-raised-2'
                     }`}
                     title={
                       isClosed
@@ -1140,19 +1140,19 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               </div>
 
               {/* PAYER LINK CARD (1 Penanggung Jawab Pembayaran) */}
-              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2.5">
+              <div className="bg-warn-soft border border-warn-line rounded-2xl p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-950">
+                      <span className="inline-flex items-center gap-1 text-xs font-extrabold px-2 py-0.5 rounded-md bg-warn-soft text-warn">
                         <Crown className="w-3 h-3" />
                         <span>PAYER LINK</span>
                       </span>
-                      <span className="text-[10px] font-bold text-amber-900">
+                      <span className="text-xs font-bold text-warn">
                         Khusus 1 Penanggung Jawab Pembayaran
                       </span>
                     </div>
-                    <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                    <p className="text-xs text-warn leading-relaxed">
                       Akses penuh kelola pelunasan, review semua bukti transfer, analisa AI, metode QRIS/rekening, dan tutup sesi. <strong>Jangan bagikan ke grup anggota.</strong>
                     </p>
                   </div>
@@ -1166,12 +1166,12 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         readOnly
                         value={payerUrl}
                         aria-label="Payer Link"
-                        className="flex-1 bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-800 select-all"
+                        className="flex-1 bg-surface border border-warn-line rounded-xl px-3 py-2 text-xs text-ink select-all"
                       />
                       <button
                         type="button"
                         onClick={handleCopyPayerUrl}
-                        className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1 shrink-0 cursor-pointer"
+                        className="px-3 py-2 bg-warn-strong hover:bg-warn-strong text-white text-xs font-bold rounded-full flex items-center gap-1 shrink-0 cursor-pointer"
                       >
                         {copiedPayerLink ? (
                           <Check className="w-3.5 h-3.5" />
@@ -1185,7 +1185,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSharePayerUrl}
-                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                        className="px-3 py-1.5 bg-warn-strong hover:bg-warn-strong text-white text-xs font-bold rounded-full flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                         <span>Bagikan Payer Link</span>
@@ -1195,7 +1195,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => setOpenedNewTabHint(true)}
-                        className="px-3 py-1.5 bg-white border border-amber-200 hover:bg-amber-100/60 text-amber-950 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
+                        className="px-3 py-1.5 bg-surface border border-warn-line hover:bg-warn-soft text-warn text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>Buka Mode Payer</span>
@@ -1203,15 +1203,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     </div>
                   </>
                 ) : (
-                  <div className="bg-white border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3 flex-wrap">
-                    <span className="text-[11px] text-amber-900">
+                  <div className="bg-surface border border-warn-line rounded-xl p-3 flex items-center justify-between gap-3 flex-wrap">
+                    <span className="text-xs text-warn">
                       Bill lama ini belum memiliki kunci Payer Link. Aktifkan sekarang tanpa mengubah Member Link yang sudah ada.
                     </span>
                     <button
                       type="button"
                       disabled={busyAction !== null}
                       onClick={handlePublishOrSync}
-                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      className="px-3 py-1.5 bg-warn-strong hover:bg-warn-strong disabled:opacity-50 text-white text-xs font-bold rounded-full inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
                       {busyAction === 'publish' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1225,18 +1225,18 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               </div>
 
               {/* MEMBER LINK CARD (Seluruh Anggota) */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+              <div className="bg-surface rounded-2xl p-3.5 space-y-2.5">
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800">
+                    <span className="inline-flex items-center gap-1 text-xs font-extrabold px-2 py-0.5 rounded-md bg-brand-soft text-brand-ink">
                       <Link2 className="w-3 h-3" />
                       <span>MEMBER LINK</span>
                     </span>
-                    <span className="text-[10px] font-bold text-slate-600">
+                    <span className="text-xs font-bold text-ink-soft">
                       Dibagikan ke Seluruh Anggota
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                  <p className="text-xs text-muted leading-relaxed">
                     Untuk melihat rincian belanja pribadi, QRIS/rekening pembayaran, serta upload dan memantau bukti transfer masing-masing.
                   </p>
                 </div>
@@ -1247,12 +1247,12 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     readOnly
                     value={publicUrl}
                     aria-label="Member Link"
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-700 select-all"
+                    className="flex-1 bg-raised rounded-xl px-3 py-2 text-xs text-ink-soft select-all"
                   />
                   <button
                     type="button"
                     onClick={handleCopyUrl}
-                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1 shrink-0 cursor-pointer"
+                    className="px-3 py-2 bg-brand hover:bg-card text-white text-xs font-bold rounded-full flex items-center gap-1 shrink-0 cursor-pointer"
                   >
                     {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedLink ? 'Tersalin' : 'Salin'}</span>
@@ -1263,7 +1263,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   <button
                     type="button"
                     onClick={handleSharePublicUrl}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                    className="px-3 py-1.5 bg-brand hover:bg-card text-white text-xs font-bold rounded-full flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
                     <span>Bagikan Member Link</span>
@@ -1275,7 +1275,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={() => setOpenedNewTabHint(true)}
-                      className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
+                      className="px-3 py-1.5 bg-surface hover:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl inline-flex items-center gap-1 transition-colors"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Buka Tampilan Anggota</span>
@@ -1284,7 +1284,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     <button
                       type="button"
                       disabled
-                      className="px-3 py-1.5 bg-slate-100 border border-slate-200 text-slate-400 text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-not-allowed"
+                      className="px-3 py-1.5 bg-raised text-muted text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-not-allowed"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Buka Tampilan Anggota</span>
@@ -1294,32 +1294,32 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               </div>
 
               {originStatus?.isDevPreviewHost && originStatus.isSuggestedPublicOriginLive && (
-                <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-[11px] leading-relaxed">
-                  <strong>Tautan Publik Independen:</strong> Kedua link di atas langsung membuka Payment Hub publik (<span className="font-mono">{originStatus.suggestedPublicOrigin}</span>) tanpa login Google.
+                <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs leading-relaxed">
+                  <strong>Tautan Publik Independen:</strong> Kedua link di atas langsung membuka Payment Hub publik (<span className="">{originStatus.suggestedPublicOrigin}</span>) tanpa login Google.
                 </div>
               )}
 
               {originStatus?.isDevPreviewHost && !originStatus.isSuggestedPublicOriginLive && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
+                <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs leading-relaxed">
                   <strong>Info Preview Privat (`ais-dev`):</strong> URL preview editor AI Studio meminta login Google jika dibuka teman Anda. Gunakan origin Payment Hub publik di Vercel untuk akses tanpa login.
                 </div>
               )}
 
               {isClosed && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] leading-relaxed">
+                <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs leading-relaxed">
                   <strong>Mode Tagihan Ditutup:</strong> Pengunjung tetap bisa membuka tautan untuk melihat ringkasan final &amp; riwayat pelunasan, namun upload bukti transfer baru diblokir. Menghapus tagihan akan otomatis menonaktifkan tautan ini.
                 </div>
               )}
 
               {openedNewTabHint && publicUrl && (
-                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+                <div className="p-2.5 rounded-xl bg-raised text-xs text-ink-soft flex items-center justify-between gap-2 flex-wrap">
                   <span>
                     Tampilan publik dibuka di tab baru. Jika tab baru terblokir, salin URL-nya langsung.
                   </span>
                   <button
                     type="button"
                     onClick={handleCopyUrl}
-                    className="font-bold text-indigo-600 hover:underline shrink-0 flex items-center gap-1"
+                    className="font-bold text-brand-ink hover:underline shrink-0 flex items-center gap-1"
                   >
                     <Copy className="w-3 h-3" />
                     <span>{copiedLink ? 'Tersalin' : 'Salin Member Link'}</span>
@@ -1330,14 +1330,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
             {/* Receipt Photos & Cross-Device Cloud Sync Status */}
             {(session.receipts || []).length > 0 && (
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
+              <div className="bg-raised rounded-2xl p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 text-sky-600" />
+                    <h4 className="text-xs font-extrabold text-ink-soft flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-ink-soft" />
                       <span>Struk Hasil Scan Tagihan ({session.receipts.length})</span>
                     </h4>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-xs text-muted">
                       Hanya hasil scan final yang tampil di Payment Hub. Foto asli tetap tersimpan aman di arsip internal pemilik.
                     </p>
                   </div>
@@ -1347,7 +1347,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         type="button"
                         disabled={busyAction !== null}
                         onClick={() => void runHubReceiptRepair()}
-                        className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[11px] font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                       >
                         {busyAction === 'sync_hub_receipts' || busyAction === 'sync_receipts' ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -1364,7 +1364,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         setThumbRefreshNonce((n) => n + 1);
                         void loadReceiptSyncInspection();
                       }}
-                      className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-bold text-brand-ink hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${inspectingReceipts ? 'animate-spin' : ''}`} />
                       <span>Cek Foto</span>
@@ -1373,7 +1373,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 </div>
 
                 {receiptInspectWarning && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 font-medium">
+                  <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-xs text-warn font-medium">
                     {receiptInspectWarning}
                   </div>
                 )}
@@ -1388,46 +1388,46 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               busyAction === 'sync_hub_receipts'
                                 ? 'Menyinkronkan ke Hub...'
                                 : 'Memeriksa...',
-                            cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                            cls: 'bg-raised text-ink-soft',
                           }
                         : !isReceiptProcessedScanEligible(rec)
                           ? {
                               label: 'Belum Ada Hasil Scan',
-                              cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                              cls: 'bg-warn-soft text-warn border-warn-line',
                             }
                           : item.hasHubPrimary && !item.needsHubSync
                             ? {
                                 label: 'Tampil di Hub',
-                                cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                cls: 'bg-success-soft text-success border-success-line',
                               }
                             : item.needsHubSync || item.status === 'local_ready'
                               ? {
                                   label: 'Perlu Sync ke Hub',
-                                  cls: 'bg-sky-50 text-sky-700 border-sky-200',
+                                  cls: 'bg-raised text-ink-soft',
                                 }
                               : item.status === 'synced_cloud'
                                 ? {
                                     label: 'Tersedia di Cloud',
-                                    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                    cls: 'bg-success-soft text-success border-success-line',
                                   }
                                 : item.status === 'missing_cloud_and_local'
                                   ? {
                                       label: 'Belum Tersinkron dari Perangkat Asal',
-                                      cls: 'bg-rose-50 text-rose-700 border-rose-200',
+                                      cls: 'bg-danger-soft text-danger border-danger-line',
                                     }
                                   : item.status === 'offline_or_unauth'
                                     ? {
                                         label: 'Butuh Login Google',
-                                        cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                        cls: 'bg-warn-soft text-warn border-warn-line',
                                       }
                                     : {
                                         label: 'Tanpa Foto',
-                                        cls: 'bg-slate-100 text-slate-500 border-slate-200',
+                                        cls: 'bg-raised text-muted',
                                       };
                     return (
                       <div
                         key={rec.id || idx}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 flex-wrap"
+                        className="bg-surface rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 flex-wrap"
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <ManageHubReceiptThumb
@@ -1445,18 +1445,18 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-slate-900 truncate">
+                              <span className="text-xs font-bold text-ink truncate">
                                 {rec.name || rec.merchantName || `Struk ${idx + 1}`}
                               </span>
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
+                                className={`text-xs font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1 ${statusBadge.cls}`}
                               >
                                 {(item?.hasHubPrimary || item?.status === 'synced_cloud') &&
                                   !item?.needsHubSync && <CloudCheck className="w-3 h-3" />}
                                 <span>{statusBadge.label}</span>
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-xs text-muted">
                               {rec.date} • {formatCurrency(rec.grandTotal || 0, session.currency)}
                             </p>
                           </div>
@@ -1464,7 +1464,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setViewingReceiptInHubModal({ receipt: rec, index: idx })}
-                          className="px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          className="px-2.5 py-1.5 bg-raised hover:bg-raised text-ink-soft rounded-lg text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span>Lihat Foto</span>
@@ -1480,10 +1480,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
-                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  <h4 className="text-xs font-extrabold text-ink-soft">
                     Bukti Transfer Masuk ({proofs.length})
                   </h4>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-xs text-muted">
                     AI otomatis memverifikasi bukti masuk. Risiko Rendah &amp; Risiko Sedang (tanpa konflik kritis) otomatis Lunas; Risiko Tinggi atau data belum lengkap ditahan untuk review pemilik.
                   </p>
                 </div>
@@ -1491,7 +1491,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   type="button"
                   onClick={() => loadProofs(shareToken)}
                   disabled={loadingProofs}
-                  className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1"
+                  className="text-xs font-bold text-brand-ink hover:underline flex items-center gap-1"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingProofs ? 'animate-spin' : ''}`} />
                   <span>Muat Ulang</span>
@@ -1530,33 +1530,33 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 }
 
                 return (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs bg-raised rounded-xl px-3 py-2">
                     {analyzingCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-bold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-brand-soft text-brand-ink font-bold">
                         <Loader2 className="w-3 h-3 animate-spin" />
                         {analyzingCount} sedang dianalisis AI
                       </span>
                     )}
                     {autoApprovedCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-soft text-success font-bold">
                         <ShieldCheck className="w-3 h-3" />
                         {autoApprovedCount} Auto-Lunas
                       </span>
                     )}
                     {manualReviewCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-warn-soft text-warn font-bold">
                         <Clock className="w-3 h-3" />
                         {manualReviewCount} Perlu Review Pemilik
                       </span>
                     )}
                     {failedAiCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-danger-soft text-danger font-bold">
                         <AlertCircle className="w-3 h-3" />
                         {failedAiCount} Gagal Analisis (Bisa Coba Lagi)
                       </span>
                     )}
                     {analyzingCount === 0 && autoApprovedCount === 0 && manualReviewCount === 0 && failedAiCount === 0 && (
-                      <span className="text-slate-600 font-medium">
+                      <span className="text-ink-soft font-medium">
                         Memantau bukti transfer masuk secara otomatis...
                       </span>
                     )}
@@ -1565,19 +1565,19 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               })()}
 
               {proofsError && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <div className="p-3 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-warn" />
                   <span className="break-words">{proofsError}</span>
                 </div>
               )}
 
               {loadingProofs ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1 text-indigo-600" />
+                <div className="p-6 text-center text-xs text-muted">
+                  <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1 text-brand-ink" />
                   Memuat bukti transfer...
                 </div>
               ) : proofs.length === 0 ? (
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                <div className="p-4 rounded-2xl bg-raised text-xs text-muted text-center">
                   Belum ada bukti transfer yang diunggah pengunjung melalui Payment Hub.
                 </div>
               ) : (
@@ -1643,21 +1643,21 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     return (
                       <div
                         key={proof.proofId}
-                        className="p-3.5 rounded-2xl border border-slate-200 bg-white space-y-2.5"
+                        className="p-3.5 rounded-2xl bg-surface space-y-2.5"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-sm text-slate-900">
+                              <span className="font-bold text-sm text-ink">
                                 {proof.memberName}
                               </span>
                               <span
-                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                className={`text-xs font-bold px-2 py-0.5 rounded ${
                                   proof.status === 'approved'
-                                    ? 'bg-emerald-100 text-emerald-800'
+                                    ? 'bg-success-soft text-success'
                                     : proof.status === 'rejected'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-amber-100 text-amber-900'
+                                      ? 'bg-danger-soft text-danger'
+                                      : 'bg-warn-soft text-warn'
                                 }`}
                               >
                                 {proof.status === 'approved'
@@ -1667,10 +1667,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     : 'Menunggu Review'}
                               </span>
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                className={`text-xs font-bold px-2 py-0.5 rounded ${
                                   memberPaid
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : 'bg-slate-100 text-slate-600'
+                                    ? 'bg-success-soft text-success border border-success-line'
+                                    : 'bg-raised text-ink-soft'
                                 }`}
                               >
                                 Tagihan: {memberPaid ? 'Lunas' : 'Belum Lunas'}
@@ -1678,16 +1678,16 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               {report &&
                                 (report.autoApprovedApplied ||
                                   (proof.status === 'approved' && report.decision === 'auto_approved_lunas')) && (
-                                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-600 text-white inline-flex items-center gap-1">
+                                  <span className="text-xs font-extrabold px-2 py-0.5 rounded bg-success-strong text-white inline-flex items-center gap-1">
                                     <Sparkles className="w-2.5 h-2.5" />
                                     Auto-Lunas AI
                                   </span>
                                 )}
                             </div>
-                            <div className="text-[11px] text-slate-400">
+                            <div className="text-xs text-muted">
                               {new Date(proof.submittedAt).toLocaleString('id-ID')} •{' '}
                               {Math.round(proof.sizeBytes / 1024)} KB • Tagihan:{' '}
-                              <span className="font-semibold text-slate-600">
+                              <span className="font-semibold text-ink-soft">
                                 {formatCurrency(expectedAmount, session.currency)}
                               </span>
                               {proof.senderNote ? ` • "${proof.senderNote}"` : ''}
@@ -1698,7 +1698,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             type="button"
                             disabled={busyAction === `img_${proof.proofId}`}
                             onClick={() => handleViewProofImage(proof)}
-                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5 shrink-0"
+                            className="px-3 py-1.5 bg-raised hover:bg-raised-2 text-ink text-xs font-bold rounded-xl flex items-center gap-1.5 shrink-0"
                           >
                             {busyAction === `img_${proof.proofId}` ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1711,16 +1711,16 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
                         {/* Live Auto-Analysis Progress Indicator */}
                         {lifecycle.isAnalyzing && proof.aiJobState === 'retrying_auto' ? (
-                          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
-                            <Loader2 className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
+                          <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs flex items-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin text-warn shrink-0" />
                             <span className="font-semibold">
                               Layanan AI sedang sibuk, mencoba kembali otomatis...
                               {proof.aiRetryCount ? ` (Percobaan ${proof.aiRetryCount}/3)` : ''}
                             </span>
                           </div>
                         ) : isAnalyzingThis || lifecycle.isAnalyzing ? (
-                          <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center gap-2">
-                            <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                          <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs flex items-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin text-brand-ink shrink-0" />
                             <span className="font-semibold">
                               Menganalisis bukti pembayaran...
                             </span>
@@ -1734,9 +1734,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               lifecycle.needsManualReview))) &&
                         !(lifecycle.isAnalyzing && proof.aiJobState === 'retrying_auto') &&
                         !isAnalyzingThis && (
-                          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-center justify-between gap-2 flex-wrap">
+                          <div className="p-2.5 rounded-xl bg-warn-soft border border-warn-line text-warn text-xs flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-start gap-2 min-w-0">
-                              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                              <Clock className="w-4 h-4 text-warn shrink-0 mt-0.5" />
                               <div>
                                 <span className="font-bold">Menunggu analisis ulang: </span>
                                 <span className="break-words">
@@ -1749,7 +1749,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               type="button"
                               disabled={isAnalyzingThis}
                               onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
-                              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0 cursor-pointer"
+                              className="px-2.5 py-1 bg-brand hover:bg-card text-white text-xs font-bold rounded-lg flex items-center gap-1 shrink-0 cursor-pointer"
                             >
                               <RefreshCw className="w-3 h-3" />
                               <span>Coba Lagi Analisis</span>
@@ -1759,8 +1759,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
                         {/* Instant client-side SHA-256 duplicate alert */}
                         {duplicateHashSiblings.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2">
-                            <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs flex items-start gap-2">
+                            <ShieldAlert className="w-4 h-4 text-danger shrink-0 mt-0.5" />
                             <div>
                               <span className="font-extrabold">Peringatan Duplikat Gambar (SHA-256):</span>{' '}
                               <span>
@@ -1776,39 +1776,39 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           <div
                             className={`p-3 rounded-xl border space-y-2.5 text-xs ${
                               riskLevel === 'high'
-                                ? 'bg-rose-50/70 border-rose-200'
+                                ? 'bg-danger-soft border-danger-line'
                                 : riskLevel === 'medium'
-                                  ? 'bg-amber-50/70 border-amber-200'
-                                  : 'bg-emerald-50/60 border-emerald-200'
+                                  ? 'bg-warn-soft border-warn-line'
+                                  : 'bg-success-soft border-success-line'
                             }`}
                           >
                             {/* Decision Tier Header + Re-analyze */}
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <div className="flex items-center gap-2 flex-wrap">
                                 {riskLevel === 'high' ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white font-extrabold text-[11px]">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-danger-strong text-white font-extrabold text-xs">
                                     <ShieldAlert className="w-3.5 h-3.5" />
                                     Risiko Tinggi • Review Ketat Pemilik
                                   </span>
                                 ) : riskLevel === 'medium' ? (
                                   isAutoLunas ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[11px]">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-strong text-white font-extrabold text-xs">
                                       <ShieldCheck className="w-3.5 h-3.5" />
                                       Risiko Sedang • Otomatis Lunas
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white font-extrabold text-[11px]">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-warn-strong text-white font-extrabold text-xs">
                                       <AlertTriangle className="w-3.5 h-3.5" />
                                       Risiko Sedang • Menunggu Verifikasi
                                     </span>
                                   )
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-extrabold text-[11px]">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-strong text-white font-extrabold text-xs">
                                     <ShieldCheck className="w-3.5 h-3.5" />
                                     {isAutoLunas ? 'Risiko Rendah • Otomatis Lunas' : 'Risiko Rendah • Kemungkinan Sesuai'}
                                   </span>
                                 )}
-                                <span className="text-[11px] font-bold text-slate-700">
+                                <span className="text-xs font-bold text-ink-soft">
                                   Risiko: {report.riskScore}% • OCR: {report.confidenceScore}%
                                 </span>
                               </div>
@@ -1817,7 +1817,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 type="button"
                                 disabled={isAnalyzingThis}
                                 onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
-                                className="text-[11px] font-bold text-indigo-700 hover:underline flex items-center gap-1"
+                                className="text-xs font-bold text-brand-ink hover:underline flex items-center gap-1"
                               >
                                 <RefreshCw className={`w-3 h-3 ${isAnalyzingThis ? 'animate-spin' : ''}`} />
                                 <span>Analisa Ulang</span>
@@ -1826,42 +1826,42 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
                             {/* Explainable Decision Rationale */}
                             {report.decisionReason && (
-                              <div className="bg-white/90 rounded-lg px-2.5 py-2 border border-slate-200/80 text-[11px] text-slate-800 leading-relaxed">
-                                <span className="font-extrabold text-slate-900">Keputusan AI: </span>
+                              <div className="bg-base/90 rounded-lg px-2.5 py-2 border border-line text-xs text-ink leading-relaxed">
+                                <span className="font-extrabold text-ink">Keputusan AI: </span>
                                 {report.decisionReason}
                               </div>
                             )}
 
                             {/* Separate Risk & OCR Confidence Score Bars */}
                             <div className="grid grid-cols-2 gap-2">
-                              <div className="bg-white/80 rounded-lg p-2 border border-slate-200/80">
-                                <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-1">
+                              <div className="bg-base/90 rounded-lg p-2 border border-line">
+                                <div className="flex justify-between text-xs font-bold text-ink-soft mb-1">
                                   <span>
                                     Skor Risiko ({riskLevel === 'high' ? 'Tinggi' : riskLevel === 'medium' ? 'Sedang' : 'Rendah'})
                                   </span>
                                   <span>{report.riskScore}/100</span>
                                 </div>
-                                <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                <div className="w-full bg-raised-2 h-1.5 rounded-full overflow-hidden">
                                   <div
                                     className={`h-full ${
                                       riskLevel === 'high'
-                                        ? 'bg-rose-600'
+                                        ? 'bg-danger-strong'
                                         : riskLevel === 'medium'
-                                          ? 'bg-amber-500'
-                                          : 'bg-emerald-500'
+                                          ? 'bg-warn-strong'
+                                          : 'bg-success-strong'
                                     }`}
                                     style={{ width: `${report.riskScore}%` }}
                                   />
                                 </div>
                               </div>
-                              <div className="bg-white/80 rounded-lg p-2 border border-slate-200/80">
-                                <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-1">
+                              <div className="bg-base/90 rounded-lg p-2 border border-line">
+                                <div className="flex justify-between text-xs font-bold text-ink-soft mb-1">
                                   <span>Keyakinan Baca OCR</span>
                                   <span>{report.confidenceScore}/100</span>
                                 </div>
-                                <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                <div className="w-full bg-raised-2 h-1.5 rounded-full overflow-hidden">
                                   <div
-                                    className="h-full bg-indigo-600"
+                                    className="h-full bg-brand"
                                     style={{ width: `${report.confidenceScore}%` }}
                                   />
                                 </div>
@@ -1869,14 +1869,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             </div>
 
                             {/* Complete Multi-Field Extracted Transaction Grid */}
-                            <div className="bg-white/90 rounded-lg p-2.5 border border-slate-200/80 space-y-2">
-                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                            <div className="bg-base/90 rounded-lg p-2.5 border border-line space-y-2">
+                              <div className="text-xs font-extrabold text-muted">
                                 Detail Ekstraksi Bukti (Tanpa Fabrikasi)
                               </div>
-                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 text-[11px]">
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 text-xs">
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Nominal Pokok</div>
-                                  <div className="font-extrabold text-slate-900">
+                                  <div className="text-muted font-semibold">Nominal Pokok</div>
+                                  <div className="font-extrabold text-ink">
                                     {(report.extracted.transactionAmount ?? report.extracted.detectedAmount) != null
                                       ? formatCurrency(
                                           (report.extracted.transactionAmount ?? report.extracted.detectedAmount)!,
@@ -1886,8 +1886,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Biaya Admin / Total</div>
-                                  <div className="font-semibold text-slate-800">
+                                  <div className="text-muted font-semibold">Biaya Admin / Total</div>
+                                  <div className="font-semibold text-ink">
                                     {report.extracted.adminFee != null
                                       ? `+${formatCurrency(
                                           report.extracted.adminFee,
@@ -1903,14 +1903,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Metode / Kanal</div>
-                                  <div className="font-bold text-slate-800 truncate">
+                                  <div className="text-muted font-semibold">Metode / Kanal</div>
+                                  <div className="font-bold text-ink truncate">
                                     {report.extracted.paymentMethod || 'Tidak tersedia'}
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Pembayar (Lengkap / Singkat)</div>
-                                  <div className="font-semibold text-slate-800 break-words">
+                                  <div className="text-muted font-semibold">Pembayar (Lengkap / Singkat)</div>
+                                  <div className="font-semibold text-ink break-words">
                                     {report.extracted.payerFullName ||
                                       report.extracted.senderName ||
                                       'Tidak tercantum'}
@@ -1921,14 +1921,14 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">PAN / Masked PAN</div>
-                                  <div className="font-mono text-[10px] text-slate-700 break-words">
+                                  <div className="text-muted font-semibold">PAN / Masked PAN</div>
+                                  <div className=" text-xs text-ink-soft break-words">
                                     {report.extracted.panOrMaskedPan || 'Tidak tersedia'}
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Merchant QRIS / Penerima</div>
-                                  <div className="font-semibold text-slate-800 break-words">
+                                  <div className="text-muted font-semibold">Merchant QRIS / Penerima</div>
+                                  <div className="font-semibold text-ink break-words">
                                     {report.extracted.qrisMerchantName ||
                                       report.extracted.recipientName ||
                                       'Tidak tersedia'}
@@ -1939,19 +1939,19 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 </div>
                                 {report.extracted.merchantDetail && (
                                   <div className="col-span-2 sm:col-span-3">
-                                    <div className="text-slate-400 font-semibold">Detail / Lokasi Merchant</div>
-                                    <div className="text-slate-700">{report.extracted.merchantDetail}</div>
+                                    <div className="text-muted font-semibold">Detail / Lokasi Merchant</div>
+                                    <div className="text-ink-soft">{report.extracted.merchantDetail}</div>
                                   </div>
                                 )}
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Status di Gambar</div>
-                                  <div className="font-bold text-slate-800">
+                                  <div className="text-muted font-semibold">Status di Gambar</div>
+                                  <div className="font-bold text-ink">
                                     {report.extracted.transactionStatus || 'Tidak tersedia'}
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">Tanggal &amp; Waktu</div>
-                                  <div className="font-mono text-[10px] text-slate-700">
+                                  <div className="text-muted font-semibold">Tanggal &amp; Waktu</div>
+                                  <div className=" text-xs text-ink-soft">
                                     {report.extracted.transactionTimestamp ||
                                       [report.extracted.transactionDate, report.extracted.transactionTime]
                                         .filter(Boolean)
@@ -1960,8 +1960,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-slate-400 font-semibold">No. Referensi / Trx ID</div>
-                                  <div className="font-mono text-[10px] text-slate-700 break-all">
+                                  <div className="text-muted font-semibold">No. Referensi / Trx ID</div>
+                                  <div className=" text-xs text-ink-soft break-all">
                                     {[
                                       report.extracted.referenceNumber,
                                       report.extracted.transactionId,
@@ -1975,19 +1975,19 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 </div>
                                 {report.extracted.transactionNote && (
                                   <div className="col-span-2 sm:col-span-3">
-                                    <div className="text-slate-400 font-semibold">Catatan Transaksi</div>
-                                    <div className="text-slate-700 italic">&ldquo;{report.extracted.transactionNote}&rdquo;</div>
+                                    <div className="text-muted font-semibold">Catatan Transaksi</div>
+                                    <div className="text-ink-soft italic">&ldquo;{report.extracted.transactionNote}&rdquo;</div>
                                   </div>
                                 )}
                               </div>
 
                               {report.extracted.additionalMetadata &&
                                 Object.keys(report.extracted.additionalMetadata).length > 0 && (
-                                  <div className="pt-1.5 border-t border-slate-100 flex flex-wrap gap-1.5 text-[10px]">
+                                  <div className="pt-1.5 border-t border-line flex flex-wrap gap-1.5 text-xs">
                                     {Object.entries(report.extracted.additionalMetadata).map(([k, v]) => (
                                       <span
                                         key={k}
-                                        className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200"
+                                        className="px-2 py-0.5 rounded bg-raised text-ink-soft"
                                       >
                                         <span className="font-bold">{k}:</span> {v}
                                       </span>
@@ -1998,11 +1998,11 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
                             {/* Bill Comparison Summary */}
                             {report.billComparisonSummary && (
-                              <div className="bg-white/80 rounded-lg px-2.5 py-2 border border-slate-200/80 text-[11px] space-y-0.5">
-                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                              <div className="bg-base/90 rounded-lg px-2.5 py-2 border border-line text-xs space-y-0.5">
+                                <div className="text-xs font-extrabold text-muted">
                                   Data Pembanding Bill
                                 </div>
-                                <div className="text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <div className="text-ink-soft flex flex-wrap gap-x-3 gap-y-0.5">
                                   <span>
                                     Anggota: <strong>{report.billComparisonSummary.memberName || proof.memberName}</strong>
                                   </span>
@@ -2043,7 +2043,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   )}
                                   {report.billComparisonSummary.merchantOrRecipientExpected &&
                                     report.billComparisonSummary.merchantOrRecipientExpected.length > 0 && (
-                                      <span className="w-full text-[10px] text-slate-600">
+                                      <span className="w-full text-xs text-ink-soft">
                                         Tujuan Sesi: {report.billComparisonSummary.merchantOrRecipientExpected.join(' • ')}
                                       </span>
                                     )}
@@ -2054,7 +2054,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             {/* Per-field Evaluations: MATCH vs MISMATCH vs NOT AVAILABLE */}
                             {fieldEvaluations.length > 0 && (
                               <div className="space-y-1">
-                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
+                                <div className="text-xs font-extrabold text-ink-soft">
                                   Evaluasi Kecocokan Per Field
                                 </div>
                                 <div className="space-y-1">
@@ -2064,27 +2064,27 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     return (
                                       <div
                                         key={`${ev.field}_${idx}`}
-                                        className="bg-white/90 rounded-lg px-2.5 py-1.5 border border-slate-200/80 text-[11px] flex items-start justify-between gap-2"
+                                        className="bg-base/90 rounded-lg px-2.5 py-1.5 border border-line text-xs flex items-start justify-between gap-2"
                                       >
                                         <div className="min-w-0 space-y-0.5">
-                                          <div className="font-bold text-slate-900">
+                                          <div className="font-bold text-ink">
                                             {ev.label}
                                             {ev.matchConfidence === 'contextual_partial' && (
-                                              <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-sky-100 text-sky-800">
+                                              <span className="ml-1.5 text-xs font-bold px-1.5 py-0.2 rounded bg-raised text-ink-soft">
                                                 Parsial / Kontekstual
                                               </span>
                                             )}
                                           </div>
-                                          <div className="text-slate-600">{ev.detail}</div>
+                                          <div className="text-ink-soft">{ev.detail}</div>
                                           {(ev.expected || ev.observed) && (
-                                            <div className="text-[10px] text-slate-500">
+                                            <div className="text-xs text-muted">
                                               {ev.expected ? `Bill: ${ev.expected} • ` : ''}
                                               Terbaca: {ev.observed}
                                             </div>
                                           )}
                                         </div>
                                         <span
-                                          className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
+                                          className={`text-xs font-extrabold px-1.5 py-0.5 rounded shrink-0 ${badge.className}`}
                                         >
                                           {badge.label}
                                         </span>
@@ -2098,30 +2098,30 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             {/* Suspicious Indicators */}
                             {report.suspiciousIndicators.length > 0 && (
                               <div className="space-y-1.5">
-                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                                <div className="text-xs font-extrabold text-danger">
                                   Indikator Risiko / Anomali ({report.suspiciousIndicators.length})
                                 </div>
                                 <div className="space-y-1">
                                   {report.suspiciousIndicators.map((ind, idx) => (
                                     <div
                                       key={idx}
-                                      className="bg-white rounded-lg p-2 border border-rose-200/80 text-[11px] space-y-0.5"
+                                      className="bg-surface rounded-lg p-2 border border-danger-line text-xs space-y-0.5"
                                     >
                                       <div className="flex items-center gap-1.5 flex-wrap">
                                         <span
-                                          className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded ${
+                                          className={`text-xs font-extrabold px-1.5 py-0.2 rounded ${
                                             ind.severity === 'high'
-                                              ? 'bg-rose-100 text-rose-800'
+                                              ? 'bg-danger-soft text-danger'
                                               : ind.severity === 'medium'
-                                                ? 'bg-amber-100 text-amber-800'
-                                                : 'bg-slate-100 text-slate-700'
+                                                ? 'bg-warn-soft text-warn'
+                                                : 'bg-raised text-ink-soft'
                                           }`}
                                         >
                                           {INDICATOR_CATEGORY_LABELS[ind.category]}
                                         </span>
-                                        <span className="font-bold text-slate-900">{ind.title}</span>
+                                        <span className="font-bold text-ink">{ind.title}</span>
                                       </div>
-                                      <div className="text-slate-600">{ind.explanation}</div>
+                                      <div className="text-ink-soft">{ind.explanation}</div>
                                     </div>
                                   ))}
                                 </div>
@@ -2139,9 +2139,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                       [proof.proofId]: !prev[proof.proofId],
                                     }))
                                   }
-                                  className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1"
+                                  className="px-2.5 py-1 bg-surface hover:bg-raised rounded-lg text-xs font-bold text-ink-soft inline-flex items-center gap-1"
                                 >
-                                  <FileText className="w-3 h-3 text-slate-500" />
+                                  <FileText className="w-3 h-3 text-muted" />
                                   <span>{ocrExpanded ? 'Sembunyikan Teks Asli OCR' : 'Lihat Teks Asli OCR'}</span>
                                   {ocrExpanded ? (
                                     <ChevronUp className="w-3 h-3" />
@@ -2160,9 +2160,9 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                       [proof.proofId]: !prev[proof.proofId],
                                     }))
                                   }
-                                  className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg text-[10px] font-bold text-slate-700 inline-flex items-center gap-1"
+                                  className="px-2.5 py-1 bg-surface hover:bg-raised rounded-lg text-xs font-bold text-ink-soft inline-flex items-center gap-1"
                                 >
-                                  <History className="w-3 h-3 text-slate-500" />
+                                  <History className="w-3 h-3 text-muted" />
                                   <span>Riwayat Analisis ({report.analysisHistory.length})</span>
                                   {historyExpanded ? (
                                     <ChevronUp className="w-3 h-3" />
@@ -2174,22 +2174,22 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             </div>
 
                             {ocrExpanded && report.extracted.rawExtractedText && (
-                              <pre className="bg-slate-900 text-slate-100 rounded-lg p-2.5 text-[10px] font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                              <pre className="bg-raised-2 text-ink rounded-lg p-2.5 text-xs whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
                                 {report.extracted.rawExtractedText}
                               </pre>
                             )}
 
                             {historyExpanded && report.analysisHistory && (
-                              <div className="bg-white/90 rounded-lg p-2 border border-slate-200 space-y-1 text-[10px]">
+                              <div className="bg-base/90 rounded-lg p-2 border border-line space-y-1 text-xs">
                                 {report.analysisHistory.map((h, i) => (
                                   <div
                                     key={i}
-                                    className="flex items-center justify-between gap-2 border-b last:border-b-0 border-slate-100 pb-1 last:pb-0"
+                                    className="flex items-center justify-between gap-2 border-b last:border-b-0 border-line pb-1 last:pb-0"
                                   >
-                                    <span className="text-slate-600">
+                                    <span className="text-ink-soft">
                                       {new Date(h.analyzedAt).toLocaleString('id-ID')} • {h.trigger}
                                     </span>
-                                    <span className="font-bold text-slate-800">
+                                    <span className="font-bold text-ink">
                                       {h.riskLevel.toUpperCase()} ({h.riskScore}%) →{' '}
                                       {h.autoApprovedLunas ? 'Auto-Lunas' : 'Manual Review'}
                                     </span>
@@ -2199,22 +2199,22 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             )}
 
                             {/* Recommended Action & Honest Limitation Disclaimer */}
-                            <div className="bg-slate-900 text-slate-100 rounded-lg p-2.5 space-y-1 text-[11px]">
+                            <div className="bg-raised-2 text-ink rounded-lg p-2.5 space-y-1 text-xs">
                               <div>
-                                <strong className="text-sky-300">Saran Tindakan:</strong>{' '}
+                                <strong className="text-ink-soft">Saran Tindakan:</strong>{' '}
                                 {report.recommendedAction}
                               </div>
-                              <div className="text-[10px] text-slate-300 border-t border-slate-700 pt-1">
+                              <div className="text-xs text-muted border-t border-line pt-1">
                                 {report.advisoryDisclaimer}
                               </div>
                             </div>
                           </div>
                         ) : proof.aiHintStatus === 'available' && proof.aiHint ? (
-                          <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-950 flex items-start justify-between gap-2 flex-wrap">
+                          <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-xs text-brand-ink flex items-start justify-between gap-2 flex-wrap">
                             <div className="flex items-start gap-2 min-w-0">
-                              <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                              <Sparkles className="w-3.5 h-3.5 text-brand-ink shrink-0 mt-0.5" />
                               <div className="space-y-0.5">
-                                <div className="font-bold text-[11px]">
+                                <div className="font-bold text-xs">
                                   Ringkasan AI (Tersinkron):{' '}
                                   {proof.aiHint.detectedAmount != null
                                     ? formatCurrency(proof.aiHint.detectedAmount, session.currency)
@@ -2224,7 +2224,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                     : ''}
                                 </div>
                                 {proof.aiHint.notes && (
-                                  <div className="text-[11px] text-slate-600">{proof.aiHint.notes}</div>
+                                  <div className="text-xs text-ink-soft">{proof.aiHint.notes}</div>
                                 )}
                               </div>
                             </div>
@@ -2232,7 +2232,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               type="button"
                               disabled={isAnalyzingThis}
                               onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
-                              className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
+                              className="px-2.5 py-1 bg-surface hover:bg-brand-soft text-brand-ink border border-brand-line text-xs font-bold rounded-lg flex items-center gap-1 shrink-0"
                             >
                               {isAnalyzingThis ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -2243,15 +2243,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                             </button>
                           </div>
                         ) : !isAnalyzingThis && !hasAiFailure ? (
-                          <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 flex-wrap">
-                            <span className="text-[11px] text-slate-600">
+                          <div className="flex items-center justify-between gap-2 bg-raised rounded-xl px-3 py-2 flex-wrap">
+                            <span className="text-xs text-ink-soft">
                               Menunggu antrean analisis AI otomatis untuk bukti ini.
                             </span>
                             <button
                               type="button"
                               disabled={isAnalyzingThis}
                               onClick={() => handleRunAiVerification(proof, expectedAmount, 'manual_retry')}
-                              className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-lg flex items-center gap-1 shrink-0"
+                              className="px-2.5 py-1 bg-surface hover:bg-brand-soft text-brand-ink border border-brand-line text-xs font-bold rounded-lg flex items-center gap-1 shrink-0"
                             >
                               <Sparkles className="w-3 h-3" />
                               <span>Jalankan Sekarang</span>
@@ -2261,10 +2261,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
                         {proofActionFeedback[proof.proofId] && (
                           <div
-                            className={`p-2 rounded-lg text-[11px] font-medium flex items-start gap-1.5 border ${
+                            className={`p-2 rounded-lg text-xs font-medium flex items-start gap-1.5 border ${
                               proofActionFeedback[proof.proofId].type === 'error'
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                ? 'bg-danger-soft border-danger-line text-danger'
+                                : 'bg-success-soft border-success-line text-success'
                             }`}
                           >
                             {proofActionFeedback[proof.proofId].type === 'error' ? (
@@ -2276,7 +2276,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-100">
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-line">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
@@ -2285,10 +2285,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 busyAction === `rev_${proof.proofId}_rejected`
                               }
                               onClick={() => handleReviewProof(proof, 'approved')}
-                              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                 proof.status === 'approved'
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                                  ? 'bg-success-soft text-success border-success-line'
+                                  : 'bg-brand-soft hover:bg-brand-soft text-brand-ink border-brand-line'
                               }`}
                             >
                               {busyAction === `rev_${proof.proofId}_approved` ? (
@@ -2311,10 +2311,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                 busyAction === `rev_${proof.proofId}_rejected`
                               }
                               onClick={() => handleReviewProof(proof, 'rejected')}
-                              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center gap-1 border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                 proof.status === 'rejected'
-                                  ? 'bg-rose-600 text-white border-rose-600'
-                                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                                  ? 'bg-danger-strong text-white border-danger-line'
+                                  : 'bg-danger-soft hover:bg-danger-soft text-danger border-danger-line'
                               }`}
                             >
                               {busyAction === `rev_${proof.proofId}_rejected` ? (
@@ -2343,7 +2343,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                                   proof.proofId
                                 )
                               }
-                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="px-3 py-1.5 bg-success-strong hover:bg-success-strong text-white text-xs font-bold rounded-full flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               {busyAction === `pay_${proof.memberId}` ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -2365,7 +2365,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setVisibleProofCount((c) => c + 15)}
-                      className="w-full py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-indigo-600 transition-colors"
+                      className="w-full py-2.5 bg-raised hover:bg-raised-2 rounded-xl text-xs font-bold text-brand-ink transition-colors"
                     >
                       Tampilkan lebih banyak ({proofs.length - visibleProofCount} bukti lagi)
                     </button>
@@ -2375,31 +2375,31 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
 
             {/* Direct Member Payment Confirmation Table */}
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+            <div className="space-y-2.5 pt-2 border-t border-line">
+              <h4 className="text-xs font-extrabold text-ink-soft">
                 Konfirmasi Lunas Manual per Anggota
               </h4>
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="divide-y divide-line border border-line rounded-2xl overflow-hidden">
                 {memberBills.map((m) => {
                   const isPaid = m.paymentStatus === 'manually_paid' || m.isPayer;
                   return (
                     <div
                       key={m.memberId}
-                      className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-2 text-xs"
+                      className="px-3.5 py-2.5 bg-surface flex items-center justify-between gap-2 text-xs"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ backgroundColor: m.color }}
                         />
-                        <span className="font-bold text-slate-900 truncate">{m.memberName}</span>
-                        <span className="text-slate-500 font-mono">
+                        <span className="font-bold text-ink truncate">{m.memberName}</span>
+                        <span className="text-muted">
                           {formatCurrency(m.finalTotal, session.currency)}
                         </span>
                       </div>
 
                       {m.isPayer ? (
-                        <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 px-2 py-0.5 rounded inline-flex items-center gap-1">
+                        <span className="text-xs font-extrabold text-warn bg-warn-soft px-2 py-0.5 rounded inline-flex items-center gap-1">
                           <Crown className="w-2.5 h-2.5" />
                           Payer (Lunas)
                         </span>
@@ -2413,10 +2413,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                               isPaid ? 'unpaid' : 'manually_paid'
                             )
                           }
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                             isPaid
-                              ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                              : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
+                              ? 'bg-success-soft text-success hover:bg-success-soft'
+                              : 'bg-raised text-ink-soft hover:bg-brand-soft hover:text-brand-ink'
                           }`}
                         >
                           {busyAction === `pay_${m.memberId}` && (
@@ -2442,10 +2442,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
       {/* Private Proof Image Preview & Contrast Inspection Overlay */}
       {proofImagePreviewUrl && previewProofMeta && (
-        <div className="fixed inset-0 z-[60] bg-slate-950/80 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <div className="text-sm font-bold text-slate-900">
+        <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-line pb-2">
+              <div className="text-sm font-bold text-ink">
                 Bukti Transfer • {previewProofMeta.memberName}
               </div>
               <button
@@ -2455,20 +2455,20 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   setProofInspectionUrl(null);
                   setPreviewProofMeta(null);
                 }}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+            <div className="flex items-center gap-1 bg-raised p-1.5 rounded-xl">
               <button
                 type="button"
                 onClick={() => handleSwitchProofViewMode('original')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                   proofViewMode === 'original'
-                    ? 'bg-slate-800 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-raised-2 text-white'
+                    : 'text-ink-soft hover:text-ink'
                 }`}
               >
                 <ImageIcon className="w-3.5 h-3.5" />
@@ -2479,8 +2479,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 onClick={() => handleSwitchProofViewMode('contrast')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                   proofViewMode === 'contrast'
-                    ? 'bg-sky-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-raised-2 text-white'
+                    : 'text-ink-soft hover:text-ink'
                 }`}
               >
                 <ScanLine className="w-3.5 h-3.5" />
@@ -2489,18 +2489,18 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
 
             {proofViewMode === 'contrast' && (
-              <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5">
+              <div className="text-xs text-ink-soft bg-raised rounded-lg px-2.5 py-1.5">
                 Mode kontras &amp; ketajaman tepi membantu memeriksa teks buram, blok tempelan, atau angka yang tampak tidak rata.
               </div>
             )}
 
             {loadingInspection && proofViewMode === 'contrast' ? (
               <div className="py-12 text-center space-y-2">
-                <Loader2 className="w-6 h-6 text-sky-600 animate-spin mx-auto" />
-                <p className="text-xs text-slate-500">Menyiapkan tampilan inspeksi kontras...</p>
+                <Loader2 className="w-6 h-6 text-ink-soft animate-spin mx-auto" />
+                <p className="text-xs text-muted">Menyiapkan tampilan inspeksi kontras...</p>
               </div>
             ) : (
-              <div className="max-h-[62vh] overflow-auto bg-slate-100 rounded-xl flex items-center justify-center p-2 border border-slate-200">
+              <div className="max-h-[62vh] overflow-auto bg-raised rounded-xl flex items-center justify-center p-2">
                 <img
                   src={
                     proofViewMode === 'contrast' && proofInspectionUrl

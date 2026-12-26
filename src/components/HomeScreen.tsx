@@ -1,18 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import {
   Plus,
-  Receipt,
-  Users,
-  QrCode,
-  ArrowRight,
   Trash2,
-  Calendar,
-  Sparkles,
   AlertTriangle,
   X,
-  Cloud,
-  CheckCircle2,
-  Lock,
   Loader2,
   AlertCircle,
 } from 'lucide-react';
@@ -20,6 +11,8 @@ import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateSessionBill } from '../services/calculationEngine';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { BillCard } from './BillCard';
+import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { PerfProfiler } from '../utils/perfInstrumentation';
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -58,20 +51,35 @@ interface HomeScreenProps {
   onOpenQrisSettings: () => void;
 }
 
+interface SessionBillSummary {
+  grandTotal: number;
+  /** Jumlah tagihan anggota yang belum lunas */
+  remaining: number;
+  paidCount: number;
+  memberCount: number;
+}
+
 const sessionBillCalcCache = new WeakMap<
   BillSession,
-  { sig: string; grandTotal: number }
+  { sig: string; summary: SessionBillSummary }
 >();
 
-function getCachedSessionGrandTotal(s: BillSession): number {
+function getCachedSessionSummary(s: BillSession): SessionBillSummary {
   const sig = `${s.updatedAt || 0}:${s.receipts?.length || 0}:${s.members?.length || 0}`;
   const cached = sessionBillCalcCache.get(s);
   if (cached && cached.sig === sig) {
-    return cached.grandTotal;
+    return cached.summary;
   }
   const calc = calculateSessionBill(s, { skipQris: true });
-  sessionBillCalcCache.set(s, { sig, grandTotal: calc.grandTotal });
-  return calc.grandTotal;
+  const unpaid = calc.members.filter((m) => m.paymentStatus !== 'manually_paid');
+  const summary = {
+    grandTotal: calc.grandTotal,
+    remaining: unpaid.reduce((sum, m) => sum + m.finalTotal, 0),
+    paidCount: calc.members.length - unpaid.length,
+    memberCount: calc.members.length,
+  };
+  sessionBillCalcCache.set(s, { sig, summary });
+  return summary;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
@@ -93,78 +101,52 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const { sessionTotals, totalVolume } = useMemo(() => {
+  const { summaries, totalVolume } = useMemo(() => {
     const t0 = performance.now();
-    const totals = new Map<string, number>();
+    const map = new Map<string, SessionBillSummary>();
     let volume = 0;
     for (const s of sessions) {
-      const grandTotal = getCachedSessionGrandTotal(s);
-      totals.set(s.id, grandTotal);
-      volume += grandTotal;
+      const summary = getCachedSessionSummary(s);
+      map.set(s.id, summary);
+      volume += summary.grandTotal;
     }
     PerfProfiler.recordTiming('home_calc_all_sessions', performance.now() - t0, { count: sessions.length });
-    return { sessionTotals: totals, totalVolume: volume };
+    return { summaries: map, totalVolume: volume };
   }, [sessions]);
 
+  // Kartu merah: tagihan yang sedang dibuka, kalau tidak ada yang belum lunas, kalau tidak ada yang terbaru
+  const featured =
+    activeSession ??
+    sessions.find((s) => !s.paymentHub?.isClosed && (summaries.get(s.id)?.remaining ?? 0) > 0) ??
+    sessions[0] ??
+    null;
+  const featuredSummary = featured
+    ? summaries.get(featured.id) ?? getCachedSessionSummary(featured)
+    : null;
+  const otherSessions = sessions.filter((s) => s.id !== featured?.id);
+
+  const openDelete = (e: React.MouseEvent, session: BillSession) => {
+    e.stopPropagation();
+    setDeleteError(null);
+    setSessionToDelete(session);
+  };
+
   return (
-    <div className="max-w-3xl mx-auto px-4 py-6 sm:py-8 space-y-6">
-      {/* Hero Welcome / Primary Action Banner */}
-      <div className="bg-indigo-600 text-white rounded-xl p-6 sm:p-7 shadow-md relative overflow-hidden">
-        {/* Subtle decorative geometric circle */}
-        <div className="absolute -right-6 -bottom-6 w-36 h-36 bg-white/10 rounded-full pointer-events-none" />
-        <div className="absolute right-24 -top-12 w-24 h-24 bg-white/5 rounded-full pointer-events-none" />
-
-        <div className="relative z-10 space-y-3.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/15 text-white text-[10px] font-bold uppercase tracking-wider border border-white/20">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Fair & Mathematical Split</span>
-          </div>
-
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Split bills fairly, zero headaches.
-            </h1>
-            <p className="text-indigo-100 text-xs sm:text-sm mt-1.5 leading-relaxed max-w-lg">
-              Scan receipts with Gemini AI, allocate custom dish portions, distribute Indonesian PB1 tax & service fees proportionally, and generate exact dynamic QRIS payments.
-            </p>
-          </div>
-
-          <div className="pt-1 flex flex-wrap items-center gap-3">
-            <button
-              id="home-primary-new-split"
-              onClick={onNewSplit}
-              className="px-5 py-2.5 bg-white text-indigo-700 hover:bg-indigo-50 active:bg-slate-100 font-bold rounded-lg shadow-sm transition-all flex items-center gap-2 text-xs sm:text-sm"
-            >
-              <Plus className="w-4 h-4 text-indigo-600" />
-              <span>Start New Split</span>
-            </button>
-
-            <button
-              id="home-qris-status-btn"
-              onClick={onOpenQrisSettings}
-              className="px-4 py-2.5 bg-indigo-700/60 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg border border-indigo-400/40 transition-colors flex items-center gap-2"
-            >
-              <QrCode className="w-4 h-4 text-indigo-200" />
-              <span>Pengaturan Pembayaran & QRIS</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
+    <div className="max-w-xl mx-auto px-4 pt-5 pb-28 space-y-8">
       {/* Cloud Sync Error / Token Refresh Notice (never wipes local bill data) */}
       {(authNeedsRelogin || cloudSyncError) && (
-        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="bg-warn-soft rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-warn shrink-0 mt-0.5" />
             <div>
-              <h3 className="font-extrabold text-amber-950 text-xs sm:text-sm">
+              <h3 className="font-extrabold text-warn text-base">
                 {authNeedsRelogin
-                  ? 'Sesi Google Perlu Diperbarui (Data Bill Lokal Tetap Aman)'
-                  : 'Sinkronisasi Cloud Sedang Tertunda (Data Bill Lokal Tetap Aman)'}
+                  ? 'Login Google perlu diperbarui'
+                  : 'Belum tersimpan ke cloud'}
               </h3>
-              <p className="text-[11px] sm:text-xs text-amber-900 mt-0.5 leading-relaxed">
+              <p className="text-sm text-warn mt-0.5 leading-relaxed">
                 {cloudSyncError ||
-                  'Koneksi ke Firestore sedang terganggu. Seluruh data Bill terakhir Anda tetap dipertahankan tanpa direset.'}
+                  'Koneksi sedang terganggu. Tagihanmu tetap aman di perangkat ini.'}
               </p>
             </div>
           </div>
@@ -174,7 +156,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 type="button"
                 onClick={onRetryCloudSync}
                 disabled={cloudSyncStatus === 'syncing'}
-                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs transition-colors shadow-2xs"
+                className="px-3.5 py-2 bg-warn-strong hover:bg-warn-strong disabled:opacity-60 text-white font-bold rounded-full text-xs transition-colors"
               >
                 {cloudSyncStatus === 'syncing' ? 'Menyinkronkan...' : 'Sinkronkan Ulang'}
               </button>
@@ -183,7 +165,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               <button
                 type="button"
                 onClick={onLoginGoogle}
-                className="px-3.5 py-2 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-xl text-xs transition-colors shadow-2xs"
+                className="px-3.5 py-2 bg-surface hover:bg-warn-soft text-warn border border-warn-line font-bold rounded-xl text-xs transition-colors"
               >
                 Masuk Ulang Google
               </button>
@@ -192,258 +174,141 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </div>
       )}
 
-      {/* Google Cloud Account Persistence Banner */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5">
-          <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 shadow-2xs">
-            <Cloud className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-extrabold text-slate-900 text-sm">
-                {currentUser
-                  ? `Akun Google Terhubung: ${currentUser.displayName || currentUser.email}`
-                  : 'Sinkronisasi Otomatis dengan Akun Google'}
-              </h3>
-              {currentUser && !authNeedsRelogin && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  Aktif
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              {currentUser
-                ? 'Semua sesi split bill, kontak teman, nomor rekening bank, dan kode QRIS Anda tersimpan otomatis di Google Cloud.'
-                : 'Masuk dengan Google agar tiap awal buka aplikasi, seluruh data riwayat patungan dan pengaturan rekening Anda langsung tersedia.'}
-            </p>
-          </div>
-        </div>
-
-        {!currentUser && onLoginGoogle && (
-          <button
-            type="button"
-            onClick={onLoginGoogle}
-            className="px-4 py-2.5 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 border border-slate-300 font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-2xs hover:border-slate-400 transition-all shrink-0"
-          >
-            <GoogleIcon />
-            <span>Login dengan Google</span>
-          </button>
-        )}
-      </div>
-
-      {/* Metric / Stat summary cards in Professional Polish theme */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Saved Sessions
-          </span>
-          <div className="text-2xl font-bold text-slate-900 mt-1">
-            {sessions.length}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {sessions.length === 1 ? '1 active or past split' : `${sessions.length} splits logged`}
-          </div>
-        </div>
-
-        <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Reconciliation Engine
-          </span>
-          <div className="text-2xl font-bold text-slate-900 mt-1 flex items-center gap-1.5">
-            <span>100%</span>
-            <span className="text-xs font-semibold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">Exact</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            Hamilton-Hare Rp 0 diff
-          </div>
-        </div>
-
-        <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Processed Volume
-          </span>
-          <div className="text-2xl font-bold text-slate-900 mt-1">
-            {formatCurrency(totalVolume, 'IDR')}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            Indonesian Rupiah
-          </div>
-        </div>
-      </div>
-
-      {/* Active Unfinished Session Alert if exists */}
-      {activeSession && (
-        <div className="bg-white border border-indigo-200 rounded-xl p-4 sm:p-5 flex items-center justify-between gap-3 shadow-xs">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-indigo-600" />
-              <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider">
-                Active Session in Progress
-              </span>
-            </div>
-            <p className="font-bold text-slate-900 text-sm sm:text-base truncate mt-0.5">
-              {activeSession.name || 'Untitled Split'}
-            </p>
-            <p className="text-xs text-slate-500">
-              {activeSession.members.length} members • {activeSession.receipts.length} receipt
-              {activeSession.receipts.length !== 1 ? 's' : ''}
-            </p>
-          </div>
+      {featured && featuredSummary ? (
+        <BillCard
+          title={featured.name || 'Tagihan baru'}
+          paidCount={featuredSummary.paidCount}
+          memberCount={featuredSummary.memberCount}
+          remaining={featuredSummary.remaining}
+          total={featuredSummary.grandTotal}
+          currency={featured.currency}
+          action={
+            sessions.some((s) => s.id === featured.id) ? (
+              <button
+                type="button"
+                onClick={(e) => openDelete(e, featured)}
+                className="w-11 h-11 -mr-2 shrink-0 rounded-full hover:bg-white/15 text-on-card flex items-center justify-center transition-colors"
+                aria-label={`Hapus ${featured.name || 'tagihan'}`}
+              >
+                <Trash2 className="w-5 h-5" />
+              </button>
+            ) : null
+          }
+        >
           <button
             id="home-resume-active-btn"
-            onClick={() => onResumeSession(activeSession)}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shrink-0 shadow-xs"
+            type="button"
+            onClick={() => onResumeSession(featured)}
+            className="mt-5 w-full min-h-13 rounded-full bg-white hover:bg-on-card text-card-ink text-base font-semibold transition-colors"
           >
-            <span>Resume</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            Buka tagihan
           </button>
+        </BillCard>
+      ) : cloudSyncStatus === 'syncing' && currentUser ? (
+        <div className="bg-surface rounded-3xl p-8 text-center" role="status">
+          <Loader2 className="w-6 h-6 animate-spin mx-auto text-muted" />
+          <p className="mt-3 text-base text-ink">Memuat tagihanmu...</p>
         </div>
+      ) : (
+        <section className="bg-card text-white rounded-3xl p-6">
+          <h1 className="text-2xl font-semibold">Belum ada tagihan</h1>
+          <p className="mt-2 text-base text-on-card">
+            Foto struknya, pilih siapa pesan apa, lalu kirim tagihan ke teman-temanmu.
+          </p>
+        </section>
       )}
 
-      {/* Recent Bills Section */}
-      <div className="space-y-3 pt-1">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-            <Receipt className="w-3.5 h-3.5 text-slate-400" />
-            <span>Recent Sessions</span>
-          </h2>
-          <span className="text-xs text-slate-400 font-medium">
-            {sessions.length} record{sessions.length !== 1 ? 's' : ''}
-          </span>
-        </div>
-
-        {sessions.length === 0 ? (
-          cloudSyncStatus === 'syncing' && currentUser ? (
-            <div className="text-center py-12 px-4 border border-dashed border-indigo-200 rounded-xl bg-white">
-              <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mx-auto text-indigo-600 mb-3">
-                <Loader2 className="w-5 h-5 animate-spin" />
-              </div>
-              <p className="font-bold text-slate-800 text-sm">Memuat daftar Split Bill dari Google Cloud...</p>
-              <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
-                Mengambil seluruh riwayat sesi untuk akun Google Anda. Mohon tunggu sebentar.
-              </p>
-            </div>
-          ) : (
-            <div className="text-center py-12 px-4 border border-dashed border-slate-200 rounded-xl bg-white">
-              <div className="w-10 h-10 rounded-lg bg-indigo-50 flex items-center justify-center mx-auto text-indigo-600 mb-3">
-                <Receipt className="w-5 h-5" />
-              </div>
-              <p className="font-bold text-slate-800 text-sm">No split bills yet</p>
-              <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
-                Start by tapping "Start New Split" above to scan receipts and compute exact shares.
-              </p>
-            </div>
-          )
-        ) : (
-          <div className="space-y-2.5">
-            {sessions.map((session) => {
-              const sessionTotal = sessionTotals.get(session.id) ?? 0;
-              const isToday =
-                new Date(session.updatedAt).toDateString() === new Date().toDateString();
-
+      {otherSessions.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="text-xl font-semibold text-ink">Tagihan lain</h2>
+            <span className="text-sm text-muted">
+              {sessions.length} tagihan, {formatCurrency(totalVolume, 'IDR')}
+            </span>
+          </div>
+          <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
+            {otherSessions.map((session) => {
+              const summary = summaries.get(session.id)!;
+              const paid = summary.memberCount > 0 && summary.paidCount >= summary.memberCount;
               return (
-                <div
-                  key={session.id}
-                  className="bg-white hover:bg-slate-50/80 border border-slate-200 rounded-xl p-4 transition-colors flex items-center justify-between gap-3 group shadow-xs cursor-pointer"
-                  onClick={() => onResumeSession(session)}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-slate-900 text-sm sm:text-base truncate">
-                        {session.name || 'Untitled Split'}
+                <div key={session.id} className="flex items-center hover:bg-raised transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => onResumeSession(session)}
+                    className="flex-1 min-w-0 min-h-18 pl-4 py-3 text-left flex items-center gap-3 cursor-pointer"
+                  >
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-base font-medium text-ink truncate">
+                        {session.name || 'Tanpa nama'}
                       </span>
-                      {session.paymentHub?.isClosed ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
-                          <Lock className="w-2.5 h-2.5" />
-                          Ditutup
-                        </span>
-                      ) : isToday ? (
-                        <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
-                          Today
-                        </span>
-                      ) : (
-                        <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700">
-                          Finalized
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        {session.date || new Date(session.createdAt).toLocaleDateString()}
+                      <span className="block text-sm text-muted truncate">
+                        {session.paymentHub?.isClosed ? (
+                          'Ditutup'
+                        ) : paid ? (
+                          <span className="text-success">Lunas</span>
+                        ) : (
+                          `${summary.paidCount} dari ${summary.memberCount} sudah bayar`
+                        )}
+                        {' · '}
+                        {session.date || new Date(session.createdAt).toLocaleDateString('id-ID')}
                       </span>
-                      <span>•</span>
-                      <span className="flex items-center gap-1">
-                        <Users className="w-3.5 h-3.5 text-slate-400" />
-                        {session.members.length} members
-                      </span>
-                      <span>•</span>
-                      <span>
-                        {session.receipts.length} receipt{session.receipts.length !== 1 ? 's' : ''}
-                      </span>
-                    </div>
-
-                    {/* Member pill preview */}
-                    <div className="flex items-center gap-1 pt-0.5 overflow-hidden">
-                      {session.members.slice(0, 4).map((m) => (
-                        <span
-                          key={m.id}
-                          className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-700"
-                        >
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: m.color || '#4F46E5' }}
-                          />
-                          <span className="truncate max-w-[60px]">{m.name}</span>
-                        </span>
-                      ))}
-                      {session.members.length > 4 && (
-                        <span className="text-[10px] text-slate-400 font-medium">
-                          +{session.members.length - 4} more
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0 flex flex-col items-end gap-1.5">
-                    <div className="text-base sm:text-lg font-bold text-slate-900">
-                      {formatCurrency(sessionTotal, session.currency)}
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteError(null);
-                          setSessionToDelete(session);
-                        }}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                        title="Delete bill"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-
-                      <div className="p-1.5 text-slate-400 group-hover:text-indigo-600 transition-colors">
-                        <ArrowRight className="w-4 h-4" />
-                      </div>
-                    </div>
-                  </div>
+                    </span>
+                    <span className="text-base text-ink whitespace-nowrap">
+                      {formatCurrency(summary.grandTotal, session.currency)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => openDelete(e, session)}
+                    className="w-11 h-11 mx-1 shrink-0 rounded-full text-muted hover:text-danger flex items-center justify-center transition-colors"
+                    aria-label={`Hapus ${session.name || 'tagihan'}`}
+                  >
+                    <Trash2 className="w-5 h-5" />
+                  </button>
                 </div>
               );
             })}
           </div>
-        )}
-      </div>
+        </section>
+      )}
+
+      {!currentUser && onLoginGoogle && (
+        <section className="bg-surface rounded-3xl p-5 space-y-4">
+          <div>
+            <h2 className="text-base font-semibold text-ink">Simpan ke akun Google</h2>
+            <p className="text-sm text-muted">
+              Supaya tagihan dan rekeningmu bisa dibuka di perangkat lain.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onLoginGoogle}
+            className="w-full px-4 bg-raised hover:bg-raised-2 text-ink text-base font-medium rounded-full flex items-center justify-center gap-2 transition-colors"
+          >
+            <GoogleIcon />
+            <span>Login Google</span>
+          </button>
+        </section>
+      )}
+
+      <BottomBar>
+        <div className="flex gap-2">
+          <button id="home-primary-new-split" type="button" onClick={onNewSplit} className={barPrimaryClass}>
+            <Plus className="w-5 h-5" />
+            <span>Tagihan baru</span>
+          </button>
+          <button id="home-qris-status-btn" type="button" onClick={onOpenQrisSettings} className={barSecondaryClass}>
+            <span>Rekening</span>
+          </button>
+        </div>
+      </BottomBar>
 
       {/* Delete Confirmation Modal (100% Reliable without window.confirm) */}
       {sessionToDelete && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-sm w-full p-5 sm:p-6 shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-danger-soft text-danger flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <button
@@ -453,25 +318,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   setSessionToDelete(null);
                   setDeleteError(null);
                 }}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-50"
+                className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-slate-900">Hapus Sesi Patungan?</h3>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Sesi <strong className="text-slate-800">"{sessionToDelete.name || 'Untitled Split'}"</strong> akan dihapus permanen dari riwayat perangkat dan cloud.
+              <h3 className="text-base font-bold text-ink">Hapus tagihan ini?</h3>
+              <p className="text-xs text-muted leading-relaxed">
+                Tagihan <strong className="text-ink">"{sessionToDelete.name || 'Tanpa nama'}"</strong> akan dihapus permanen dari perangkat ini dan cloud.
               </p>
               {sessionToDelete.paymentHub?.shareToken && (
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 leading-relaxed">
-                  Link Payment Hub yang terhubung juga akan dinonaktifkan permanen sehingga pengunjung tidak bisa mengakses tagihan ini lagi.
+                <p className="text-xs text-warn bg-warn-soft border border-warn-line rounded-lg p-2.5 leading-relaxed">
+                  Link Payment Hub-nya juga mati, jadi temanmu tidak bisa membukanya lagi.
                 </p>
               )}
               {deleteError && (
-                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-[11px] text-rose-800 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="p-2.5 bg-danger-soft border border-danger-line rounded-lg text-xs text-danger flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
                   <span>{deleteError}</span>
                 </div>
               )}
@@ -485,7 +350,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   setSessionToDelete(null);
                   setDeleteError(null);
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors disabled:opacity-50"
+                className="flex-1 py-2.5 px-4 rounded-xl border border-line text-ink-soft text-xs font-semibold hover:bg-raised transition-colors disabled:opacity-50"
               >
                 Batal
               </button>
@@ -507,7 +372,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                     setIsDeleting(false);
                   }
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-semibold transition-colors shadow-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                className="flex-1 py-2.5 px-4 rounded-full bg-danger-strong hover:bg-danger-strong active:bg-danger-strong text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
               >
                 {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus'}</span>

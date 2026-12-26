@@ -33,38 +33,38 @@ const CHARGE_CATEGORY_CONFIG: Record<
   tax: {
     label: 'Pajak (PB1 / PPN / Tax)',
     defaultType: 'charge',
-    badgeBg: 'bg-amber-50 border-amber-200',
-    badgeText: 'text-amber-700',
+    badgeBg: 'bg-warn-soft border-warn-line',
+    badgeText: 'text-warn',
   },
   service_charge: {
     label: 'Service Charge (SC / Fee)',
     defaultType: 'charge',
-    badgeBg: 'bg-blue-50 border-blue-200',
-    badgeText: 'text-blue-700',
+    badgeBg: 'bg-brand-soft border-brand-line',
+    badgeText: 'text-brand-ink',
   },
   discount: {
     label: 'Diskon / Voucher / Promo (-)',
     defaultType: 'discount',
-    badgeBg: 'bg-rose-50 border-rose-200',
-    badgeText: 'text-rose-700',
+    badgeBg: 'bg-danger-soft border-danger-line',
+    badgeText: 'text-danger',
   },
   additional_fee: {
     label: 'Biaya Tambahan (Packaging / Ongkir / Admin)',
     defaultType: 'charge',
-    badgeBg: 'bg-purple-50 border-purple-200',
-    badgeText: 'text-purple-700',
+    badgeBg: 'bg-brand-soft border-brand-line',
+    badgeText: 'text-brand-ink',
   },
   rounding: {
     label: 'Pembulatan (Rounding)',
     defaultType: 'charge',
-    badgeBg: 'bg-slate-100 border-slate-200',
-    badgeText: 'text-slate-700',
+    badgeBg: 'bg-raised',
+    badgeText: 'text-ink-soft',
   },
   other_charge: {
     label: 'Biaya Lainnya (Other Charge)',
     defaultType: 'charge',
-    badgeBg: 'bg-emerald-50 border-emerald-200',
-    badgeText: 'text-emerald-700',
+    badgeBg: 'bg-success-soft border-success-line',
+    badgeText: 'text-success',
   },
 };
 
@@ -530,13 +530,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
       {/* Header */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0 flex-1">
-          <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-1">
+          <div className="text-xs font-bold text-brand-ink mb-1">
             Langkah 4 • Review & Sesuaikan Struk
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
             Review Rincian Struk & Biaya
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-muted mt-1">
             Periksa menu makanan, komponen biaya, pajak, dan diskon hasil deteksi AI. Anda dapat mengubah nominal atau kategori sebelum membagikan tagihan.
           </p>
         </div>
@@ -545,9 +545,9 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           <button
             type="button"
             onClick={() => setShowReceiptPhotoModal(true)}
-            className="px-4 py-2.5 min-h-[42px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-colors flex items-center gap-2 shrink-0"
+            className="px-4 py-2.5 min-h-11 bg-raised hover:bg-raised active:bg-raised text-ink-soft border-2 font-bold text-xs sm:text-sm rounded-xl transition-colors flex items-center gap-2 shrink-0"
           >
-            <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+            <FileText className="w-4 h-4 text-ink-soft shrink-0" />
             <span>Lihat Struk</span>
           </button>
         )}
@@ -555,10 +555,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
       {/* AI Contextual Interpretation & Warnings Banner */}
       {hasAiContext && (
-        <div className="bg-indigo-50/70 border border-indigo-200/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+        <div className="bg-brand-soft border border-brand-line rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 text-indigo-900 font-bold text-sm">
-              <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+            <div className="flex items-center gap-2 text-brand-ink font-bold text-sm">
+              <Sparkles className="w-4 h-4 text-brand-ink shrink-0" />
               <span>
                 Hasil Pemrosesan AI (
                 {initialReceipt.aiInterpretations?.providerUsed
@@ -572,15 +572,15 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               </span>
             </div>
             {initialReceipt.aiInterpretations?.requiresUserVerification && (
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+              <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-warn-soft text-warn border border-warn-line">
                 Perlu Konfirmasi Total / Item
               </span>
             )}
           </div>
 
           {initialReceipt.userContext && (
-            <div className="bg-white/90 rounded-xl p-3 border border-indigo-100 text-xs text-slate-700">
-              <span className="font-bold text-indigo-950">Instruksi Pengguna: </span>
+            <div className="bg-base/90 rounded-xl p-3 border border-brand-line text-xs text-ink-soft">
+              <span className="font-bold text-brand-ink">Instruksi Pengguna: </span>
               <span className="italic font-medium">"{initialReceipt.userContext}"</span>
             </div>
           )}
@@ -588,16 +588,16 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           {initialReceipt.aiInterpretations?.appliedInterpretations &&
             initialReceipt.aiInterpretations.appliedInterpretations.length > 0 && (
               <div className="space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-900">
+                <div className="text-xs font-bold text-brand-ink">
                   Kaidah yang Diterapkan:
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {initialReceipt.aiInterpretations.appliedInterpretations.map((rule, idx) => (
                     <span
                       key={idx}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-indigo-200 text-indigo-800 rounded-lg text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface border border-brand-line text-brand-ink rounded-lg text-xs font-medium"
                     >
-                      <Check className="w-3 h-3 text-emerald-600" />
+                      <Check className="w-3 h-3 text-success" />
                       <span>{rule}</span>
                     </span>
                   ))}
@@ -607,12 +607,12 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           {/* Validation Warnings, Uncertain Fields, or Ambiguities */}
           {mergedVerifyNotes.length > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <div className="bg-warn-soft border border-warn-line rounded-xl p-3 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-warn">
+                <AlertCircle className="w-3.5 h-3.5 text-warn shrink-0" />
                 <span>Peringatan / Catatan Verifikasi AI:</span>
               </div>
-              <ul className="text-xs text-amber-800 space-y-1 list-disc pl-5">
+              <ul className="text-xs text-warn space-y-1 list-disc pl-5">
                 {mergedVerifyNotes.map((note, idx) => (
                   <li key={`verify_note_${idx}`}>{note}</li>
                 ))}
@@ -624,14 +624,14 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Merchant & Receipt Title Card */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-3">
+        <div className="bg-surface rounded-xl p-5 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+              <label className="block text-xs font-bold text-ink-soft mb-1.5">
                 Nama Merchant / Resto
               </label>
               <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted">
                   <Store className="w-4 h-4" />
                 </div>
                 <input
@@ -639,18 +639,18 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                   value={merchantName}
                   onChange={(e) => handleMerchantChange(e.target.value)}
                   placeholder="Contoh: Kopi Kenangan / Resto Padang"
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+                  className="w-full pl-9 pr-3 py-2 bg-raised border border-line rounded-lg text-sm font-semibold text-ink focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all"
                 />
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                <label className="block text-xs font-bold text-ink-soft">
                   Label Struk di Sesi
                 </label>
                 {isAutoSyncLabel ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-success">
                     <Check className="w-3 h-3" />
                     Otomatis dari merchant
                   </span>
@@ -661,7 +661,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       setIsAutoSyncLabel(true);
                       setReceiptName(merchantName);
                     }}
-                    className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                    className="text-xs font-semibold text-brand-ink hover:text-brand-ink underline cursor-pointer"
                   >
                     Samakan dengan merchant
                   </button>
@@ -672,9 +672,9 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                 value={receiptName}
                 onChange={(e) => handleReceiptNameChange(e.target.value)}
                 placeholder="Contoh: Makanan Utama, Minuman, Snack"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+                className="w-full px-3 py-2 bg-raised border border-line rounded-lg text-sm font-semibold text-ink focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all"
               />
-              <p className="text-[11px] text-slate-500 mt-1">
+              <p className="text-xs text-muted mt-1">
                 {isAutoSyncLabel
                   ? 'Nama merchant otomatis dijadikan label struk ini.'
                   : 'Label struk diubah secara kustom.'}
@@ -682,13 +682,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="pt-2 border-t border-line grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="receipt-review-date-input"
-                className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5 shrink-0"
+                className="text-xs font-bold text-ink-soft flex items-center gap-1.5 shrink-0"
               >
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <Calendar className="w-3.5 h-3.5 text-muted" />
                 <span>Tanggal Struk</span>
               </label>
               <input
@@ -696,14 +696,14 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                 type="date"
                 value={receiptDate}
                 onChange={(e) => setReceiptDate(e.target.value)}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+                className="px-3 py-1.5 bg-raised border border-line rounded-lg text-xs font-semibold text-ink focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all"
               />
             </div>
 
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="receipt-review-payment-method-input"
-                className="text-xs font-bold uppercase tracking-wider text-slate-600 shrink-0"
+                className="text-xs font-bold text-ink-soft shrink-0"
               >
                 Metode Bayar
               </label>
@@ -713,7 +713,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
                 placeholder="QRIS / Tunai / Debit"
-                className="w-40 sm:w-44 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
+                className="w-40 sm:w-44 px-3 py-1.5 bg-raised border border-line rounded-lg text-xs font-semibold text-ink focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all"
               />
             </div>
           </div>
@@ -722,13 +722,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         {/* ITEMS SECTION */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            <span className="text-xs font-bold text-muted">
               Daftar Menu & Makanan ({items.length})
             </span>
             <button
               type="button"
               onClick={handleAddItem}
-              className="text-xs font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer"
+              className="text-xs font-bold text-brand-ink hover:text-brand-ink flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Tambah Item</span>
@@ -752,25 +752,25 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               return (
                 <div
                   key={item.id}
-                  className={`bg-white border rounded-lg p-3 shadow-xs space-y-2 transition-colors ${
+                  className={`bg-surface border rounded-lg p-3 space-y-2 transition-colors ${
                     needsReview
-                      ? 'border-amber-300 bg-amber-50/30 hover:border-amber-400'
-                      : 'border-slate-200 hover:border-slate-300'
+                      ? 'border-warn-line bg-warn-soft hover:border-warn-line'
+                      : 'border-line hover:border-line'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-400">#{index + 1}</span>
+                        <span className="text-xs font-bold text-muted">#{index + 1}</span>
                         <input
                           type="text"
                           value={item.name}
                           onChange={(e) => handleUpdateItem(item.id, 'name', e.target.value)}
                           placeholder="Nama Item (contoh: Nasi Goreng Spesial)"
-                          className="font-semibold text-slate-900 text-sm w-full bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-indigo-500 rounded px-1 py-0.5"
+                          className="font-semibold text-ink text-sm w-full bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-brand rounded px-1 py-0.5"
                         />
                         {needsReview && (
-                          <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                          <span className="shrink-0 text-xs font-bold px-2 py-0.5 rounded bg-warn-soft text-warn border border-warn-line">
                             Perlu Verifikasi
                           </span>
                         )}
@@ -780,7 +780,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDeleteItem(item.id)}
-                      className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                      className="p-1 text-muted hover:text-danger rounded transition-colors cursor-pointer"
                       title="Hapus item"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -788,10 +788,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                   </div>
 
                   {/* Quantity, Unit Price, and Line Total (or Gross when item discounts exist) */}
-                  <div className="grid grid-cols-12 gap-2 pt-1.5 border-t border-slate-100 items-center">
+                  <div className="grid grid-cols-12 gap-2 pt-1.5 border-t border-line items-center">
                     {/* Quantity */}
                     <div className="col-span-3 flex items-center gap-1">
-                      <label className="text-[11px] text-slate-500 font-medium">Qty:</label>
+                      <label className="text-xs text-muted font-medium">Qty:</label>
                       <input
                         type="number"
                         min="1"
@@ -799,13 +799,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                         onChange={(e) =>
                           handleUpdateItem(item.id, 'quantity', Math.max(1, parseInt(e.target.value) || 1))
                         }
-                        className="w-12 px-1.5 py-1 bg-slate-50 border border-slate-200 rounded-md text-center text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        className="w-12 px-1.5 py-1 bg-raised border border-line rounded-md text-center text-xs font-bold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                       />
                     </div>
 
                     {/* Unit Price */}
                     <div className="col-span-4 flex items-center gap-1">
-                      <label className="text-[11px] text-slate-500 font-medium">@</label>
+                      <label className="text-xs text-muted font-medium">@</label>
                       <input
                         type="text"
                         inputMode="numeric"
@@ -814,13 +814,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           handleUpdateItem(item.id, 'unitPrice', parseCurrencyInput(e.target.value, initialReceipt.currency))
                         }
                         placeholder="0"
-                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-md text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        className="w-full px-2 py-1 bg-raised border border-line rounded-md text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                       />
                     </div>
 
                     {/* Gross (when item discounts exist) or Total Price */}
                     <div className="col-span-5 flex items-center justify-end gap-1">
-                      <label className="text-[11px] text-slate-500 font-medium">
+                      <label className="text-xs text-muted font-medium">
                         {hasItemDiscounts ? 'Awal:' : '='}
                       </label>
                       <input
@@ -843,23 +843,23 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           )
                         }
                         placeholder="0"
-                        className="w-24 px-2 py-1 bg-slate-50 border border-slate-200 rounded-md text-right text-xs font-bold text-indigo-950 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        className="w-24 px-2 py-1 bg-raised border border-line rounded-md text-right text-xs font-bold text-brand-ink focus:outline-none focus:ring-1 focus:ring-brand"
                       />
                     </div>
                   </div>
 
                   {/* Per-item Multi-Discount Editor (only expanded when item has >= 1 discounts; clean subtle "+ Diskon Item" button otherwise) */}
                   {hasItemDiscounts ? (
-                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="pt-2 border-t border-line space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-1">
-                          <Tag className="w-3 h-3 text-emerald-600" />
+                        <span className="text-xs font-bold text-success flex items-center gap-1">
+                          <Tag className="w-3 h-3 text-success" />
                           <span>Diskon Khusus Item ({itemDiscounts.length})</span>
                         </span>
                         <button
                           type="button"
                           onClick={() => handleAddItemDiscount(item.id)}
-                          className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 cursor-pointer"
+                          className="text-xs font-bold text-success hover:text-success flex items-center gap-0.5 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                           <span>Tambah Diskon</span>
@@ -870,10 +870,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                         {itemDiscounts.map((entry) => {
                           const statusColor =
                             entry.ocrStatus === 'unclear'
-                              ? 'border-rose-300 bg-rose-50/70'
+                              ? 'border-danger-line bg-danger-soft'
                               : entry.ocrStatus === 'needs_verification'
-                                ? 'border-amber-300 bg-amber-50/70'
-                                : 'border-emerald-200/80 bg-emerald-50/50';
+                                ? 'border-warn-line bg-warn-soft'
+                                : 'border-success-line bg-success-soft';
                           return (
                             <div
                               key={entry.id}
@@ -887,10 +887,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                     handleUpdateItemDiscount(item.id, entry.id, { name: e.target.value })
                                   }
                                   placeholder="Nama diskon (contoh: Item Promo, AEON Card Discount)"
-                                  className="flex-1 min-w-0 px-2 py-1 bg-white border border-slate-200 rounded text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                  className="flex-1 min-w-0 px-2 py-1 bg-surface border border-line rounded text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-success-line"
                                 />
                                 <div className="flex items-center gap-1 shrink-0">
-                                  <span className="text-[11px] font-bold text-rose-600">-Rp</span>
+                                  <span className="text-xs font-bold text-danger">-Rp</span>
                                   <input
                                     type="text"
                                     inputMode="numeric"
@@ -901,22 +901,22 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                       })
                                     }
                                     placeholder="0"
-                                    className="w-20 sm:w-24 px-2 py-1 bg-white border border-rose-200 rounded text-right text-xs font-bold text-rose-700 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                                    className="w-20 sm:w-24 px-2 py-1 bg-surface border border-danger-line rounded text-right text-xs font-bold text-danger focus:outline-none focus:ring-1 focus:ring-danger-line"
                                   />
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteItemDiscount(item.id, entry.id)}
-                                  className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
+                                  className="p-1 text-muted hover:text-danger rounded transition-colors cursor-pointer"
                                   title="Hapus diskon item"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                                 <div className="flex items-center gap-1">
-                                  <span className="text-slate-500 font-semibold">%</span>
+                                  <span className="text-muted font-semibold">%</span>
                                   <input
                                     type="number"
                                     min="0"
@@ -930,7 +930,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                       });
                                     }}
                                     placeholder="-"
-                                    className="w-12 px-1.5 py-0.5 bg-white border border-slate-200 rounded text-center text-[11px] font-semibold text-slate-800"
+                                    className="w-12 px-1.5 py-0.5 bg-surface rounded text-center text-xs font-semibold text-ink"
                                   />
                                 </div>
 
@@ -941,7 +941,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                       source: e.target.value,
                                     })
                                   }
-                                  className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
+                                  className="px-1.5 py-0.5 bg-surface rounded text-xs font-semibold text-ink-soft"
                                   title="Sumber diskon"
                                 >
                                   <option value="item_promo">Item Promo</option>
@@ -959,7 +959,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                       ocrStatus: e.target.value as ItemDiscountOcrStatus,
                                     })
                                   }
-                                  className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
+                                  className="px-1.5 py-0.5 bg-surface rounded text-xs font-semibold text-ink-soft"
                                   title="Status hasil OCR"
                                 >
                                   <option value="identified">Teridentifikasi</option>
@@ -975,7 +975,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                         handleMoveItemDiscount(item.id, entry.id, e.target.value);
                                       }
                                     }}
-                                    className="px-1.5 py-0.5 bg-white border border-indigo-200 text-indigo-700 rounded text-[11px] font-semibold cursor-pointer ml-auto"
+                                    className="px-1.5 py-0.5 bg-surface border border-brand-line text-brand-ink rounded text-xs font-semibold cursor-pointer ml-auto"
                                     title="Pindahkan diskon ini ke item lain"
                                   >
                                     <option value="">Pindah ke item...</option>
@@ -993,13 +993,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                         })}
                       </div>
 
-                      <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-xs">
-                        <span className="text-rose-700 font-semibold">
+                      <div className="flex items-center justify-between pt-1.5 border-t border-line text-xs">
+                        <span className="text-danger font-semibold">
                           Total Diskon Item: -{formatCurrency(itemDiscTotal, initialReceipt.currency)}
                         </span>
-                        <span className="font-bold text-slate-900">
+                        <span className="font-bold text-ink">
                           Harga setelah diskon{' '}
-                          <span className="text-indigo-700">
+                          <span className="text-brand-ink">
                             {formatCurrency(item.totalPrice, initialReceipt.currency)}
                           </span>
                         </span>
@@ -1010,7 +1010,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       <button
                         type="button"
                         onClick={() => handleAddItemDiscount(item.id)}
-                        className="text-[11px] font-semibold text-slate-500 hover:text-emerald-700 flex items-center gap-1 cursor-pointer transition-colors"
+                        className="text-xs font-semibold text-muted hover:text-success flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Tag className="w-3 h-3" />
                         <span>+ Diskon Item</span>
@@ -1025,7 +1025,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           <button
             type="button"
             onClick={handleAddItem}
-            className="w-full py-2.5 border border-dashed border-slate-300 hover:border-indigo-500 rounded-lg text-xs font-bold text-slate-600 hover:text-indigo-700 bg-white hover:bg-indigo-50/30 transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+            className="w-full py-2.5 border border-dashed border-line hover:border-brand rounded-lg text-xs font-bold text-ink-soft hover:text-brand-ink bg-surface hover:bg-brand-soft transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Tambah Item Lain</span>
@@ -1033,20 +1033,20 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
 
         {/* DYNAMIC CHARGES SECTION (Fitur 1: Intelligent Charge Detection & Classification) */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="bg-surface rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-line pb-3">
             <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              <h3 className="text-xs font-bold text-ink">
                 Komponen Biaya & Potongan Struk ({charges.length})
               </h3>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-xs text-muted">
                 Semua pajak, service charge, diskon, ongkir, packaging, atau biaya lainnya.
               </p>
             </div>
             <button
               type="button"
               onClick={handleAddCharge}
-              className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 bg-brand-soft hover:bg-brand-soft text-brand-ink border border-brand-line text-xs font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Tambah Biaya / Potongan</span>
@@ -1054,35 +1054,35 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           </div>
 
           {/* Quick Presets for Common Charges */}
-          <div className="flex items-center flex-wrap gap-1.5 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mr-1">
+          <div className="flex items-center flex-wrap gap-1.5 bg-raised p-2.5 rounded-lg">
+            <span className="text-xs font-bold text-muted mr-1">
               Preset Cepat:
             </span>
             <button
               type="button"
               onClick={() => handleQuickAddOrUpdateTax(10)}
-              className="text-[10px] font-semibold px-2 py-0.5 bg-white hover:bg-slate-200 border border-slate-200 rounded text-slate-700 transition-colors cursor-pointer"
+              className="text-xs font-semibold px-2 py-0.5 bg-surface hover:bg-raised-2 rounded text-ink-soft transition-colors cursor-pointer"
             >
               + 10% PB1
             </button>
             <button
               type="button"
               onClick={() => handleQuickAddOrUpdateTax(11)}
-              className="text-[10px] font-semibold px-2 py-0.5 bg-white hover:bg-slate-200 border border-slate-200 rounded text-slate-700 transition-colors cursor-pointer"
+              className="text-xs font-semibold px-2 py-0.5 bg-surface hover:bg-raised-2 rounded text-ink-soft transition-colors cursor-pointer"
             >
               + 11% PPN
             </button>
             <button
               type="button"
               onClick={() => handleQuickAddOrUpdateService(5)}
-              className="text-[10px] font-semibold px-2 py-0.5 bg-white hover:bg-slate-200 border border-slate-200 rounded text-slate-700 transition-colors cursor-pointer"
+              className="text-xs font-semibold px-2 py-0.5 bg-surface hover:bg-raised-2 rounded text-ink-soft transition-colors cursor-pointer"
             >
               + 5% SC
             </button>
             <button
               type="button"
               onClick={() => handleQuickAddOrUpdateService(10)}
-              className="text-[10px] font-semibold px-2 py-0.5 bg-white hover:bg-slate-200 border border-slate-200 rounded text-slate-700 transition-colors cursor-pointer"
+              className="text-xs font-semibold px-2 py-0.5 bg-surface hover:bg-raised-2 rounded text-ink-soft transition-colors cursor-pointer"
             >
               + 10% SC
             </button>
@@ -1090,7 +1090,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           {/* Charges List */}
           {charges.length === 0 ? (
-            <div className="py-4 text-center border border-dashed border-slate-200 rounded-lg text-slate-400 text-xs">
+            <div className="py-4 text-center border border-dashed border-line rounded-lg text-muted text-xs">
               Belum ada komponen biaya atau diskon pada struk ini.
             </div>
           ) : (
@@ -1102,7 +1102,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                 return (
                   <div
                     key={charge.id}
-                    className="p-3 bg-slate-50/70 border border-slate-200 rounded-xl space-y-2 hover:border-slate-300 transition-colors"
+                    className="p-3 bg-raised rounded-xl space-y-2 transition-colors"
                   >
                     {/* Row 1: Name and Amount */}
                     <div className="flex items-center justify-between gap-2">
@@ -1112,12 +1112,12 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           value={charge.name}
                           onChange={(e) => handleUpdateCharge(charge.id, 'name', e.target.value)}
                           placeholder="Nama Biaya (contoh: PB1 10%, Box Packaging, Diskon BCA)"
-                          className="font-bold text-slate-900 text-xs sm:text-sm w-full bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-indigo-500 rounded px-1"
+                          className="font-bold text-ink text-xs sm:text-sm w-full bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-brand rounded px-1"
                         />
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className={`text-xs font-bold ${isDiscount ? 'text-rose-600' : 'text-slate-600'}`}>
+                        <span className={`text-xs font-bold ${isDiscount ? 'text-danger' : 'text-ink-soft'}`}>
                           {isDiscount ? '-Rp' : 'Rp'}
                         </span>
                         <input
@@ -1132,16 +1132,16 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                             )
                           }
                           placeholder="0"
-                          className={`w-24 sm:w-28 px-2 py-1 bg-white border border-slate-200 rounded text-right text-xs font-bold focus:outline-none focus:ring-1 ${
+                          className={`w-24 sm:w-28 px-2 py-1 bg-surface border border-line rounded text-right text-xs font-bold focus:outline-none focus:ring-1 ${
                             isDiscount
-                              ? 'text-rose-700 focus:ring-rose-500 border-rose-200'
-                              : 'text-slate-900 focus:ring-indigo-500'
+                              ? 'text-danger focus:ring-danger-line border-danger-line'
+                              : 'text-ink focus:ring-brand'
                           }`}
                         />
                         <button
                           type="button"
                           onClick={() => handleDeleteCharge(charge.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                          className="p-1 text-muted hover:text-danger transition-colors cursor-pointer"
                           title="Hapus biaya"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1150,16 +1150,16 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                     </div>
 
                     {/* Row 2: Category Selector and Distribution Method */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1.5 border-t border-slate-200/70 items-center text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1.5 border-t border-line items-center text-xs">
                       {/* Category select */}
                       <div className="sm:col-span-6 flex items-center gap-1">
-                        <label className="text-[11px] text-slate-500 font-semibold shrink-0">Kategori:</label>
+                        <label className="text-xs text-muted font-semibold shrink-0">Kategori:</label>
                         <select
                           value={charge.category}
                           onChange={(e) =>
                             handleUpdateCharge(charge.id, 'category', e.target.value as ChargeCategory)
                           }
-                          className="w-full py-1 px-1.5 bg-white border border-slate-200 rounded text-[11px] font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          className="w-full py-1 px-1.5 bg-surface border border-line rounded text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                         >
                           {Object.entries(CHARGE_CATEGORY_CONFIG).map(([key, cfg]) => (
                             <option key={key} value={key}>
@@ -1171,15 +1171,15 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
                       {/* Distribution method toggle */}
                       <div className="sm:col-span-6 flex items-center justify-between sm:justify-end gap-1.5">
-                        <label className="text-[11px] text-slate-500 font-semibold shrink-0">Bagi:</label>
-                        <div className="flex items-center gap-1 bg-white p-0.5 rounded border border-slate-200">
+                        <label className="text-xs text-muted font-semibold shrink-0">Bagi:</label>
+                        <div className="flex items-center gap-1 bg-surface p-0.5 rounded">
                           <button
                             type="button"
                             onClick={() => handleUpdateCharge(charge.id, 'distributionMethod', 'proportional')}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                            className={`px-1.5 py-0.5 rounded text-xs font-bold cursor-pointer transition-colors ${
                               charge.distributionMethod !== 'equal'
-                                ? 'bg-indigo-600 text-white shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
+                                ? 'bg-brand text-white'
+                                : 'text-ink-soft hover:text-ink'
                             }`}
                           >
                             Proporsional
@@ -1187,10 +1187,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           <button
                             type="button"
                             onClick={() => handleUpdateCharge(charge.id, 'distributionMethod', 'equal')}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                            className={`px-1.5 py-0.5 rounded text-xs font-bold cursor-pointer transition-colors ${
                               charge.distributionMethod === 'equal'
-                                ? 'bg-indigo-600 text-white shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
+                                ? 'bg-brand text-white'
+                                : 'text-ink-soft hover:text-ink'
                             }`}
                           >
                             Bagi Rata
@@ -1200,13 +1200,13 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                     </div>
 
                     {/* Row 3: Inclusive toggle & Confidence / Notes */}
-                    <div className="flex items-center justify-between flex-wrap gap-2 pt-1 text-[11px]">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-600 hover:text-slate-900">
+                    <div className="flex items-center justify-between flex-wrap gap-2 pt-1 text-xs">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-ink-soft hover:text-ink">
                         <input
                           type="checkbox"
                           checked={Boolean(charge.isInclusive)}
                           onChange={(e) => handleUpdateCharge(charge.id, 'isInclusive', e.target.checked)}
-                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5"
+                          className="rounded border-line text-brand-ink focus:ring-brand w-3.5 h-3.5"
                         />
                         <span className="font-medium">
                           Harga sudah termasuk pajak/biaya ini (Tax Inc, tidak menambah total)
@@ -1214,7 +1214,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       </label>
 
                       {charge.notes && (
-                        <span className="text-[10px] text-slate-400 italic">
+                        <span className="text-xs text-muted italic">
                           Catatan AI: {charge.notes}
                         </span>
                       )}
@@ -1227,12 +1227,12 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
           {/* Diskon Per Orang Section */}
           {members && members.length > 0 && (
-            <div className="pt-3 border-t border-rose-100/70">
+            <div className="pt-3 border-t border-danger-line">
               <div className="flex items-center justify-between">
                 <button
                   type="button"
                   onClick={() => setShowPersonalDiscountSection(!showPersonalDiscountSection)}
-                  className="flex items-center gap-1.5 text-xs font-bold text-rose-700 hover:text-rose-800 transition-colors cursor-pointer"
+                  className="flex items-center gap-1.5 text-xs font-bold text-danger hover:text-danger transition-colors cursor-pointer"
                 >
                   <Tag className="w-3.5 h-3.5" />
                   <span>Diskon Khusus Per Orang (Voucher Pribadi)</span>
@@ -1245,14 +1245,14 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
 
                 <div className="flex items-center gap-2">
                   {totalMemberDiscounts > 0 ? (
-                    <span className="text-[10px] font-bold text-rose-700 bg-rose-100/80 px-2 py-0.5 rounded-md">
+                    <span className="text-xs font-bold text-danger bg-danger-soft px-2 py-0.5 rounded-md">
                       -{formatCurrency(totalMemberDiscounts, initialReceipt.currency)}
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => setShowPersonalDiscountSection(true)}
-                      className="text-[10px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-brand-ink hover:underline cursor-pointer"
                     >
                       + Atur per orang
                     </button>
@@ -1261,9 +1261,9 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               </div>
 
               {showPersonalDiscountSection && (
-                <div className="mt-2.5 p-2.5 bg-rose-50/40 rounded-xl border border-rose-100/80 space-y-2">
+                <div className="mt-2.5 p-2.5 bg-danger-soft rounded-xl border border-danger-line space-y-2">
                   <div className="flex items-center justify-between flex-wrap gap-1">
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-xs text-muted">
                       Diskon atau voucher tambahan khusus anggota tertentu:
                     </p>
                     {totalDiscounts > 0 && (
@@ -1281,7 +1281,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                           );
                           setMemberDiscounts(updated);
                         }}
-                        className="text-[10px] font-bold text-rose-700 hover:text-rose-900 bg-rose-100 hover:bg-rose-200 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                        className="text-xs font-bold text-danger hover:text-danger bg-danger-soft hover:bg-danger-soft px-2 py-0.5 rounded cursor-pointer transition-colors"
                         title="Bagi rata diskon struk umum langsung ke nominal diskon masing-masing anggota"
                       >
                         ⚡ Konversi Diskon Struk Jadi Bagi Rata Per Orang
@@ -1294,22 +1294,22 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       return (
                         <div
                           key={m.id}
-                          className="flex items-center justify-between gap-2 p-1.5 bg-white rounded-lg border border-slate-200/80"
+                          className="flex items-center justify-between gap-2 p-1.5 bg-surface rounded-lg"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <div
-                              className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                              style={{ backgroundColor: m.color || '#4F46E5' }}
+                              className="w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                              style={{ backgroundColor: m.color || '#8A5A5E' }}
                             >
                               {m.name.charAt(0).toUpperCase()}
                             </div>
-                            <span className="text-xs font-semibold text-slate-800 truncate">
+                            <span className="text-xs font-semibold text-ink truncate">
                               {m.name}
                             </span>
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            <span className="text-rose-600 text-[10px] font-semibold">-Rp</span>
+                            <span className="text-danger text-xs font-semibold">-Rp</span>
                             <input
                               type="text"
                               inputMode="numeric"
@@ -1326,7 +1326,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                                 });
                               }}
                               placeholder="0"
-                              className="w-24 px-1.5 py-0.5 bg-rose-50/50 border border-rose-200 rounded text-right text-xs font-bold text-rose-700 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                              className="w-24 px-1.5 py-0.5 bg-danger-soft border border-danger-line rounded text-right text-xs font-bold text-danger focus:outline-none focus:ring-1 focus:ring-danger-line"
                             />
                           </div>
                         </div>
@@ -1339,69 +1339,69 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           )}
 
           {/* Subtotal & Fee Breakdown Summary */}
-          <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
+          <div className="pt-3 border-t border-line space-y-1.5 text-xs">
             {itemsDiscountTotal > 0 ? (
               <>
-                <div className="flex items-center justify-between text-slate-600">
+                <div className="flex items-center justify-between text-ink-soft">
                   <span>Subtotal Sebelum Diskon Item:</span>
-                  <span className="font-semibold text-slate-800">
+                  <span className="font-semibold text-ink">
                     {formatCurrency(itemsGrossSubtotal, initialReceipt.currency)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-emerald-700 font-medium">
+                <div className="flex items-center justify-between text-success font-medium">
                   <span>Total Diskon Item:</span>
                   <span className="font-bold">
                     -{formatCurrency(itemsDiscountTotal, initialReceipt.currency)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-slate-700 font-semibold">
+                <div className="flex items-center justify-between text-ink-soft font-semibold">
                   <span>Subtotal Setelah Diskon Item:</span>
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-ink">
                     {formatCurrency(computedSubtotal, initialReceipt.currency)}
                   </span>
                 </div>
               </>
             ) : (
-              <div className="flex items-center justify-between text-slate-600">
+              <div className="flex items-center justify-between text-ink-soft">
                 <span>Subtotal Menu:</span>
-                <span className="font-semibold text-slate-800">
+                <span className="font-semibold text-ink">
                   {formatCurrency(computedSubtotal, initialReceipt.currency)}
                 </span>
               </div>
             )}
 
             {netAddedCharges > 0 && (
-              <div className="flex items-center justify-between text-slate-600">
+              <div className="flex items-center justify-between text-ink-soft">
                 <span>Total Biaya & Pajak Tambahan:</span>
-                <span className="font-semibold text-slate-800">
+                <span className="font-semibold text-ink">
                   +{formatCurrency(netAddedCharges, initialReceipt.currency)}
                 </span>
               </div>
             )}
 
             {totalDiscounts > 0 && (
-              <div className="space-y-0.5 bg-emerald-50/70 p-2 rounded-lg border border-emerald-100">
-                <div className="flex items-center justify-between text-emerald-800 font-medium">
+              <div className="space-y-0.5 bg-success-soft p-2 rounded-lg border border-success-line">
+                <div className="flex items-center justify-between text-success font-medium">
                   <div className="flex items-center gap-1.5">
                     <span>Diskon Struk:</span>
-                    <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded border border-emerald-200">
+                    <span className="text-xs font-bold bg-success-soft text-success px-1.5 py-0.2 rounded border border-success-line">
                       {charges.some((c) => (c.type === 'discount' || c.category === 'discount') && c.distributionMethod === 'equal')
                         ? 'Bagi Rata'
                         : 'Bagi Proporsional (%)'}
                     </span>
                   </div>
-                  <span className="font-bold text-emerald-700">
+                  <span className="font-bold text-success">
                     -{formatCurrency(totalDiscounts, initialReceipt.currency)}
                   </span>
                 </div>
-                <div className="text-[10.5px] text-emerald-700/90 leading-tight">
+                <div className="text-xs text-success leading-tight">
                   💡 Diskon ini otomatis dipotong dari tagihan tiap orang secara proporsional sesuai porsi/persentase pesanan mereka.
                 </div>
               </div>
             )}
 
             {totalMemberDiscounts > 0 && (
-              <div className="flex items-center justify-between text-rose-700">
+              <div className="flex items-center justify-between text-danger">
                 <span>Diskon Khusus Per Orang:</span>
                 <span className="font-semibold">
                   -{formatCurrency(totalMemberDiscounts, initialReceipt.currency)}
@@ -1410,7 +1410,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             )}
 
             {totalAllDiscounts > 0 && (itemsDiscountTotal > 0 || totalDiscounts > 0 || totalMemberDiscounts > 0) && (
-              <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-rose-700 font-bold">
+              <div className="flex items-center justify-between pt-1 border-t border-line text-danger font-bold">
                 <span>Total Seluruh Diskon Struk Ini:</span>
                 <span>-{formatCurrency(totalAllDiscounts, initialReceipt.currency)}</span>
               </div>
@@ -1418,20 +1418,20 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           </div>
 
           {/* GRAND TOTAL ROW */}
-          <div className="pt-3 border-t-2 border-slate-200 flex items-center justify-between">
-            <span className="text-sm font-bold uppercase tracking-wider text-slate-800">Grand Total</span>
-            <span className="text-xl font-bold text-indigo-600">
+          <div className="pt-3 border-t-2 border-line flex items-center justify-between">
+            <span className="text-sm font-bold text-ink">Grand Total</span>
+            <span className="text-xl font-bold text-brand-ink">
               {formatCurrency(computedGrandTotal, initialReceipt.currency)}
             </span>
           </div>
 
           {reconciliation.hasMismatch && (
-            <div className="mt-3 p-3 bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-xl space-y-1">
+            <div className="mt-3 p-3 bg-warn-soft border border-warn-line text-warn text-xs rounded-xl space-y-1">
               <div className="font-bold flex items-center gap-1.5">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <AlertCircle className="w-4 h-4 text-warn shrink-0" />
                 <span>Total Tercetak Struk Berbeda dengan Total Hitung Sistem</span>
               </div>
-              <p className="text-[11px] text-amber-800">
+              <p className="text-xs text-warn">
                 {reconciliation.printedGrandTotal !== undefined &&
                   `Total tercetak pada struk: ${formatCurrency(reconciliation.printedGrandTotal, initialReceipt.currency)} • `}
                 {reconciliation.printedSubtotal !== undefined &&
@@ -1442,7 +1442,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
           )}
 
           {formError && (
-            <div className="mt-3 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium rounded-xl flex items-center gap-2">
+            <div className="mt-3 p-3 bg-danger-soft border border-danger-line text-danger text-xs font-medium rounded-xl flex items-center gap-2">
               <span className="font-bold">Perhatian:</span>
               <span>{formError}</span>
             </div>
@@ -1450,12 +1450,12 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
 
         {/* Fixed Bottom Action Bar */}
-        <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+        <div className="fixed bottom-0 inset-x-0 bg-surface border-t py-3 px-4 z-20">
           <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1.5"
+              className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back</span>
@@ -1464,7 +1464,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             <button
               id="review-save-continue-btn"
               type="submit"
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-medium text-sm rounded-lg shadow-sm transition-colors flex items-center gap-2"
+              className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-colors flex items-center gap-2"
             >
               <span>Save & Allocate Items</span>
               <ArrowRight className="w-4 h-4" />

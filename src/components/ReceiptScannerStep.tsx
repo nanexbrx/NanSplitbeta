@@ -1175,13 +1175,13 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     <div className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-6">
       {/* Header */}
       <div>
-        <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-1">
+        <div className="text-xs font-bold text-brand-ink mb-1">
           Langkah 3 • Tambah Struk #{receiptNumber}
         </div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
           Upload atau Masukkan Struk
         </h1>
-        <p className="text-sm text-slate-500 mt-1">
+        <p className="text-sm text-muted mt-1">
           Foto struk akan otomatis mengisi nama merchant ke sesi split bill serta mengekstrak rincian menu secara cerdas.
         </p>
       </div>
@@ -1205,15 +1205,15 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Preparing CamScanner enhancement state */}
       {isPreparingScan && !isScanning && (
-        <div className="bg-white border border-indigo-200 rounded-2xl p-6 text-center space-y-3 shadow-xs">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto border border-indigo-100">
+        <div className="bg-surface border border-brand-line rounded-2xl p-6 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-brand-soft text-brand-ink flex items-center justify-center mx-auto border border-brand-line">
             <ScanLine className="w-6 h-6 animate-pulse" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
+            <h3 className="text-sm font-bold text-ink">
               Mendeteksi Sudut Dokumen &amp; Merapikan Scan...
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Mengenali 4 sudut kertas dengan AI Vision, meluruskan perspektif, dan membersihkan pencahayaan otomatis.
             </p>
           </div>
@@ -1222,15 +1222,15 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Scanning loading card */}
       {isScanning ? (
-        <div className="bg-[#0F172A] text-white rounded-2xl p-8 text-center space-y-4 shadow-lg border border-slate-800">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto border border-indigo-500/30">
+        <div className="bg-card text-white rounded-2xl p-8 text-center space-y-4 border border-line">
+          <div className="w-14 h-14 rounded-2xl bg-brand text-brand-ink flex items-center justify-center mx-auto border border-brand">
             <Sparkles className="w-7 h-7 animate-spin" />
           </div>
           <div className="space-y-1.5">
             {ocrStatusBadge && (
               <span
                 data-ocr-status={ocrJobStatus || 'analyzing'}
-                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-200 border border-indigo-400/30"
+                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-brand text-on-card border border-brand"
               >
                 {ocrStatusBadge}
               </span>
@@ -1248,15 +1248,15 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                         ? 'Menunggu antrean pemrosesan struk...'
                         : 'Membaca struk dengan Gemini...'}
             </h3>
-            <p className="text-xs text-slate-300 mt-1">{scanStepMessage}</p>
+            <p className="text-xs text-muted mt-1">{scanStepMessage}</p>
             {compressionMetrics && (
-              <div className="inline-flex items-center gap-1.5 mt-3 px-2.5 py-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full text-[11px] font-medium">
+              <div className="inline-flex items-center gap-1.5 mt-3 px-2.5 py-1 bg-success-strong text-success border border-success-line rounded-full text-xs font-medium">
                 <span>Foto Struk Tersimpan Aman: {compressionMetrics.compressedKB} KB</span>
               </div>
             )}
           </div>
-          <div className="w-48 h-1.5 bg-slate-800 rounded-full mx-auto overflow-hidden">
-            <div className="w-full h-full bg-indigo-500 animate-pulse" />
+          <div className="w-48 h-1.5 bg-raised-2 rounded-full mx-auto overflow-hidden">
+            <div className="w-full h-full bg-brand animate-pulse" />
           </div>
         </div>
       ) : null}
@@ -1264,26 +1264,26 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       {/* Error state card with accurate diagnosis, auto-recovery countdown & manual actions */}
       {scanError && !isScanning && (
         <div
-          className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-4 shadow-xs"
+          className="bg-danger-soft border border-danger-line rounded-2xl p-5 space-y-4"
           data-ocr-status={ocrJobStatus || 'failed'}
           data-ocr-error-code={scanErrorCode || 'unknown'}
         >
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-danger-soft text-danger flex items-center justify-center shrink-0">
               <AlertCircle className="w-5 h-5" />
             </div>
             <div className="space-y-1 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-rose-900">Pembacaan Struk Terkendala</h3>
+                <h3 className="text-sm font-bold text-danger">Pembacaan Struk Terkendala</h3>
                 {previewImage && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                  <span className="text-xs font-bold px-2 py-0.5 rounded bg-success-soft text-success">
                     Foto Struk Tetap Tersimpan
                   </span>
                 )}
               </div>
-              <p className="text-xs text-rose-700 leading-relaxed">{scanError}</p>
+              <p className="text-xs text-danger leading-relaxed">{scanError}</p>
               {autoRetrySecondsLeft > 0 ? (
-                <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-amber-100/80 border border-amber-300 text-[11px] font-semibold text-amber-900">
+                <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-warn-soft border border-warn-line text-xs font-semibold text-warn">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>
                     Mencoba kembali otomatis dalam {autoRetrySecondsLeft} detik (percobaan #{autoRetryCount + 1}/3)...
@@ -1297,7 +1297,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   </button>
                 </div>
               ) : autoRetryCount >= 3 ? (
-                <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 text-[11px] font-medium text-slate-700">
+                <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-raised text-xs font-medium text-ink-soft">
                   <span>
                     3x percobaan otomatis telah selesai dijalankan. Tekan Coba Lagi Sekarang atau pilih Tempel Teks / Isi Manual.
                   </span>
@@ -1306,8 +1306,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             </div>
           </div>
 
-          <div className="bg-white/80 rounded-xl p-3 border border-rose-200 space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+          <div className="bg-base/90 rounded-xl p-3 border border-danger-line space-y-2">
+            <div className="text-xs font-bold text-ink-soft">
               Pilihan Tindakan (Foto Struk Tetap Aman):
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1317,7 +1317,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     type="button"
                     disabled={cooldownSecondsLeft > 0 || isScanning}
                     onClick={() => void handleExecuteScan({ bypassCache: false })}
-                    className="px-3 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    className="px-3 py-2 bg-danger-strong hover:bg-danger-strong disabled:opacity-50 text-white font-medium text-xs rounded-full transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
@@ -1331,7 +1331,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     type="button"
                     disabled={isScanning}
                     onClick={() => void handleExecuteScan({ bypassCache: true })}
-                    className="px-3 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    className="px-3 py-2 bg-warn-strong hover:bg-warn-strong disabled:opacity-50 text-white font-medium text-xs rounded-full transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Proses Ulang</span>
@@ -1345,7 +1345,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   clearAutoRetryTimer();
                   setShowPasteModal(true);
                 }}
-                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-3 py-2 bg-brand hover:bg-card text-white font-medium text-xs rounded-full transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Clipboard className="w-3.5 h-3.5" />
                 <span>Tempel Teks / Chat WA</span>
@@ -1357,7 +1357,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   clearAutoRetryTimer();
                   void handleManualEntry();
                 }}
-                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                className="px-3 py-2 bg-raised-2 hover:bg-raised-2 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Isi Manual</span>
@@ -1369,12 +1369,12 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Pre-scan CamScanner Preview + Mode Switcher + 4-Corner Correction + Contextual Instruction */}
       {isPreScanStage && previewImage && !isScanning && !isPreparingScan && (
-        <div className="bg-white border-2 border-indigo-500/30 rounded-2xl p-5 sm:p-6 shadow-md space-y-5 animate-in fade-in duration-150">
+        <div className="bg-surface border-2 border-brand rounded-2xl p-5 sm:p-6 space-y-5 animate-in fade-in duration-150">
           {/* Header & Status Badges */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-brand-soft text-brand-ink border border-brand-line">
                   <ScanLine className="w-3 h-3" />
                   {scanProcessResult?.status === 'enhanced'
                     ? 'Scan Struk Siap'
@@ -1383,7 +1383,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 {scanProcessResult?.wasCropped ? (
                   <span
                     data-crop-source={hasCustomQuad ? 'custom' : scanDraft?.detectionSource || 'auto'}
-                    className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
+                    className="text-xs font-semibold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md"
                   >
                     {hasCustomQuad
                       ? 'Kustom 4 Sudut + Perspektif'
@@ -1392,32 +1392,32 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                         : 'Auto-Crop + Luruskan Perspektif'}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+                  <span className="text-xs font-semibold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
                     Full Frame
                   </span>
                 )}
               </div>
 
               {compressionMetrics && (
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                <span className="text-xs font-bold px-2 py-0.5 rounded bg-raised text-ink-soft">
                   {compressionMetrics.compressedKB} KB JPEG
                 </span>
               )}
             </div>
 
-            <h2 className="text-lg font-bold text-slate-900">
+            <h2 className="text-lg font-bold text-ink">
               Pratinjau Scan &amp; Instruksi AI
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted">
               Periksa hasil scan atau atur 4 sudut kertas sebelum diproses AI. Foto asli selalu tersimpan utuh sebagai cadangan.
             </p>
           </div>
 
           {/* Interactive Scanner Preview or 4-Corner Editor */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-3">
+          <div className="bg-raised rounded-2xl p-3.5 space-y-3">
             {/* Top View Switcher: Hasil Scan / Bandingkan / Foto Asli / Atur 4 Sudut */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
+              <div className="inline-flex items-center gap-1 bg-surface p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -1426,8 +1426,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                     !isEditingCorners && previewMode === 'enhanced'
-                      ? 'bg-sky-600 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-raised-2 text-white'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   <ScanLine className="w-3.5 h-3.5" />
@@ -1442,8 +1442,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     }}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                       !isEditingCorners && previewMode === 'compare'
-                        ? 'bg-indigo-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-brand text-white'
+                        : 'text-ink-soft hover:text-ink'
                     }`}
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -1458,8 +1458,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                     !isEditingCorners && previewMode === 'original'
-                      ? 'bg-slate-800 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-raised-2 text-white'
+                      : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
@@ -1473,8 +1473,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   onClick={() => setIsEditingCorners((prev) => !prev)}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                     isEditingCorners
-                      ? 'bg-sky-50 border-sky-300 text-sky-800'
-                      : 'bg-white border-slate-200 hover:border-sky-300 text-slate-700 hover:text-sky-800'
+                      ? 'bg-raised text-ink-soft'
+                      : 'bg-surface text-ink-soft hover:text-ink-soft'
                   }`}
                 >
                   <Crop className="w-3.5 h-3.5" />
@@ -1500,19 +1500,19 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               <>
                 {/* Scan Preview Container (Single or Side-by-Side Comparison) */}
                 {previewMode === 'compare' && scanProcessResult?.originalDataUrl ? (
-                  <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 p-2">
+                  <div className="relative rounded-xl bg-black/5 border border-line p-2">
                     {isRenderingPreview && (
                       <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
-                        <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
-                        <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                        <Loader2 className="w-5 h-5 text-ink-soft animate-spin" />
+                        <span className="text-xs font-bold text-ink-soft">Menerapkan mode scan...</span>
                       </div>
                     )}
                     <div className="grid grid-cols-2 gap-2 items-start">
                       <div className="space-y-1">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-600 text-center">
+                        <div className="text-xs font-bold text-ink-soft text-center">
                           Original
                         </div>
-                        <div className="bg-white rounded-lg p-1 border border-slate-200 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
+                        <div className="bg-surface rounded-lg p-1 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
                           <img
                             src={scanProcessResult.originalDataUrl}
                             alt="Foto asli struk"
@@ -1521,10 +1521,10 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                         </div>
                       </div>
                       <div className="space-y-1">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-sky-700 text-center">
+                        <div className="text-xs font-bold text-ink-soft text-center">
                           Hasil Scan ({SCAN_MODE_OPTIONS.find((m) => m.id === scanMode)?.label})
                         </div>
-                        <div className="bg-white rounded-lg p-1 border border-sky-200 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
+                        <div className="bg-surface rounded-lg p-1 flex items-center justify-center h-64 sm:h-72 overflow-hidden">
                           <img
                             src={previewImage}
                             alt="Hasil scan struk"
@@ -1535,11 +1535,11 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="relative rounded-xl bg-slate-900/5 border border-slate-200 flex items-center justify-center p-2 max-h-80 overflow-auto">
+                  <div className="relative rounded-xl bg-black/5 border border-line flex items-center justify-center p-2 max-h-80 overflow-auto">
                     {isRenderingPreview && (
                       <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
-                        <Loader2 className="w-5 h-5 text-sky-600 animate-spin" />
-                        <span className="text-[11px] font-bold text-slate-700">Menerapkan mode scan...</span>
+                        <Loader2 className="w-5 h-5 text-ink-soft animate-spin" />
+                        <span className="text-xs font-bold text-ink-soft">Menerapkan mode scan...</span>
                       </div>
                     )}
                     <img
@@ -1549,7 +1549,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                           : previewImage
                       }
                       alt={previewMode === 'original' ? 'Foto asli struk' : 'Hasil scan struk'}
-                      className="max-h-72 w-auto max-w-full object-contain rounded-lg shadow-2xs bg-white"
+                      className="max-h-72 w-auto max-w-full object-contain rounded-lg bg-surface"
                     />
                   </div>
                 )}
@@ -1557,11 +1557,11 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 {/* 3 Scan Enhancement Modes */}
                 {scanDraft && (
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-700 uppercase tracking-wider">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-ink-soft">
                         Mode Scan
                       </span>
-                      <span className="text-slate-500">
+                      <span className="text-muted">
                         {SCAN_MODE_OPTIONS.find((m) => m.id === scanMode)?.desc}
                       </span>
                     </div>
@@ -1576,8 +1576,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                             onClick={() => handleChangeScanMode(modeOpt.id)}
                             className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer text-center ${
                               selected
-                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                                : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300 hover:text-indigo-700'
+                                ? 'bg-brand border-brand text-white'
+                                : 'bg-surface text-ink-soft hover:border-brand-line hover:text-brand-ink'
                             }`}
                           >
                             {modeOpt.label}
@@ -1589,8 +1589,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 )}
 
                 {scanDraft?.aiQualityIssues?.hasFingerCoveringText && (
-                  <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="text-xs text-danger bg-danger-soft border border-danger-line rounded-xl px-3 py-2 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
                     <span>
                       {scanDraft.aiQualityIssues.occludedTextWarning ||
                         'Sebagian tulisan struk terlihat tertutup jari/objek. Sistem tidak dapat menebak tulisan yang tertutup; periksa total akhir atau foto ulang bila angka penting terhalang.'}
@@ -1602,7 +1602,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   !hasCustomQuad &&
                   (Boolean(scanDraft.lowConfidenceWarning) ||
                     (!scanDraft.detectedQuad && !scanDraft.isAlreadyTightFrame)) && (
-                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="text-xs text-warn bg-warn-soft border border-warn-line rounded-xl px-3 py-2 flex items-center justify-between gap-2">
                       <span>
                         {scanDraft.lowConfidenceWarning ||
                           'Batas kertas tidak terdeteksi otomatis; frame penuh dipertahankan agar tidak terpotong.'}
@@ -1610,7 +1610,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsEditingCorners(true)}
-                        className="font-bold text-amber-950 underline shrink-0 cursor-pointer"
+                        className="font-bold text-warn underline shrink-0 cursor-pointer"
                       >
                         Pilih Manual
                       </button>
@@ -1622,7 +1622,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
           {/* Context Textarea */}
           <div className="space-y-2">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+            <label className="block text-xs font-bold text-ink-soft">
               Instruksi Struk (Opsional):
             </label>
             <textarea
@@ -1630,12 +1630,12 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               value={userInstructions}
               onChange={(e) => setUserInstructions(e.target.value)}
               placeholder='Contoh: "Diskon 20rb berlaku untuk semua", "Biaya packaging dibagi rata", "Service charge dibagi proporsional", "Harga sudah termasuk PB1"...'
-              className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 outline-none transition-all"
+              className="w-full px-3.5 py-2.5 text-sm bg-raised border border-line rounded-xl focus:bg-surface focus:ring-2 focus:ring-brand focus:border-brand outline-none transition-all"
             />
 
             {/* Suggested Quick Chips */}
             <div>
-              <div className="text-[11px] font-semibold text-slate-500 mb-1.5">
+              <div className="text-xs font-semibold text-muted mb-1.5">
                 Saran Cepat:
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -1651,7 +1651,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                     key={chip}
                     type="button"
                     onClick={() => handleAppendInstructionChip(chip)}
-                    className="text-[11px] font-medium px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-slate-700 border border-slate-200/80 rounded-lg transition-colors cursor-pointer"
+                    className="text-xs font-medium px-2.5 py-1 bg-raised hover:bg-brand-soft hover:text-brand-ink hover:border-brand-line text-ink-soft rounded-lg transition-colors cursor-pointer"
                   >
                     + {chip}
                   </button>
@@ -1661,7 +1661,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           </div>
 
           {/* Pre-scan Actions */}
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100">
+          <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
             <button
               type="button"
               onClick={() => {
@@ -1678,7 +1678,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 setScanError(null);
                 setOcrJobStatus(null);
               }}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
+              className="px-3.5 py-2 text-xs font-semibold text-ink-soft hover:text-ink hover:bg-raised-2 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Ulangi Scan</span>
@@ -1688,7 +1688,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               type="button"
               disabled={isRenderingPreview || isScanning}
               onClick={() => handleExecuteScan()}
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 active:bg-indigo-800 text-white font-bold text-xs rounded-xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-brand hover:bg-card disabled:opacity-50 active:bg-card text-white font-bold text-xs rounded-full transition-all flex items-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               <span>Simpan &amp; Proses Struk</span>
@@ -1706,17 +1706,17 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               id="scan-camera-btn"
               type="button"
               onClick={() => cameraInputRef.current?.click()}
-              className="p-5 bg-white hover:bg-slate-50 border-2 border-indigo-500/40 hover:border-indigo-600 rounded-2xl text-left transition-all group flex flex-col justify-between shadow-xs cursor-pointer"
+              className="p-5 bg-surface hover:bg-raised border-2 border-brand hover:border-brand rounded-2xl text-left transition-all group flex flex-col justify-between cursor-pointer"
             >
-              <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-700 group-hover:bg-indigo-600 group-hover:text-white transition-colors flex items-center justify-center mb-3 shadow-xs">
+              <div className="w-11 h-11 rounded-xl bg-brand-soft text-brand-ink group-hover:bg-brand group-hover:text-white transition-colors flex items-center justify-center mb-3">
                 <Camera className="w-6 h-6" />
               </div>
               <div>
-                <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-md mb-1.5">
+                <span className="inline-block text-xs font-bold text-brand-ink bg-brand-soft border border-brand-line px-2 py-0.5 rounded-md mb-1.5">
                   Kamera Handphone
                 </span>
-                <h3 className="font-bold text-slate-900 text-base">Foto Struk Langsung</h3>
-                <p className="text-xs text-slate-500 mt-0.5 leading-normal">
+                <h3 className="font-bold text-ink text-base">Foto Struk Langsung</h3>
+                <p className="text-xs text-muted mt-0.5 leading-normal">
                   Ambil foto struk kertas dengan kamera perangkat. Otomatis dikompres & dibaca AI.
                 </p>
               </div>
@@ -1727,17 +1727,17 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               id="scan-upload-btn"
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="p-5 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-2xl text-left transition-all group flex flex-col justify-between shadow-xs cursor-pointer"
+              className="p-5 bg-surface hover:bg-raised rounded-2xl text-left transition-all group flex flex-col justify-between cursor-pointer"
             >
-              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-700 group-hover:bg-slate-900 group-hover:text-white transition-colors flex items-center justify-center mb-3 shadow-xs">
+              <div className="w-11 h-11 rounded-xl bg-raised text-ink-soft group-hover:bg-raised-2 group-hover:text-white transition-colors flex items-center justify-center mb-3">
                 <Upload className="w-6 h-6" />
               </div>
               <div>
-                <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md mb-1.5">
+                <span className="inline-block text-xs font-bold text-muted bg-raised px-2 py-0.5 rounded-md mb-1.5">
                   Galeri / File
                 </span>
-                <h3 className="font-bold text-slate-900 text-base">Pilih Dari Galeri</h3>
-                <p className="text-xs text-slate-500 mt-0.5 leading-normal">
+                <h3 className="font-bold text-ink text-base">Pilih Dari Galeri</h3>
+                <p className="text-xs text-muted mt-0.5 leading-normal">
                   Upload screenshot e-struk atau foto struk dari album foto Anda.
                 </p>
               </div>
@@ -1748,25 +1748,25 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           <button
             type="button"
             onClick={() => setShowPasteModal(true)}
-            className="w-full p-4 bg-white hover:bg-indigo-50/50 border border-indigo-200 rounded-2xl text-left transition-all flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+            className="w-full p-4 bg-surface hover:bg-brand-soft border border-brand-line rounded-2xl text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-brand-soft text-brand-ink flex items-center justify-center shrink-0">
                 <Clipboard className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="font-bold text-slate-900 text-sm">Tempel Teks Struk / Chat WA</h3>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                  <h3 className="font-bold text-ink text-sm">Tempel Teks Struk / Chat WA</h3>
+                  <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-success-soft text-success">
                     Sangat Cepat
                   </span>
                 </div>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-muted">
                   Salin rincian pesanan dari chat WhatsApp, GoFood, atau GrabFood langsung jadi split bill.
                 </p>
               </div>
             </div>
-            <span className="text-xs font-semibold text-indigo-600 shrink-0">Tempel →</span>
+            <span className="text-xs font-semibold text-brand-ink shrink-0">Tempel →</span>
           </button>
 
           {/* Fallback Option 2: Manual Entry */}
@@ -1774,55 +1774,55 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             id="scan-manual-btn"
             type="button"
             onClick={handleManualEntry}
-            className="w-full p-4 bg-white hover:bg-slate-50 border border-slate-200 rounded-2xl text-left transition-all flex items-center justify-between gap-3 shadow-xs cursor-pointer"
+            className="w-full p-4 bg-surface hover:bg-raised rounded-2xl text-left transition-all flex items-center justify-between gap-3 cursor-pointer"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-warn-soft text-warn flex items-center justify-center shrink-0">
                 <Edit3 className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 text-sm">Input Menu Manual</h3>
-                <p className="text-xs text-slate-500">
+                <h3 className="font-bold text-ink text-sm">Input Menu Manual</h3>
+                <p className="text-xs text-muted">
                   Ketik nama menu, porsi, dan nominal harga sendiri tanpa gambar.
                 </p>
               </div>
             </div>
-            <span className="text-xs font-semibold text-indigo-600 shrink-0">Mulai →</span>
+            <span className="text-xs font-semibold text-brand-ink shrink-0">Mulai →</span>
           </button>
         </div>
       )}
 
       {/* Fallback Paste Text Modal */}
       {showPasteModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
             <div>
-              <h3 className="text-lg font-bold text-slate-900">Tempel Teks Struk / Chat WhatsApp</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <h3 className="text-lg font-bold text-ink">Tempel Teks Struk / Chat WhatsApp</h3>
+              <p className="text-xs text-muted mt-0.5">
                 Format fleksibel per baris: nama menu diikuti harga (contoh: "Nasi Goreng 35000" atau "Es Teh 8000 x 2").
               </p>
             </div>
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Tempat / Resto (Opsional)</label>
+                <label className="block text-xs font-semibold text-ink-soft mb-1">Nama Tempat / Resto (Opsional)</label>
                 <input
                   type="text"
                   value={pastedMerchant}
                   onChange={(e) => setPastedMerchant(e.target.value)}
                   placeholder="Contoh: Kopi Kenangan / Warung Padang"
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
+                  className="w-full px-3.5 py-2 text-sm border border-line rounded-xl focus:ring-2 focus:ring-brand outline-hidden"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Teks Pesanan / Struk</label>
+                <label className="block text-xs font-semibold text-ink-soft mb-1">Teks Pesanan / Struk</label>
                 <textarea
                   rows={6}
                   value={pastedText}
                   onChange={(e) => setPastedText(e.target.value)}
                   placeholder={`Contoh:\nAyam Geprek Sambal Matah 28000\nNasi Putih 6000 x 2\nEs Teh Manis 5000`}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-hidden"
+                  className="w-full px-3.5 py-2.5 text-sm border border-line rounded-xl focus:ring-2 focus:ring-brand outline-hidden"
                 />
               </div>
             </div>
@@ -1831,7 +1831,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPasteModal(false)}
-                className="flex-1 py-2.5 px-4 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                className="flex-1 py-2.5 px-4 border border-line rounded-xl text-xs font-semibold text-ink-soft hover:bg-raised transition-colors"
               >
                 Batal
               </button>
@@ -1839,7 +1839,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 type="button"
                 disabled={!pastedText.trim()}
                 onClick={handleParsePastedText}
-                className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-colors shadow-xs"
+                className="flex-1 py-2.5 px-4 bg-brand hover:bg-card disabled:opacity-50 text-white rounded-full text-xs font-semibold transition-colors"
               >
                 Ekstrak Menu Sekarang
               </button>
@@ -1849,11 +1849,11 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
       )}
 
       {/* Back button */}
-      <div className="pt-4 border-t border-slate-200">
+      <div className="pt-4 border-t border-line">
         <button
           type="button"
           onClick={onBack}
-          className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors flex items-center gap-1.5"
+          className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-xl transition-colors flex items-center gap-1.5"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Kembali ke Daftar Anggota</span>

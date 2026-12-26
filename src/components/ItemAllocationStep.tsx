@@ -415,10 +415,10 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
       <div className="space-y-3">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="min-w-0">
-            <div className="text-[10px] uppercase font-bold tracking-wider text-indigo-600 mb-0.5">
+            <div className="text-xs font-bold text-brand-ink mb-0.5">
               Allocation • {receipt.merchantName || receipt.name}
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
               Who had what?
             </h1>
           </div>
@@ -428,17 +428,17 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               <button
                 type="button"
                 onClick={() => setShowReceiptPhotoModal(true)}
-                className="px-3.5 py-2 min-h-[38px] bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-900 border-2 border-sky-300 text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+                className="px-3.5 py-2 min-h-11 bg-raised hover:bg-raised active:bg-raised text-ink-soft border-2 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
               >
-                <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+                <FileText className="w-4 h-4 text-ink-soft shrink-0" />
                 <span>Lihat Struk</span>
               </button>
             )}
             <span
               className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg ${
                 isFullyAssigned && invalidCustomItems.length === 0
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+                  ? 'bg-success-soft text-success border border-success-line'
+                  : 'bg-warn-soft text-warn border border-warn-line'
               }`}
             >
               {isFullyAssigned && invalidCustomItems.length === 0 ? (
@@ -458,14 +458,14 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
         </div>
 
         {/* Progress meter */}
-        <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+        <div className="w-full bg-raised-2 h-1.5 rounded-full overflow-hidden">
           <div
             className={`h-full transition-all duration-300 ${
               invalidCustomItems.length > 0
-                ? 'bg-rose-500'
+                ? 'bg-danger-strong'
                 : isFullyAssigned
-                  ? 'bg-emerald-500'
-                  : 'bg-indigo-600'
+                  ? 'bg-success-strong'
+                  : 'bg-brand'
             }`}
             style={{ width: `${progressPercent}%` }}
           />
@@ -474,23 +474,23 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
         {validationAlert && (
           <div
             role="alert"
-            className="bg-rose-50 border border-rose-300 rounded-xl p-3 flex items-start gap-2 text-xs text-rose-800 font-semibold"
+            className="bg-danger-soft border border-danger-line rounded-xl p-3 flex items-start gap-2 text-xs text-danger font-semibold"
           >
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 shrink-0 text-danger mt-0.5" />
             <span>{validationAlert}</span>
           </div>
         )}
 
         {!isFullyAssigned && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 text-amber-800 font-medium">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <div className="bg-warn-soft border border-warn-line rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-warn font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-warn" />
               <span>{totalCount - assignedCount} item(s) still need allocation.</span>
             </div>
             <button
               type="button"
               onClick={handleSplitAllUnassignedEqually}
-              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white font-medium rounded-lg shrink-0 transition-colors"
+              className="px-2.5 py-1 bg-warn-strong hover:bg-warn-strong active:bg-warn-strong text-white font-medium rounded-lg shrink-0 transition-colors"
             >
               Split Remaining Equally
             </button>
@@ -542,24 +542,24 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                 itemRefs.current[item.id] = el;
               }}
               data-item-id={item.id}
-              className={`bg-white rounded-xl border transition-all p-4 space-y-3 shadow-xs ${
+              className={`bg-surface rounded-xl border transition-all p-4 space-y-3 ${
                 itemError
-                  ? 'border-rose-300 ring-1 ring-rose-200 bg-rose-50/15'
+                  ? 'border-danger-line ring-1 ring-danger-line bg-danger-soft'
                   : isAssigned
-                    ? 'border-slate-200'
-                    : 'border-amber-200 bg-amber-50/10'
+                    ? 'border-line'
+                    : 'border-warn-line bg-warn-soft'
               }`}
             >
               {/* Item Header */}
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-400">#{index + 1}</span>
-                    <h3 className="font-bold text-slate-900 text-base leading-snug truncate">
+                    <span className="text-xs font-bold text-muted">#{index + 1}</span>
+                    <h3 className="font-bold text-ink text-base leading-snug truncate">
                       {item.name}
                     </h3>
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
+                  <div className="text-xs text-muted mt-0.5">
                     {itemQty > 1 ? `${formatPortionValue(itemQty)} × ` : ''}
                     {formatCurrency(item.unitPrice, receipt.currency)}
                   </div>
@@ -567,18 +567,18 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
 
                 <div className="text-right shrink-0">
                   <div
-                    className={`font-extrabold text-slate-900 ${
-                      hasItemDiscounts ? 'text-sm text-slate-500 line-through' : 'text-base'
+                    className={`font-extrabold text-ink ${
+                      hasItemDiscounts ? 'text-sm text-muted line-through' : 'text-base'
                     }`}
                   >
                     {formatCurrency(itemGross, receipt.currency)}
                   </div>
                   {itemError ? (
-                    <span className="text-[11px] font-bold text-rose-600">
+                    <span className="text-xs font-bold text-danger">
                       Perlu koreksi
                     </span>
                   ) : isAssigned ? (
-                    <span className="text-[11px] font-semibold text-emerald-600">
+                    <span className="text-xs font-semibold text-success">
                       {isShared
                         ? isCustom
                           ? `Custom (${formatPortionValue(totalPortions)} / ${formatPortionValue(itemQty)})`
@@ -586,7 +586,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                         : 'Single person'}
                     </span>
                   ) : (
-                    <span className="text-[11px] font-bold text-amber-600 uppercase">
+                    <span className="text-xs font-bold text-warn">
                       Unassigned
                     </span>
                   )}
@@ -594,30 +594,30 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               </div>
 
               {hasItemDiscounts && (
-                <div className="bg-emerald-50/60 border border-emerald-200/70 rounded-lg px-3 py-2 space-y-1 text-xs">
+                <div className="bg-success-soft border border-success-line rounded-lg px-3 py-2 space-y-1 text-xs">
                   {itemDiscounts.map((de) => (
-                    <div key={de.id} className="flex items-center justify-between gap-2 text-emerald-800">
+                    <div key={de.id} className="flex items-center justify-between gap-2 text-success">
                       <span className="truncate flex items-center gap-1.5">
                         <span>{de.name}</span>
                         {de.percentage !== undefined && de.percentage !== null && (
-                          <span className="text-[10px] text-emerald-700 font-semibold">
+                          <span className="text-xs text-success font-semibold">
                             ({de.percentage}%)
                           </span>
                         )}
                         {de.ocrStatus !== 'identified' && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold">
+                          <span className="text-xs px-1.5 py-0.2 rounded bg-warn-soft text-warn font-bold">
                             {de.ocrStatus === 'unclear' ? 'Belum Jelas' : 'Verifikasi'}
                           </span>
                         )}
                       </span>
-                      <span className="font-semibold text-rose-700 shrink-0">
+                      <span className="font-semibold text-danger shrink-0">
                         −{formatCurrency(de.amount, receipt.currency)}
                       </span>
                     </div>
                   ))}
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-emerald-200/70 font-bold text-slate-900">
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-success-line font-bold text-ink">
                     <span>Harga setelah diskon</span>
-                    <span className="text-indigo-700">
+                    <span className="text-brand-ink">
                       {formatCurrency(item.totalPrice, receipt.currency)}
                     </span>
                   </div>
@@ -626,17 +626,17 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
 
               {/* Members Selection Bar - FAST 1-TAP */}
               <div className="pt-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-xs font-bold text-muted mb-1.5 flex items-center justify-between gap-2 flex-wrap">
                   <span>Assign participants:</span>
                   <div className="flex items-center gap-2">
                     {rawAllocs.length > 0 && (
                       <button
                         type="button"
                         onClick={() => toggleCustomMode(item.id)}
-                        className={`text-[11px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors border ${
+                        className={`text-xs font-bold flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors border ${
                           isCustom
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                            : 'text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
+                            ? 'bg-brand-soft text-brand-ink border-brand-line'
+                            : 'text-ink-soft border-line hover:text-ink hover:bg-raised'
                         }`}
                       >
                         <Sliders className="w-3 h-3" />
@@ -647,7 +647,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSplitWithAll(item.id)}
-                      className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                      className="text-xs font-semibold text-brand-ink hover:underline"
                     >
                       All
                     </button>
@@ -656,7 +656,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       <button
                         type="button"
                         onClick={() => handleClearItem(item.id)}
-                        className="text-[11px] font-semibold text-slate-400 hover:text-rose-600"
+                        className="text-xs font-semibold text-muted hover:text-danger"
                       >
                         Clear
                       </button>
@@ -677,16 +677,16 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                         onClick={() => handleToggleMember(item.id, member.id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                           isSelected
-                            ? 'bg-slate-900 text-white shadow-xs'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                            ? 'bg-raised-2 text-white'
+                            : 'bg-raised hover:bg-raised-2 text-ink-soft'
                         }`}
                       >
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: member.color || '#4F46E5' }}
+                          style={{ backgroundColor: member.color || '#8A5A5E' }}
                         />
                         <span>{member.name}</span>
-                        {isSelected && <Check className="w-3 h-3 text-emerald-400 ml-0.5" />}
+                        {isSelected && <Check className="w-3 h-3 text-success ml-0.5" />}
                       </button>
                     );
                   })}
@@ -695,10 +695,10 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
 
               {/* Advanced Custom Portion (Fractional) Editor */}
               {isCustom && rawAllocs.length > 0 && (
-                <div className="pt-2.5 border-t border-slate-100 space-y-2.5 bg-slate-50 p-3 rounded-xl">
+                <div className="pt-2.5 border-t space-y-2.5 bg-raised p-3 rounded-xl">
                   {/* Top Bar: Total & Quick Actions */}
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                    <div className="text-xs font-bold text-ink-soft">
                       Custom Portion • Qty {formatPortionValue(itemQty)}
                     </div>
 
@@ -706,7 +706,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       <button
                         type="button"
                         onClick={() => handleSplitSelectedEqually(item.id)}
-                        className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-md transition-colors flex items-center gap-1"
+                        className="px-2 py-1 text-xs font-bold bg-surface hover:bg-brand-soft text-brand-ink border border-brand-line rounded-md transition-colors flex items-center gap-1"
                         title="Bagi total qty rata ke semua peserta terpilih"
                       >
                         <Divide className="w-3 h-3" />
@@ -716,7 +716,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                         type="button"
                         onClick={() => handleSplitRemainingEvenly(item.id)}
                         disabled={!canSplitRemaining}
-                        className="px-2 py-1 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white rounded-md transition-colors"
+                        className="px-2 py-1 text-xs font-bold bg-brand hover:bg-card disabled:opacity-40 text-white rounded-md transition-colors"
                         title="Kunci porsi penuh lalu bagi sisa qty rata ke peserta lain"
                       >
                         Bagi Sisa Rata
@@ -724,7 +724,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       <button
                         type="button"
                         onClick={() => handleResetCustomPortions(item.id)}
-                        className="px-2 py-1 text-[11px] font-semibold bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-md transition-colors flex items-center gap-1"
+                        className="px-2 py-1 text-xs font-semibold bg-surface hover:bg-raised-2 text-ink-soft rounded-md transition-colors flex items-center gap-1"
                         title="Reset porsi menjadi 0"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -748,8 +748,8 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       return (
                         <div
                           key={a.memberId}
-                          className={`flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 bg-white border rounded-lg px-2.5 py-2 ${
-                            isRowBad ? 'border-rose-300' : 'border-slate-200/80'
+                          className={`flex items-center justify-between gap-2 text-xs font-semibold text-ink-soft bg-surface border rounded-lg px-2.5 py-2 ${
+                            isRowBad ? 'border-danger-line' : 'border-line'
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -760,19 +760,19 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                               title={isLocked ? 'Terkunci saat Bagi Sisa Rata' : 'Klik untuk mengunci porsi'}
                               className={`p-1 rounded-md border transition-colors shrink-0 ${
                                 isLocked
-                                  ? 'bg-amber-50 text-amber-700 border-amber-300'
-                                  : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-700'
+                                  ? 'bg-warn-soft text-warn border-warn-line'
+                                  : 'bg-raised text-muted hover:text-ink-soft'
                               }`}
                             >
                               {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                             </button>
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: m.color || '#4F46E5' }}
+                              style={{ backgroundColor: m.color || '#8A5A5E' }}
                             />
                             <div className="min-w-0">
-                              <div className="truncate text-slate-900 font-bold">{m.name}</div>
-                              <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              <div className="truncate text-ink font-bold">{m.name}</div>
+                              <div className="text-xs text-muted tabular-nums">
                                 {formatCurrency(shareAmount, receipt.currency)}
                               </div>
                             </div>
@@ -782,7 +782,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                             <button
                               type="button"
                               onClick={() => handleSetPortion(item.id, a.memberId, 1, { lock: true })}
-                              className="px-1.5 h-7 rounded-md bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700 text-[10px] font-bold transition-colors"
+                              className="px-1.5 h-7 rounded-md bg-raised hover:bg-brand-soft text-ink-soft hover:text-brand-ink text-xs font-bold transition-colors"
                               title="Set 1 porsi penuh dan kunci"
                             >
                               Full 1
@@ -792,7 +792,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                               onClick={() => handleAdjustPortion(item.id, a.memberId, -0.5)}
                               disabled={a.portions <= 0 && !(k in portionDrafts)}
                               aria-label={`Kurangi 0.5 porsi ${m.name}`}
-                              className="w-7 h-7 rounded-md bg-white border border-slate-200 text-slate-700 flex items-center justify-center font-bold disabled:opacity-30 hover:bg-slate-100"
+                              className="w-7 h-7 rounded-md bg-surface text-ink-soft flex items-center justify-center font-bold disabled:opacity-30 hover:bg-raised-2"
                             >
                               −
                             </button>
@@ -806,17 +806,17 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                               }
                               onBlur={() => handleManualPortionBlur(item.id, a.memberId)}
                               placeholder="0"
-                              className={`w-16 h-7 text-center font-mono font-bold text-xs rounded-md border bg-white focus:outline-none focus:ring-2 ${
+                              className={`w-16 h-7 text-center font-bold text-xs rounded-md border bg-surface focus:outline-none focus:ring-2 ${
                                 isRowBad
-                                  ? 'border-rose-400 text-rose-700 focus:ring-rose-200'
-                                  : 'border-slate-300 text-slate-900 focus:border-indigo-500 focus:ring-indigo-100'
+                                  ? 'border-danger-line text-danger focus:ring-danger-line'
+                                  : 'border-line text-ink focus:border-brand focus:ring-brand'
                               }`}
                             />
                             <button
                               type="button"
                               onClick={() => handleAdjustPortion(item.id, a.memberId, 0.5)}
                               aria-label={`Tambah 0.5 porsi ${m.name}`}
-                              className="w-7 h-7 rounded-md bg-white border border-slate-200 text-slate-700 flex items-center justify-center font-bold hover:bg-slate-100"
+                              className="w-7 h-7 rounded-md bg-surface text-ink-soft flex items-center justify-center font-bold hover:bg-raised-2"
                             >
                               +
                             </button>
@@ -830,16 +830,16 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                   <div
                     className={`rounded-lg px-3 py-2 text-xs flex items-center justify-between gap-2 flex-wrap border ${
                       itemError
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        ? 'bg-danger-soft border-danger-line text-danger'
                         : itemValidation.valid
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : 'bg-white border-slate-200 text-slate-700'
+                          ? 'bg-success-soft border-success-line text-success'
+                          : 'bg-surface text-ink-soft'
                     }`}
                   >
                     <span className="font-bold">
                       Total Porsi: {formatPortionValue(totalPortions)} / {formatPortionValue(itemQty)}
                     </span>
-                    <span className="text-[11px] font-semibold">
+                    <span className="text-xs font-semibold">
                       {itemError
                         ? itemError
                         : itemValidation.valid
@@ -858,12 +858,12 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
       </div>
 
       {/* Bottom Sticky Actions */}
-      <div className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 py-3 px-4 z-20 shadow-lg">
+      <div className="fixed bottom-0 inset-x-0 bg-surface border-t py-3 px-4 z-20">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onBackToReview}
-            className="px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1"
+            className="px-3.5 py-2 text-xs sm:text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Edit Receipt</span>
@@ -875,9 +875,9 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               type="button"
               onClick={() => guardBeforeNavigate(onAddAnotherReceipt)}
               disabled={invalidCustomItems.length > 0}
-              className="px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 font-medium text-xs sm:text-sm rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
+              className="px-3.5 py-2 bg-surface hover:bg-raised disabled:opacity-50 disabled:cursor-not-allowed text-ink font-medium text-xs sm:text-sm rounded-lg transition-colors flex items-center gap-1.5"
             >
-              <Plus className="w-4 h-4 text-indigo-600" />
+              <Plus className="w-4 h-4 text-brand-ink" />
               <span>Add Another Receipt</span>
             </button>
 
@@ -886,7 +886,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               type="button"
               onClick={() => guardBeforeNavigate(onFinishAndReviewBills)}
               disabled={invalidCustomItems.length > 0}
-              className="px-4 sm:px-5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-medium text-xs sm:text-sm rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
+              className="px-4 sm:px-5 py-2 bg-brand hover:bg-card active:bg-card disabled:bg-raised-2 disabled:cursor-not-allowed text-white font-medium text-xs sm:text-sm rounded-full transition-colors flex items-center gap-1.5"
             >
               <span>View Consolidated Bills</span>
               <ArrowRight className="w-4 h-4" />

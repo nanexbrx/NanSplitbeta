@@ -24,7 +24,7 @@ export const PaymentMethodLogo: React.FC<PaymentMethodLogoProps> = ({
   if (!spec.logoSrc || imgFailed) {
     return (
       <span
-        className={`inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-extrabold tracking-tight text-slate-900 shrink-0 ${className}`}
+        className={`inline-flex items-center px-2 py-0.5 rounded-md bg-surface text-xs font-extrabold tracking-tight text-ink shrink-0 ${className}`}
       >
         {name || spec.displayName}
       </span>
@@ -47,7 +47,7 @@ export const PaymentMethodLogo: React.FC<PaymentMethodLogoProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center justify-center bg-white border border-slate-200/90 shadow-2xs shrink-0 ${frameSizeClass} ${className}`}
+      className={`inline-flex items-center justify-center bg-white shrink-0 ${frameSizeClass} ${className}`}
     >
       <img
         src={spec.logoSrc}
