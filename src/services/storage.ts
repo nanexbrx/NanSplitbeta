@@ -184,6 +184,7 @@ export function guardSessionAntiRegression(
 
   // Check if individual items inside receipts were accidentally dropped when receipt count stayed same
   let repairedReceipts = receiptsWipedUnexpectedly ? existingReceipts : candidateReceipts;
+  let itemsRepaired = false;
   if (!receiptsWipedUnexpectedly && existingReceipts.length > 0 && candidateReceipts.length > 0) {
     const existingById = new Map(existingReceipts.map((r) => [r.id, r]));
     repairedReceipts = candidateReceipts.map((r) => {
@@ -196,6 +197,7 @@ export function guardSessionAntiRegression(
         (prev.grandTotal || 0) > 0 &&
         (r.grandTotal || 0) === 0
       ) {
+        itemsRepaired = true;
         return {
           ...prev,
           ...r,
@@ -221,8 +223,11 @@ export function guardSessionAntiRegression(
         }
       : existing.paymentHub;
 
+  // An empty map is a real "discounts cleared" edit, unless the whole bill looks wiped
   const preservedDiscounts =
-    candidate.memberGlobalDiscounts && Object.keys(candidate.memberGlobalDiscounts).length > 0
+    candidate.memberGlobalDiscounts &&
+    (Object.keys(candidate.memberGlobalDiscounts).length > 0 ||
+      !(receiptsWipedUnexpectedly || membersWipedUnexpectedly))
       ? candidate.memberGlobalDiscounts
       : existing.memberGlobalDiscounts;
 
@@ -236,7 +241,7 @@ export function guardSessionAntiRegression(
   const repaired =
     receiptsWipedUnexpectedly ||
     membersWipedUnexpectedly ||
-    repairedReceipts !== candidateReceipts;
+    itemsRepaired;
 
   return {
     ...existing,
@@ -320,9 +325,12 @@ export function mergeCloudAndLocalSessions(
         )
       );
     } else {
+      // Newer than the server although marked synced: that upload never arrived, so queue it again
+      const unsent: BillSession =
+        existing.syncState === 'synced' ? { ...existing, syncState: 'pending_sync' } : existing;
       sessionMap.set(
         cloud.id,
-        guardSessionAntiRegression(existing, cloud, { preserveCreatedAt: canonicalCreatedAt })
+        guardSessionAntiRegression(unsent, cloud, { preserveCreatedAt: canonicalCreatedAt })
       );
     }
   }
@@ -967,17 +975,7 @@ export const StorageService = {
       merged.length === localSessions.length &&
       merged.every((m, idx) => {
         const l = localSessions[idx];
-        return (
-          l &&
-          l.id === m.id &&
-          (l.updatedAt || 0) === (m.updatedAt || 0) &&
-          l.syncState === m.syncState &&
-          (l.receipts?.length || 0) === (m.receipts?.length || 0) &&
-          (l.members?.length || 0) === (m.members?.length || 0) &&
-          l.paymentHub?.shareToken === m.paymentHub?.shareToken &&
-          Boolean(l.paymentHub?.isClosed) === Boolean(m.paymentHub?.isClosed) &&
-          JSON.stringify(l.paymentStatuses || {}) === JSON.stringify(m.paymentStatuses || {})
-        );
+        return l && l.id === m.id && JSON.stringify(l) === JSON.stringify(m);
       });
     if (!isUnchanged) {
       this.saveSessions(merged);
@@ -1101,7 +1099,8 @@ export const StorageService = {
       updatedAt:
         options?.skipCloudSync && guarded.updatedAt
           ? guarded.updatedAt
-          : Math.max(Date.now(), guarded.updatedAt || 0),
+          : // Always later than the version it replaces, even when this device's clock runs behind
+            Math.max(Date.now(), session.updatedAt || 0, (existing?.updatedAt || 0) + 1),
       syncState:
         options?.syncState ?? (activeGoogleUid ? 'pending_sync' : 'local_only'),
     };
@@ -1136,7 +1135,8 @@ export const StorageService = {
   updateSessionPaymentStatusesLocally(
     sessionId: string,
     memberId: string,
-    status: PaymentStatus
+    status: PaymentStatus,
+    updatedAt = Date.now()
   ): BillSession | null {
     const sessions = [...this.getSessions()];
     const idx = sessions.findIndex((s) => s.id === sessionId);
@@ -1148,8 +1148,8 @@ export const StorageService = {
         ...(current.paymentStatuses || {}),
         [memberId]: status,
       },
-      updatedAt: Date.now(),
-      syncState: 'synced',
+      updatedAt,
+      syncState: activeGoogleUid ? 'pending_sync' : 'local_only',
     };
     sessions[idx] = updated;
     this.saveSessions(sessions);

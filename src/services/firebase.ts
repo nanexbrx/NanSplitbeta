@@ -5,6 +5,7 @@ import {
   collection,
   doc,
   setDoc,
+  FieldPath,
   getDoc,
   getDocs,
   getDocsFromServer,
@@ -390,6 +391,20 @@ export function sanitizeSessionForFirestore(session: BillSession, ownerUid: stri
 }
 
 const SESSIONS_COLLECTION = 'sessions';
+
+// Replaces every field it sends, so an entry removed from a map (such as one person's discount) is
+// removed in the cloud too. Hub fields are sent one by one: the hub service also writes them.
+function sessionWriteFields(clean: Record<string, any>): Array<string | FieldPath> {
+  return Object.keys(clean).flatMap((key): Array<string | FieldPath> => {
+    const hubKeys = key === 'paymentHub' && clean.paymentHub ? Object.keys(clean.paymentHub) : [];
+    return hubKeys.length > 0 ? hubKeys.map((k) => new FieldPath('paymentHub', k)) : [key];
+  });
+}
+
+export function writeSessionDoc(session: BillSession, ownerUid: string): Promise<void> {
+  const clean = sanitizeSessionForFirestore(session, ownerUid);
+  return setDoc(doc(db, SESSIONS_COLLECTION, session.id), clean, { mergeFields: sessionWriteFields(clean) });
+}
 const SETTINGS_COLLECTION = 'settings';
 
 // Write queues & debouncers to protect Firestore write stream from exhaustion
@@ -423,17 +438,15 @@ async function executeSessionWrite(sessionId: string, throwOnError = false): Pro
   inFlightSessionWrites.add(sessionId);
   const writeTask = (async () => {
     try {
-      const sessionRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      const cleanSession = sanitizeSessionForFirestore(session, authUser.uid);
       await withTimeout(
-        setDoc(sessionRef, cleanSession, { merge: true }),
+        writeSessionDoc(session, authUser.uid),
         12000,
         `simpan sesi ${sessionId}`
       );
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
         window.dispatchEvent(
           new CustomEvent('nansplit:session-sync-result', {
-            detail: { sessionId, ok: true, updatedAt: cleanSession.updatedAt },
+            detail: { sessionId, ok: true, updatedAt: session.updatedAt },
           })
         );
       }
@@ -713,7 +726,7 @@ export const FirebaseService = {
       for (const sess of eligible) {
         const sessionRef = doc(db, SESSIONS_COLLECTION, sess.id);
         const cleanSession = sanitizeSessionForFirestore(sess, authUser.uid);
-        batch.set(sessionRef, cleanSession, { merge: true });
+        batch.set(sessionRef, cleanSession, { mergeFields: sessionWriteFields(cleanSession) });
       }
       await withTimeout(batch.commit(), 12000, 'simpan batch sesi');
       result.succeededIds = eligible.map((s) => s.id);
@@ -723,9 +736,7 @@ export const FirebaseService = {
       // Fallback: attempt per-session writes so valid sessions still sync across devices
       for (const sess of eligible) {
         try {
-          const sessionRef = doc(db, SESSIONS_COLLECTION, sess.id);
-          const cleanSession = sanitizeSessionForFirestore(sess, authUser.uid);
-          await withTimeout(setDoc(sessionRef, cleanSession, { merge: true }), 10000, `simpan sesi ${sess.id}`);
+          await withTimeout(writeSessionDoc(sess, authUser.uid), 10000, `simpan sesi ${sess.id}`);
           result.succeededIds.push(sess.id);
         } catch (err) {
           const info = handleFirestoreError(err, OperationType.WRITE, `${SESSIONS_COLLECTION}/${sess.id}`);
@@ -798,6 +809,7 @@ export const FirebaseService = {
       }
       const sessions: BillSession[] = [];
       snapshot.forEach((d) => {
+        if (d.metadata.hasPendingWrites) return;
         const data = d.data() as BillSession;
         sessions.push({ ...data, syncState: 'synced' });
       });
@@ -820,7 +832,8 @@ export const FirebaseService = {
     return res.sessions;
   },
 
-  // Real-time listener for authenticated user's sessions
+  // Real-time listener for authenticated user's sessions. Bills with a write the server has not
+  // confirmed are left out: reporting them as cloud data would mark an unsent edit as synced.
   subscribeSessions(
     callback: (
       sessions: BillSession[],
@@ -843,10 +856,12 @@ export const FirebaseService = {
       PerfProfiler.adjustListener('firestoreSnapshots', 1);
       const unsub = onSnapshot(
         q,
+        { includeMetadataChanges: true },
         (snapshot) => {
           PerfProfiler.incrementCounter('firestore_snapshot_events');
           const list: BillSession[] = [];
           snapshot.forEach((d) => {
+            if (d.metadata.hasPendingWrites) return;
             const data = d.data() as BillSession;
             list.push({ ...data, syncState: 'synced' });
           });

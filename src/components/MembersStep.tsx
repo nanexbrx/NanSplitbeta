@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Plus,
   X,
@@ -55,6 +55,13 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const [payerMemberId, setPayerMemberId] = useState<string | undefined>(
     session.payerMemberId || session.members?.[0]?.id
   );
+  // Follow changes that arrive from another device while this screen is open
+  useEffect(() => {
+    setMembers(session.members || []);
+  }, [session.members]);
+  useEffect(() => {
+    if (session.payerMemberId) setPayerMemberId(session.payerMemberId);
+  }, [session.payerMemberId]);
   const isFull = members.length >= MAX_MEMBERS_PER_SESSION;
   const [newMemberName, setNewMemberName] = useState('');
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);

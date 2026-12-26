@@ -83,7 +83,7 @@ export function computeReconnectBackoffMs(
   return Math.max(50, Math.min(safeMax, Math.round(exp * jitterFactor)));
 }
 
-function defaultAddEventListener(
+export function defaultAddEventListener(
   target: 'window' | 'document',
   eventName: string,
   handler: (event?: any) => void

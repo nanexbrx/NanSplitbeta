@@ -667,6 +667,7 @@ export function reconcileHubUpdatesIntoSession(params: {
 
   const maxRemoteUpdatedAt = Math.max(
     now,
+    (session.updatedAt || 0) + 1,
     hubSummary?.updatedAt || 0,
     methodsConfig?.updatedAt || 0,
     nextPaymentHub?.updatedAt || 0
@@ -696,7 +697,7 @@ export function reconcileHubUpdatesIntoSession(params: {
       merchantQrisName: nextMerchantQrisName,
       includeQris: nextIncludeQris,
       paymentHub: nextPaymentHub,
-      updatedAt: now,
+      updatedAt: maxRemoteUpdatedAt,
       syncState: 'synced',
     },
   };
@@ -4428,6 +4429,16 @@ export const PaymentHubService = {
         throw new Error('Token sesi Google tidak tersedia. Silakan login ulang dengan Google.');
       }
 
+      // Publishing takes seconds: an edit made meanwhile, or one still waiting for upload, must survive it
+      const storedSession = () => StorageService.getSessions().find((s) => s.id === session.id);
+      const storedAtStart = storedSession()?.updatedAt;
+      const unsentEdit = () => {
+        const stored = storedSession();
+        return stored && (stored.syncState === 'pending_sync' || stored.updatedAt !== storedAtStart)
+          ? stored
+          : undefined;
+      };
+
       const existingConfig = session.paymentHub;
       const hasValidExistingToken = Boolean(
         existingConfig?.shareToken && /^[A-Za-z0-9_-]{32,64}$/.test(existingConfig.shareToken)
@@ -5345,13 +5356,13 @@ export const PaymentHubService = {
       });
 
       options?.onStage?.('Menyimpan tautan ke sesi Anda...');
-      const finalizedAt = Date.now();
+      const finalizedAt = Math.max(Date.now(), (session.updatedAt || 0) + 1);
       const finalSession: BillSession = {
         ...sessionWithHub,
         paymentHub: {
           ...sessionWithHub.paymentHub!,
           payerKey: resolvedPayerKey,
-          lastSyncedAt: finalizedAt,
+          lastSyncedAt: Date.now(),
           updatedAt: finalizedAt,
         },
         updatedAt: finalizedAt,
@@ -5364,6 +5375,8 @@ export const PaymentHubService = {
           (r, idx) => r.hasReceiptImage && !(session.receipts || [])[idx]?.hasReceiptImage
         );
         if (canUseRest && idToken) {
+          // The patch carries no bill content, so it may only claim a newer version when none is waiting
+          const stampVersion = !unsentEdit();
           const cleanRestReceipts = shouldPatchRepairedReceipts
             ? (finalSession.receipts || []).map((rec) => {
                 const { imageUrl: _imgUrl, ...recRest } = rec;
@@ -5382,14 +5395,14 @@ export const PaymentHubService = {
               ...(finalSession.userEmail
                 ? { userEmail: toFirestoreRestValue(finalSession.userEmail) }
                 : {}),
-              updatedAt: toFirestoreRestValue(finalizedAt),
+              ...(stampVersion ? { updatedAt: toFirestoreRestValue(finalizedAt) } : {}),
             },
             updateMaskPaths: [
               'paymentHub',
               'userId',
               ...(cleanRestReceipts ? ['receipts'] : []),
               ...(finalSession.userEmail ? ['userEmail'] : []),
-              'updatedAt',
+              ...(stampVersion ? ['updatedAt'] : []),
             ],
             idToken,
             appCheckToken,
@@ -5403,17 +5416,32 @@ export const PaymentHubService = {
         }
       } catch (err: any) {
         clearPendingShareToken(session.id);
-        StorageService.saveSession(finalSession, {
-          skipCloudSync: true,
+        const unsynced: BillSession = {
+          ...finalSession,
+          ...unsentEdit(),
+          paymentHub: finalSession.paymentHub,
+          updatedAt: finalizedAt,
           syncState: 'pending_sync',
-        });
+        };
+        StorageService.saveSession(unsynced, { skipCloudSync: true, syncState: 'pending_sync' });
         options?.onWarning?.(
           formatPaymentHubError(err, 'Link Payment Hub aktif, namun sinkronisasi sesi cloud tertunda')
         );
-        return { ...finalSession, syncState: 'pending_sync' };
+        return unsynced;
       }
 
       clearPendingShareToken(session.id);
+      const edited = unsentEdit();
+      if (edited) {
+        const withHub: BillSession = {
+          ...edited,
+          userId: user.uid,
+          paymentHub: finalSession.paymentHub,
+          syncState: 'pending_sync',
+        };
+        StorageService.saveSession(withHub);
+        return withHub;
+      }
       StorageService.saveSession(finalSession, { skipCloudSync: true, syncState: 'synced' });
       return finalSession;
     })();
@@ -5430,7 +5458,8 @@ export const PaymentHubService = {
     if (!session.paymentHub?.shareToken || !FirebaseService.getCurrentUser()) return;
     if (inFlightPublishPromises.has(session.id)) return;
     const lastSynced = session.paymentHub.lastSyncedAt || 0;
-    if (Date.now() - lastSynced < 2500) return;
+    // Right after a sync, wait instead of skipping, or this edit would never reach the hub
+    const cooldownMs = Math.max(0, 2500 - Math.max(0, Date.now() - lastSynced));
 
     if (activeBackgroundHubSyncTimer) {
       clearTimeout(activeBackgroundHubSyncTimer);
@@ -5440,7 +5469,7 @@ export const PaymentHubService = {
       this.publishOrSyncHub(session).catch((err) => {
         console.warn('Payment Hub background sync notice:', err);
       });
-    }, 900);
+    }, Math.max(900, cooldownMs));
   },
 
   // Resilient public subscription to payment_hubs/{shareToken} with automatic recovery (no login required)
@@ -8242,6 +8271,7 @@ export const PaymentHubService = {
     }
 
     const now = Date.now();
+    const sessionUpdatedAt = Math.max(now, (session.updatedAt || 0) + 1);
     const idToken = await FirebaseService.getIdToken().catch(() => null);
     const appCheckToken = idToken ? await getOptionalAppCheckToken().catch(() => null) : null;
 
@@ -8585,10 +8615,10 @@ export const PaymentHubService = {
 
     const nextPaymentStatuses = { ...(session.paymentStatuses || {}), [memberId]: status };
     const updatedLocally =
-      StorageService.updateSessionPaymentStatusesLocally(session.id, memberId, status) || {
+      StorageService.updateSessionPaymentStatusesLocally(session.id, memberId, status, sessionUpdatedAt) || {
         ...session,
         paymentStatuses: nextPaymentStatuses,
-        updatedAt: now,
+        updatedAt: sessionUpdatedAt,
       };
 
     // Persist paymentStatuses to Firestore sessions doc fast via REST without blocking UI on Web SDK
@@ -8597,7 +8627,7 @@ export const PaymentHubService = {
         docPathSegments: ['sessions', session.id],
         fields: {
           paymentStatuses: toFirestoreRestValue(updatedLocally.paymentStatuses || nextPaymentStatuses),
-          updatedAt: { integerValue: String(Math.trunc(now)) },
+          updatedAt: { integerValue: String(Math.trunc(sessionUpdatedAt)) },
         },
         updateMaskPaths: ['paymentStatuses', 'updatedAt'],
         idToken,
@@ -8606,7 +8636,9 @@ export const PaymentHubService = {
         requireExists: true,
         stageLabel: 'menyimpan status lunas sesi',
       }).catch(() => false);
-      if (!patchedSession) {
+      if (patchedSession) {
+        StorageService.markSessionSyncedLocally(session.id, sessionUpdatedAt);
+      } else {
         FirebaseService.saveSession(updatedLocally, false).catch(() => {});
       }
     } else {
@@ -8664,7 +8696,7 @@ export const PaymentHubService = {
     const updated: BillSession = {
       ...session,
       paymentHub: buildClosedSessionConfig(session.paymentHub, isClosed, now),
-      updatedAt: now,
+      updatedAt: Math.max(now, (session.updatedAt || 0) + 1),
     };
 
     if (user) {

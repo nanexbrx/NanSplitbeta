@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQrisAccount } from './types';
+import { isHubSyncResult, keepSubscribed } from './services/sessionSync';
 import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
@@ -346,7 +347,7 @@ function OwnerSplitBillApp({
               // Safety guard so cloudSyncStatus never gets stuck animating if network drops
               syncSafetyTimer = setTimeout(() => {
                 if (!cancelled) {
-                  setCloudSyncStatus((prev) => (prev === 'syncing' ? 'synced' : prev));
+                  setCloudSyncStatus((prev) => (prev === 'syncing' ? 'offline' : prev));
                 }
               }, 10000);
 
@@ -386,80 +387,83 @@ function OwnerSplitBillApp({
                 }
               );
 
-              StorageService.pushPendingSessionsToCloud().then((pushRes) => {
-                if (cancelled || !pushRes?.error) return;
-                setCloudSyncError(`Sebagian sesi lokal tertunda diunggah: ${pushRes.error}`);
-              });
-
               let didScheduleBackfill = false;
-              unsubscribeSessions = FirebaseService.subscribeSessions(
-                (cloudSessions, meta) => {
-                  if (cancelled) return;
-                  const cleaned = cloudSessions.filter(
-                    (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
-                  );
-                  const isPendingServerOnEmptyCache =
-                    Boolean(meta?.fromCache) && cleaned.length === 0 && StorageService.getSessions().length === 0;
-                  if (isPendingServerOnEmptyCache) {
-                    setCloudSyncStatus('syncing');
-                    return;
-                  }
-                  if (syncSafetyTimer) {
-                    clearTimeout(syncSafetyTimer);
-                    syncSafetyTimer = undefined;
-                  }
-                  const merged = StorageService.mergeCloudSnapshot(cleaned);
-                  setSessions((prev) => (prev === merged ? prev : merged));
-                  setActiveSession((prev) => {
-                    if (!prev) return prev;
-                    const isBlankDraft =
-                      currentViewRef.current === 'home' &&
-                      !prev.name?.trim() &&
-                      prev.members.length === 0 &&
-                      prev.receipts.length === 0;
-                    if (isBlankDraft) return null;
-                    const mergedMatch = merged.find((c) => c.id === prev.id);
-                    if (mergedMatch && (mergedMatch.updatedAt || 0) >= (prev.updatedAt || 0)) {
-                      return mergedMatch;
+              unsubscribeSessions = keepSubscribed((onAlive, onDead) => {
+                let didPushPending = false;
+                return FirebaseService.subscribeSessions(
+                  (cloudSessions, meta) => {
+                    // A cached copy says nothing about other devices; this browser already shows its own
+                    if (cancelled || meta?.fromCache) return;
+                    onAlive();
+                    const cleaned = cloudSessions.filter(
+                      (s) => !s.id.startsWith('session_demo_') && !s.id.startsWith('sample_session_')
+                    );
+                    if (syncSafetyTimer) {
+                      clearTimeout(syncSafetyTimer);
+                      syncSafetyTimer = undefined;
                     }
-                    return prev;
-                  });
-                  setCloudSyncStatus('synced');
-                  setCloudSyncError(null);
-                  setAuthNeedsRelogin(false);
+                    const merged = StorageService.mergeCloudSnapshot(cleaned);
+                    setSessions((prev) => (prev === merged ? prev : merged));
+                    // Send unsent edits only after merging, so an old copy never replaces a newer cloud one
+                    if (!didPushPending) {
+                      didPushPending = true;
+                      StorageService.pushPendingSessionsToCloud().then((pushRes) => {
+                        if (cancelled || !pushRes?.error) return;
+                        setCloudSyncError(`Sebagian sesi lokal tertunda diunggah: ${pushRes.error}`);
+                      });
+                    }
+                    setActiveSession((prev) => {
+                      if (!prev) return prev;
+                      const isBlankDraft =
+                        currentViewRef.current === 'home' &&
+                        !prev.name?.trim() &&
+                        prev.members.length === 0 &&
+                        prev.receipts.length === 0;
+                      if (isBlankDraft) return null;
+                      const mergedMatch = merged.find((c) => c.id === prev.id);
+                      if (mergedMatch && (mergedMatch.updatedAt || 0) >= (prev.updatedAt || 0)) {
+                        return mergedMatch;
+                      }
+                      return prev;
+                    });
+                    setCloudSyncStatus('synced');
+                    setCloudSyncError(null);
+                    setAuthNeedsRelogin(false);
 
-                  // Only backfill locally queued un-uploaded receipt images, and ONLY while idle on Home
-                  if (!didScheduleBackfill) {
-                    didScheduleBackfill = true;
-                    const pendingVaultIds = new Set(StorageService.getPendingVaultSyncSessionIds());
-                    if (pendingVaultIds.size > 0 && currentViewRef.current === 'home') {
-                      pendingBackfillTimer = setTimeout(() => {
-                        if (cancelled || currentViewRef.current !== 'home') return;
-                        import('./services/paymentHubService')
-                          .then((mod) => {
-                            if (cancelled || currentViewRef.current !== 'home') return;
-                            loadedPaymentHubRef.current = mod;
-                            const pending = merged.filter((s) => pendingVaultIds.has(s.id));
-                            pending.forEach((sess, idx) => {
-                              mod.PaymentHubService.scheduleOwnerReceiptsSync(sess, 600 + idx * 500);
-                            });
-                          })
-                          .catch(() => {});
-                      }, 3500);
+                    // Only backfill locally queued un-uploaded receipt images, and ONLY while idle on Home
+                    if (!didScheduleBackfill) {
+                      didScheduleBackfill = true;
+                      const pendingVaultIds = new Set(StorageService.getPendingVaultSyncSessionIds());
+                      if (pendingVaultIds.size > 0 && currentViewRef.current === 'home') {
+                        pendingBackfillTimer = setTimeout(() => {
+                          if (cancelled || currentViewRef.current !== 'home') return;
+                          import('./services/paymentHubService')
+                            .then((mod) => {
+                              if (cancelled || currentViewRef.current !== 'home') return;
+                              loadedPaymentHubRef.current = mod;
+                              const pending = merged.filter((s) => pendingVaultIds.has(s.id));
+                              pending.forEach((sess, idx) => {
+                                mod.PaymentHubService.scheduleOwnerReceiptsSync(sess, 600 + idx * 500);
+                              });
+                            })
+                            .catch(() => {});
+                        }, 3500);
+                      }
                     }
+                  },
+                  fbUser.uid,
+                  (errMsg) => {
+                    if (cancelled) return;
+                    if (syncSafetyTimer) {
+                      clearTimeout(syncSafetyTimer);
+                      syncSafetyTimer = undefined;
+                    }
+                    setCloudSyncStatus('offline');
+                    setCloudSyncError(errMsg || 'Koneksi ke Firestore terganggu. Data Bill tersimpan aman secara lokal.');
+                    onDead();
                   }
-                },
-                fbUser.uid,
-                (errMsg) => {
-                  if (cancelled) return;
-                  if (syncSafetyTimer) {
-                    clearTimeout(syncSafetyTimer);
-                    syncSafetyTimer = undefined;
-                  }
-                  setCloudSyncStatus('offline');
-                  setCloudSyncError(errMsg || 'Koneksi ke Firestore terganggu. Data Bill tersimpan aman secara lokal.');
-                }
-              );
+                );
+              });
             } else {
               const existingProfile = StorageService.getUserProfile();
               if (existingProfile) {
@@ -527,11 +531,7 @@ function OwnerSplitBillApp({
     const nextReceiptSig = getReceiptImagesSig(updatedSession);
     const receiptsChanged = prevReceiptSig !== nextReceiptSig;
 
-    const justSynced = Boolean(
-      updatedSession.syncState === 'synced' &&
-        updatedSession.paymentHub?.lastSyncedAt &&
-        Date.now() - updatedSession.paymentHub.lastSyncedAt < 2500
-    );
+    const justSynced = isHubSyncResult(updatedSession);
     activeSessionRef.current = updatedSession;
     setActiveSession(updatedSession);
     const savedLocally = StorageService.saveSession(
