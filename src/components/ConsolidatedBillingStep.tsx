@@ -632,7 +632,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               <select
                 value={session.payerMemberId || ''}
                 onChange={(e) => handleSetPayer(e.target.value)}
-                className="appearance-none w-full truncate pl-4 pr-11 rounded-full bg-white/15 hover:bg-white/20 text-white text-base font-medium cursor-pointer [&>option]:bg-raised"
+                className="appearance-none w-full truncate pl-4 pr-11 rounded-full bg-white/15 hover:bg-white/20 text-white text-base font-medium cursor-pointer [&>option]:bg-surface [&>option]:text-ink"
               >
                 <option value="">Pilih orang</option>
                 {session.members.map((m) => (

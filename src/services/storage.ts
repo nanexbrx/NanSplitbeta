@@ -52,6 +52,7 @@ const BASE_KEYS = {
   SAVED_PERSONS: 'saved_persons',
   SAVED_CIRCLES: 'saved_circles',
   SETTINGS_DIRTY: 'settings_dirty',
+  DELETED_ACCOUNTS: 'deleted_accounts',
   SETTINGS_UPDATED_AT: 'settings_updated_at',
   SEEN_IN_CLOUD: 'seen_in_cloud',
 };
@@ -1719,8 +1720,24 @@ export const StorageService = {
     return this.getBankAccountsForIdentity(activeGoogleUid);
   },
 
+  /**
+   * Tandai ada perubahan sebelum dikirim, supaya data lama dari cloud yang datang belakangan
+   * tidak menimpa rekening baru atau memunculkan lagi yang sudah dihapus.
+   */
+  _noteAccountChange(previous: { id: string }[], next: { id: string }[]): void {
+    const kept = new Set(next.map((x) => x.id));
+    const removed = previous.filter((x) => !kept.has(x.id)).map((x) => x.id);
+    if (removed.length > 0) {
+      const key = nsKey(BASE_KEYS.DELETED_ACCOUNTS);
+      const known = readCachedJson<string[]>(key, []);
+      writeCachedJson(key, [...new Set([...known, ...removed])].slice(-100));
+    }
+    if (activeGoogleUid) writeCachedString(nsKey(BASE_KEYS.SETTINGS_DIRTY), '1');
+  },
+
   saveBankAccounts(accounts: BankAccount[]): void {
     try {
+      this._noteAccountChange(this.getBankAccounts(), accounts);
       writeCachedJson(nsKey(BASE_KEYS.BANK_ACCOUNTS), accounts);
       this.updateFormattedPaymentInfo();
       this.syncUserSettingsToCloud();
@@ -1740,6 +1757,7 @@ export const StorageService = {
 
   saveEWallets(wallets: EWalletAccount[]): void {
     try {
+      this._noteAccountChange(this.getEWallets(), wallets);
       writeCachedJson(nsKey(BASE_KEYS.E_WALLETS), wallets);
       this.updateFormattedPaymentInfo();
       this.syncUserSettingsToCloud();
@@ -2171,13 +2189,16 @@ export const StorageService = {
       }
     }
 
+    const deletedAccounts = new Set(readCachedJson<string[]>(nsKey(BASE_KEYS.DELETED_ACCOUNTS), []));
+    const notDeleted = (x: { id?: string }) => !x?.id || !deletedAccounts.has(x.id);
+
     // 2. Merge Bank Accounts, E-Wallets, Saved Persons, and Saved Circles safely (no silent empty-only lock)
     if (Array.isArray(cloudSettings.bankAccounts)) {
       const localBanks = this.getBankAccounts();
       const nextBanks =
         preferCloud && !isDirty
-          ? cloudSettings.bankAccounts
-          : mergeEntityListById(localBanks, cloudSettings.bankAccounts, preferCloud);
+          ? cloudSettings.bankAccounts.filter(notDeleted)
+          : mergeEntityListById(localBanks, cloudSettings.bankAccounts.filter(notDeleted), preferCloud);
       if (JSON.stringify(nextBanks) !== JSON.stringify(localBanks)) {
         writeCachedJson(nsKey(BASE_KEYS.BANK_ACCOUNTS), nextBanks);
         changed = true;
@@ -2188,8 +2209,8 @@ export const StorageService = {
       const localWallets = this.getEWallets();
       const nextWallets =
         preferCloud && !isDirty
-          ? cloudSettings.eWallets
-          : mergeEntityListById(localWallets, cloudSettings.eWallets, preferCloud);
+          ? cloudSettings.eWallets.filter(notDeleted)
+          : mergeEntityListById(localWallets, cloudSettings.eWallets.filter(notDeleted), preferCloud);
       if (JSON.stringify(nextWallets) !== JSON.stringify(localWallets)) {
         writeCachedJson(nsKey(BASE_KEYS.E_WALLETS), nextWallets);
         changed = true;

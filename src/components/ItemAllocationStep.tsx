@@ -27,6 +27,7 @@ import {
   PORTION_EPSILON,
 } from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
+import { StepBar } from './StepBar';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -675,7 +676,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                         onClick={() => handleToggleMember(item.id, member.id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                           isSelected
-                            ? 'bg-raised-2 text-white'
+                            ? 'bg-ink text-white'
                             : 'bg-raised hover:bg-raised-2 text-ink-soft'
                         }`}
                       >
@@ -684,7 +685,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                           style={{ backgroundColor: member.color || '#8A5A5E' }}
                         />
                         <span>{member.name}</span>
-                        {isSelected && <Check className="w-3 h-3 text-success ml-0.5" />}
+                        {isSelected && <Check className="w-3 h-3 text-white ml-0.5" />}
                       </button>
                     );
                   })}
@@ -856,42 +857,26 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
       </div>
 
       {/* Bottom Sticky Actions */}
-      <div className="fixed bottom-0 inset-x-0 bg-surface border-t py-3 px-4 z-20">
-        <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
+      <StepBar
+        onBack={onBackToReview}
+        backLabel="Kembali ke struk"
+        nextLabel="Selesai"
+        nextId="alloc-finish-btn"
+        onNext={() => guardBeforeNavigate(onFinishAndReviewBills)}
+        disabled={invalidCustomItems.length > 0}
+        extra={
           <button
+            id="alloc-add-receipt-btn"
             type="button"
-            onClick={onBackToReview}
-            className="px-3.5 py-2 text-xs sm:text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1"
+            onClick={() => guardBeforeNavigate(onAddAnotherReceipt)}
+            disabled={invalidCustomItems.length > 0}
+            className="min-h-13 px-4 shrink-0 rounded-full bg-raised hover:bg-raised-2 disabled:opacity-50 text-ink text-base font-medium flex items-center gap-1.5"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <Plus className="w-5 h-5" />
             <span>Struk</span>
           </button>
-
-          <div className="flex items-center gap-2">
-            <button
-              id="alloc-add-receipt-btn"
-              type="button"
-              onClick={() => guardBeforeNavigate(onAddAnotherReceipt)}
-              disabled={invalidCustomItems.length > 0}
-              className="px-3.5 py-2 bg-surface hover:bg-raised disabled:opacity-50 disabled:cursor-not-allowed text-ink font-medium text-xs sm:text-sm rounded-lg transition-colors flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4 text-brand-ink" />
-              <span>Tambah struk</span>
-            </button>
-
-            <button
-              id="alloc-finish-btn"
-              type="button"
-              onClick={() => guardBeforeNavigate(onFinishAndReviewBills)}
-              disabled={invalidCustomItems.length > 0}
-              className="px-4 sm:px-5 py-2 bg-brand hover:bg-card active:bg-card disabled:bg-raised-2 disabled:cursor-not-allowed text-white font-medium text-xs sm:text-sm rounded-full transition-colors flex items-center gap-1.5"
-            >
-              <span>Selesai</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
+        }
+      />
 
       {showReceiptPhotoModal && (
         <Suspense fallback={null}>

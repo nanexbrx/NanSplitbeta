@@ -6,6 +6,7 @@ import { ExportPreview } from './ExportPreview';
 import { shareOrDownloadPng, captureElementToPng, downloadFile } from '../services/imageExporter';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
+import { Sheet } from './Sheet';
 
 interface TotalSummaryModalProps {
   session: BillSession;
@@ -194,8 +195,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
+    <Sheet label="Ringkasan total" width="max-w-2xl" className="px-5 pb-5 sm:p-6 space-y-4 overflow-y-auto" onClose={onClose}>
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
           <div>
@@ -287,7 +287,6 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

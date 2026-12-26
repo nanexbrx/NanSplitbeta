@@ -26,6 +26,7 @@ import { FirebaseService } from '../services/firebase';
 import { PaymentHubService } from '../services/paymentHubService';
 import { inspectMerchantQris } from '../services/qrisEngine';
 import { decodeQrFromImage } from '../utils/qrDecoder';
+import { Sheet } from './Sheet';
 
 const POPULAR_BANKS = [
   'BCA',
@@ -311,8 +312,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-8">
+    <Sheet label="Pembayaran" width="max-w-xl" className="px-5 pb-5 sm:p-6 space-y-5 overflow-y-auto" onClose={onClose}>
         {/* Hidden inputs for QR upload */}
         <input
           ref={fileInputRef}
@@ -848,7 +848,6 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

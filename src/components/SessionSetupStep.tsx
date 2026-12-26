@@ -5,6 +5,7 @@ import { StorageService } from '../services/storage';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { PerfProfiler } from '../utils/perfInstrumentation';
 import { useSafeAutoFocus } from '../utils/safeAutoFocus';
+import { StepBar } from './StepBar';
 
 const SessionPaymentMethodsModal = lazy(() =>
   import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
@@ -137,7 +138,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Tagihan baru</h1>
       </div>
 
-      <form onSubmit={handleSubmit} className="bg-surface p-5 rounded-3xl space-y-5">
+      <form id="setup-form" onSubmit={handleSubmit} className="bg-surface p-5 rounded-3xl space-y-5">
         {/* Session Name */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -397,25 +398,9 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
         </div>
 
         {/* Buttons */}
-        <div className="pt-4 flex items-center justify-between gap-3 border-t border-line">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors"
-          >
-            Batal
-          </button>
-
-          <button
-            id="session-setup-continue-btn"
-            type="submit"
-            className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-all flex items-center gap-2"
-          >
-            <span>Lanjut</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
       </form>
+
+      <StepBar onBack={onCancel} backLabel="Batal" nextLabel="Lanjut" nextId="session-setup-continue-btn" form="setup-form" />
 
       {/* Modal for choosing payment methods for this session */}
       {showPaymentModal && (

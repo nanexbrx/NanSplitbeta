@@ -22,6 +22,7 @@ import {
 import { processReceiptScan } from '../services/receiptScannerEnhancer';
 import { PaymentHubService } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
+import { Sheet } from './Sheet';
 
 interface ReceiptPhotoModalProps {
   receipt: Receipt | null;
@@ -259,8 +260,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
     (receipt.scanImageStatus === 'enhanced' && Boolean(primaryUrl));
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-      <div className="bg-surface rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+    <Sheet label="Foto struk" width="max-w-lg" className="px-5 pb-5 sm:p-6 space-y-3 flex flex-col overflow-y-auto" onClose={onClose}>
         <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -304,7 +304,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   onClick={() => setViewMode('enhanced')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                     viewMode === 'enhanced'
-                      ? 'bg-raised-2 text-white'
+                      ? 'bg-ink text-white'
                       : 'text-ink-soft hover:text-ink'
                   }`}
                 >
@@ -316,7 +316,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   onClick={() => void handleSelectOriginalView()}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
                     viewMode === 'original'
-                      ? 'bg-raised-2 text-white'
+                      ? 'bg-ink text-white'
                       : 'text-ink-soft hover:text-ink'
                   }`}
                 >
@@ -376,7 +376,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
             <button
               type="button"
               onClick={handleEnhanceLegacyOnce}
-              className="px-2.5 py-1.5 bg-raised-2 hover:bg-raised-2 text-white text-xs font-bold rounded-lg flex items-center gap-1 shrink-0"
+              className="px-2.5 py-1.5 bg-raised-2 hover:bg-raised-2 text-ink text-xs font-bold rounded-lg flex items-center gap-1 shrink-0"
             >
               <Sparkles className="w-3 h-3" />
               <span>Rapikan Scan</span>
@@ -424,7 +424,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-ink rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Unggah Foto di Perangkat Ini</span>
@@ -433,7 +433,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
             </div>
           </div>
         ) : activeImageSrc ? (
-          <div className="max-h-[66vh] overflow-auto rounded-xl bg-raised p-2">
+          <div data-no-drag="" className="max-h-[66dvh] overflow-auto rounded-xl bg-raised p-2">
             <div className={zoom === 1 ? 'flex justify-center' : 'inline-block min-w-full'}>
               <img
                 src={activeImageSrc}
@@ -444,7 +444,6 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
             </div>
           </div>
         ) : null}
-      </div>
-    </div>
+    </Sheet>
   );
 };

@@ -55,6 +55,7 @@ import {
 import { FirebaseService } from '../services/firebase';
 import { createEnhancedProofInspectionDataUrl } from '../services/receiptScannerEnhancer';
 import { formatCurrency } from '../utils/currency';
+import { Sheet } from './Sheet';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -840,8 +841,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-auto max-h-[92vh] overflow-y-auto">
+    <Sheet label="Kelola Payment Hub" width="max-w-2xl" className="px-5 pb-5 sm:p-6 space-y-5 overflow-y-auto" onClose={onClose}>
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">
@@ -973,7 +973,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         type="button"
                         disabled={busyAction !== null}
                         onClick={handleForceSyncOwnerReceipts}
-                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-ink text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                       >
                         {busyAction === 'sync_receipts' ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -1217,7 +1217,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       <button
                         type="button"
                         onClick={handleCopyPayerUrl}
-                        className="px-3 py-2 bg-raised-2 hover:bg-raised text-white text-xs font-semibold rounded-full flex items-center gap-1 shrink-0 cursor-pointer"
+                        className="px-3 py-2 bg-raised-2 hover:bg-raised text-ink text-xs font-semibold rounded-full flex items-center gap-1 shrink-0 cursor-pointer"
                       >
                         {copiedPayerLink ? (
                           <Check className="w-3.5 h-3.5" />
@@ -1231,7 +1231,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSharePayerUrl}
-                        className="px-3 py-1.5 bg-raised-2 hover:bg-raised text-white text-xs font-semibold rounded-full flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="px-3 py-1.5 bg-raised-2 hover:bg-raised text-ink text-xs font-semibold rounded-full flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                         <span>Bagikan ke penalang</span>
@@ -1257,7 +1257,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       type="button"
                       disabled={busyAction !== null}
                       onClick={handlePublishOrSync}
-                      className="px-3 py-1.5 bg-raised-2 hover:bg-raised disabled:opacity-50 text-white text-xs font-semibold rounded-full inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      className="px-3 py-1.5 bg-raised-2 hover:bg-raised disabled:opacity-50 text-ink text-xs font-semibold rounded-full inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
                       {busyAction === 'publish' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1324,7 +1324,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                         type="button"
                         disabled={busyAction !== null}
                         onClick={() => void runHubReceiptRepair()}
-                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-ink text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                       >
                         {busyAction === 'sync_hub_receipts' || busyAction === 'sync_receipts' ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -2415,12 +2415,15 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
           </>
         )}
-      </div>
+
 
       {/* Private Proof Image Preview & Contrast Inspection Overlay */}
       {proofImagePreviewUrl && previewProofMeta && (
-        <div className="dialog-scrim fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+        <Sheet label="Bukti transfer" width="max-w-lg" className="px-5 pb-5 sm:p-6 space-y-3 flex flex-col overflow-y-auto" onClose={() => {
+                  setProofImagePreviewUrl(null);
+                  setProofInspectionUrl(null);
+                  setPreviewProofMeta(null);
+                }}>
             <div className="flex items-center justify-between border-b border-line pb-2">
               <div className="text-sm font-semibold text-ink">
                 Bukti Transfer • {previewProofMeta.memberName}
@@ -2444,7 +2447,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 onClick={() => handleSwitchProofViewMode('original')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
                   proofViewMode === 'original'
-                    ? 'bg-raised-2 text-white'
+                    ? 'bg-ink text-white'
                     : 'text-ink-soft hover:text-ink'
                 }`}
               >
@@ -2456,7 +2459,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 onClick={() => handleSwitchProofViewMode('contrast')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
                   proofViewMode === 'contrast'
-                    ? 'bg-raised-2 text-white'
+                    ? 'bg-ink text-white'
                     : 'text-ink-soft hover:text-ink'
                 }`}
               >
@@ -2477,7 +2480,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 <p className="text-xs text-muted">Menyiapkan tampilan inspeksi kontras...</p>
               </div>
             ) : (
-              <div className="max-h-[62vh] overflow-auto bg-raised rounded-xl flex items-center justify-center p-2">
+              <div data-no-drag="" className="max-h-[62dvh] overflow-auto bg-raised rounded-xl flex items-center justify-center p-2">
                 <img
                   src={
                     proofViewMode === 'contrast' && proofInspectionUrl
@@ -2489,8 +2492,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                 />
               </div>
             )}
-          </div>
-        </div>
+        </Sheet>
       )}
       {viewingReceiptInHubModal && (
         <Suspense fallback={null}>
@@ -2522,6 +2524,6 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
           />
         </Suspense>
       )}
-    </div>
+    </Sheet>
   );
 };

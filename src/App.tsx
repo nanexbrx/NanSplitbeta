@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, Suspense, lazy } from 'react';
-import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQrisAccount } from './types';
+import { BillSession, Member, Receipt, CurrencyCode } from './types';
 import { isHubSyncResult, keepSubscribed } from './services/sessionSync';
 import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
@@ -9,6 +9,12 @@ import { SessionSetupStep } from './components/SessionSetupStep';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { PerfProfiler } from './utils/perfInstrumentation';
 import { MAX_RECEIPTS_PER_SESSION } from './utils/billLimits';
+import { applyCatalogToSession, type PaymentCatalog } from './utils/paymentCatalog';
+import { inspectMerchantQris } from './services/qrisEngine';
+import { HistoryScreen } from './components/HistoryScreen';
+import { AccountScreen } from './components/AccountScreen';
+import { BottomNav } from './components/BottomNav';
+import { CircleUserRound, History, House, Plus, WalletCards } from 'lucide-react';
 
 import {
   detectPublicHubRoute,
@@ -26,7 +32,6 @@ const ItemAllocationStep = lazy(() => import('./components/ItemAllocationStep').
 const MultiReceiptOverview = lazy(() => import('./components/MultiReceiptOverview').then((m) => ({ default: m.MultiReceiptOverview })));
 const ConsolidatedBillingStep = lazy(() => import('./components/ConsolidatedBillingStep').then((m) => ({ default: m.ConsolidatedBillingStep })));
 const QrisSettingsModal = lazy(() => import('./components/QrisSettingsModal').then((m) => ({ default: m.QrisSettingsModal })));
-const HistoryModal = lazy(() => import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal })));
 const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal').then((m) => ({ default: m.GoogleAuthModal })));
 
 /** Semua layar app diunduh saat browser senggang, supaya pindah layar tidak menunggu. */
@@ -38,6 +43,7 @@ function preloadScreens() {
     import('./components/ReceiptReviewStep'),
     import('./components/ItemAllocationStep'),
     import('./components/MultiReceiptOverview'),
+    import('./components/QrisSettingsModal'),
   ]);
 }
 
@@ -54,8 +60,10 @@ const StepLoadingFallback: React.FC = () => (
 
 const HubLoadingFallback: React.FC = () => <HubSkeleton />;
 
+type TabView = 'home' | 'history' | 'payments' | 'account';
+
 type ViewMode =
-  | 'home'
+  | TabView
   | 'setup'
   | 'members'
   | 'add_receipt'
@@ -63,6 +71,38 @@ type ViewMode =
   | 'allocate'
   | 'multi_receipts'
   | 'consolidated_billing';
+
+/** Urutan layar, untuk menentukan arah geser: maju ke kiri, mundur ke kanan */
+const VIEW_ORDER: ViewMode[] = [
+  'home',
+  'history',
+  'payments',
+  'account',
+  'setup',
+  'members',
+  'add_receipt',
+  'review_receipt',
+  'allocate',
+  'multi_receipts',
+  'consolidated_billing',
+];
+
+const TABS: { key: TabView; label: string; icon: typeof House }[] = [
+  { key: 'home', label: 'Beranda', icon: House },
+  { key: 'history', label: 'Riwayat', icon: History },
+  { key: 'payments', label: 'Rekening', icon: WalletCards },
+  { key: 'account', label: 'Akun', icon: CircleUserRound },
+];
+
+const STEPS: Partial<Record<ViewMode, { title: string; progress: number }>> = {
+  setup: { title: 'Tagihan baru', progress: 0.15 },
+  members: { title: 'Teman', progress: 0.3 },
+  add_receipt: { title: 'Struk', progress: 0.5 },
+  review_receipt: { title: 'Cek struk', progress: 0.65 },
+  multi_receipts: { title: 'Semua struk', progress: 0.75 },
+  allocate: { title: 'Bagi pesanan', progress: 0.85 },
+  consolidated_billing: { title: 'Tagihan', progress: 1 },
+};
 
 export default function App() {
   const [hubRoute, setHubRoute] = useState<PublicHubRouteMatch>(() => detectPublicHubRoute());
@@ -208,10 +248,17 @@ function OwnerSplitBillApp({
 
   // Modals
   const [showQrisSettings, setShowQrisSettings] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
 
   const currentViewRef = useRef<ViewMode>(currentView);
   currentViewRef.current = currentView;
+
+  const previousViewRef = useRef<ViewMode>(currentView);
+  const slideRef = useRef(0);
+  if (previousViewRef.current !== currentView) {
+    slideRef.current = Math.sign(VIEW_ORDER.indexOf(currentView) - VIEW_ORDER.indexOf(previousViewRef.current));
+    previousViewRef.current = currentView;
+  }
+  const activeTab = TABS.find((tab) => tab.key === currentView)?.key ?? null;
 
   // Layar baru selalu mulai dari atas
   useLayoutEffect(() => {
@@ -734,7 +781,7 @@ function OwnerSplitBillApp({
       bankAccounts: activeBanks,
       eWallets: activeWallets,
       bankPaymentInfo: formattedInfo,
-      merchantQrisPayload: hostQrisPayload,
+      merchantQrisPayload: activeSession.merchantQrisPayload ?? hostQrisPayload,
       includeQris: data.includeQris ?? activeSession.includeQris,
       updatedAt: Date.now(),
     };
@@ -897,25 +944,29 @@ function OwnerSplitBillApp({
     setCurrentView(isFull ? 'multi_receipts' : 'add_receipt');
   };
 
-  // Manage Host QRIS
-  const handleSaveHostQris = (newPayload: string, info: MerchantQrisInfo, account?: SavedQrisAccount) => {
-    setHostQrisPayload(newPayload);
-    const qrisName = account?.name || info.merchantName || 'QRIS Utama';
-    StorageService.saveDefaultQris(newPayload, qrisName);
-    if (activeSession) {
-      handleUpdateActiveSession({
-        ...activeSession,
-        merchantQrisPayload: newPayload,
-        merchantQrisInfo: info,
-        merchantQrisName: qrisName,
-        selectedQrisId: account?.id || activeSession.selectedQrisId,
-        includeQris: true,
-        updatedAt: Date.now(),
-      });
-    }
-    import('./services/paymentHubService')
-      .then(({ PaymentHubService }) => PaymentHubService.syncOwnerPaymentCatalogToActiveHubs())
-      .catch(() => {});
+  // Rekening atau QRIS berubah: tagihan yang terbuka ikut, tanpa mengubah pilihan di tagihan itu
+  const handleCatalogChange = (before: PaymentCatalog, after: PaymentCatalog) => {
+    setHostQrisPayload(StorageService.getDefaultQris());
+    const open = activeSessionRef.current;
+    if (!open) return;
+    const updated = applyCatalogToSession(open, before, after, {
+      addNew: showQrisSettings,
+      inspect: inspectMerchantQris,
+    });
+    if (updated) handleUpdateActiveSession(updated);
+  };
+
+  const handleLogout = () => {
+    StorageService.onUserLogout();
+    setCurrentUser(null);
+    setAuthNeedsRelogin(false);
+    setCloudSyncError(null);
+    setUnsavedBill(null);
+    setActiveSession(null);
+    setSessions(StorageService.getSessions());
+    setHostQrisPayload(StorageService.getDefaultQris());
+    setCurrentView('home');
+    import('./services/firebase').then(({ FirebaseService }) => FirebaseService.logout()).catch(() => {});
   };
 
   // Find currently active receipt object
@@ -933,6 +984,7 @@ function OwnerSplitBillApp({
       setCurrentView('consolidated_billing');
     }
   }, []);
+  const handleOpenHistory = useCallback(() => setCurrentView('history'), []);
   const handleDeleteSessionStable = useCallback(
     (sessionId: string) => handleDeleteSession(sessionId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -943,28 +995,14 @@ function OwnerSplitBillApp({
     <div className="min-h-screen bg-base text-ink flex flex-col font-sans selection:bg-brand selection:text-white">
       {/* Top Navigation */}
       <Navbar
-        currentView={currentView}
-        cloudSyncStatus={cloudSyncStatus}
+        step={activeTab ? null : STEPS[currentView]}
         currentUser={currentUser}
-        onLoginGoogle={handleOpenGoogleAuth}
-        onLogout={() => {
-          StorageService.onUserLogout();
-          setCurrentUser(null);
-          setAuthNeedsRelogin(false);
-          setCloudSyncError(null);
-          setUnsavedBill(null);
-          setActiveSession(null);
-          setSessions(StorageService.getSessions());
-          setCurrentView('home');
-          import('./services/firebase').then(({ FirebaseService }) => FirebaseService.logout()).catch(() => {});
-        }}
         onNavigateHome={() => setCurrentView('home')}
-        onOpenHistory={() => setShowHistory(true)}
-        onOpenQrisSettings={handleOpenQrisSettings}
+        onOpenAccount={() => setCurrentView('account')}
       />
 
       {unsavedBill && (
-        <div role="alert" className="sticky top-16 z-20 bg-danger-soft border-b border-danger-line px-4 py-3">
+        <div role="alert" className="sticky top-14 z-20 bg-danger-soft border-b border-danger-line px-4 py-3">
           <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
             <div className="text-xs sm:text-sm text-danger">
               <strong className="block">
@@ -985,7 +1023,11 @@ function OwnerSplitBillApp({
 
       {/* Main View Router */}
       <main className="flex-1">
-        <div key={currentView} className="screen-enter">
+        <div
+          key={currentView}
+          className="screen-enter"
+          style={{ '--from-x': `calc(var(--slide) * ${slideRef.current})` } as React.CSSProperties}
+        >
         {currentView === 'home' && (
           <HomeScreen
             sessions={sessions}
@@ -996,10 +1038,23 @@ function OwnerSplitBillApp({
             authNeedsRelogin={authNeedsRelogin}
             onRetryCloudSync={handleRetryCloudSync}
             onLoginGoogle={handleOpenGoogleAuth}
-            onNewSplit={handleStartNewSplit}
             onResumeSession={handleHomeResumeSession}
             onDeleteSession={handleDeleteSessionStable}
-            onOpenQrisSettings={handleOpenQrisSettings}
+            onOpenHistory={handleOpenHistory}
+          />
+        )}
+
+        {currentView === 'history' && (
+          <HistoryScreen sessions={sessions} onOpen={handleHomeResumeSession} onDelete={handleDeleteSession} />
+        )}
+
+        {currentView === 'account' && (
+          <AccountScreen
+            currentUser={currentUser}
+            cloudSyncStatus={cloudSyncStatus}
+            onLogin={handleOpenGoogleAuth}
+            onLogout={handleLogout}
+            onRetrySync={handleRetryCloudSync}
           />
         )}
 
@@ -1013,6 +1068,14 @@ function OwnerSplitBillApp({
         )}
 
         <Suspense fallback={<StepLoadingFallback />}>
+          {currentView === 'payments' && (
+            <QrisSettingsModal
+              key={currentUser?.uid || 'tamu'}
+              variant="page"
+              onCatalogChange={handleCatalogChange}
+              onClose={() => setCurrentView('home')}
+            />
+          )}
 
           {currentView === 'members' && activeSession && (
             <MembersStep
@@ -1112,46 +1175,12 @@ function OwnerSplitBillApp({
         </div>
 
         <Suspense fallback={null}>
-          {/* QRIS Host Configuration Modal */}
+          {/* Rekening yang dibuka dari dalam tagihan */}
           {showQrisSettings && (
             <QrisSettingsModal
-              currentPayload={hostQrisPayload}
-              onSavePayload={handleSaveHostQris}
-              onClose={() => {
-                setShowQrisSettings(false);
-                const defAcc = StorageService.getDefaultQrisAccount();
-                const defPayload = StorageService.getDefaultQris();
-                if (defPayload) {
-                  setHostQrisPayload(defPayload);
-                }
-                if (activeSession) {
-                  const methods = StorageService.resolveSessionPaymentMethods(activeSession);
-                  handleUpdateActiveSession({
-                    ...activeSession,
-                    merchantQrisPayload: methods.qrisPayload || defPayload || activeSession.merchantQrisPayload,
-                    merchantQrisName: methods.qrisName || defAcc?.name || activeSession.merchantQrisName,
-                    selectedQrisId: methods.qrisAccount?.id || defAcc?.id || activeSession.selectedQrisId,
-                    includeQris: methods.hasQris,
-                    updatedAt: Date.now(),
-                  });
-                }
-                import('./services/paymentHubService')
-                  .then(({ PaymentHubService }) => PaymentHubService.syncOwnerPaymentCatalogToActiveHubs())
-                  .catch(() => {});
-              }}
-            />
-          )}
-
-          {/* History Modal */}
-          {showHistory && (
-            <HistoryModal
-              sessions={sessions}
-              onSelectSession={(session) => {
-                setActiveSession(session);
-                setCurrentView('consolidated_billing');
-              }}
-              onDeleteSession={handleDeleteSession}
-              onClose={() => setShowHistory(false)}
+              variant="sheet"
+              onCatalogChange={handleCatalogChange}
+              onClose={() => setShowQrisSettings(false)}
             />
           )}
 
@@ -1193,6 +1222,19 @@ function OwnerSplitBillApp({
           )}
         </Suspense>
       </main>
+
+      {activeTab && (
+        <BottomNav
+          label="Navigasi utama"
+          items={TABS}
+          active={activeTab}
+          onSelect={(key) => {
+            if (key === currentViewRef.current) window.scrollTo({ top: 0, behavior: 'smooth' });
+            else setCurrentView(key);
+          }}
+          action={{ id: 'home-primary-new-split', label: 'Tagihan baru', icon: Plus, onClick: handleStartNewSplit }}
+        />
+      )}
     </div>
   );
 }

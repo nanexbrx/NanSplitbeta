@@ -35,6 +35,7 @@ import {
   ReceiptOcrJobStore,
   ReceiptScanQueue,
 } from '../services/receiptOcrJobStore';
+import { Sheet } from './Sheet';
 
 const SCAN_MODE_OPTIONS: Array<{
   id: ReceiptScanMode;
@@ -1228,7 +1229,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
             {ocrStatusBadge && (
               <span
                 data-ocr-status={ocrJobStatus || 'analyzing'}
-                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand text-on-card border border-brand"
+                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand text-white"
               >
                 {ocrStatusBadge}
               </span>
@@ -1355,7 +1356,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   clearAutoRetryTimer();
                   void handleManualEntry();
                 }}
-                className="px-3 py-2 bg-raised-2 hover:bg-raised-2 text-white font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-2 bg-raised-2 hover:bg-raised-2 text-ink font-medium text-xs rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Ketik sendiri</span>
@@ -1424,7 +1425,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                     !isEditingCorners && previewMode === 'enhanced'
-                      ? 'bg-raised-2 text-white'
+                      ? 'bg-ink text-white'
                       : 'text-ink-soft hover:text-ink'
                   }`}
                 >
@@ -1456,7 +1457,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                     !isEditingCorners && previewMode === 'original'
-                      ? 'bg-raised-2 text-white'
+                      ? 'bg-ink text-white'
                       : 'text-ink-soft hover:text-ink'
                   }`}
                 >
@@ -1500,7 +1501,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 {previewMode === 'compare' && scanProcessResult?.originalDataUrl ? (
                   <div className="relative rounded-xl bg-black/5 border border-line p-2">
                     {isRenderingPreview && (
-                      <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
+                      <div className="absolute inset-0 z-10 bg-white/90 flex flex-col items-center justify-center gap-1.5 rounded-xl">
                         <Loader2 className="w-5 h-5 text-ink-soft animate-spin" />
                         <span className="text-xs font-semibold text-ink-soft">Menerapkan mode scan...</span>
                       </div>
@@ -1535,7 +1536,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 ) : (
                   <div className="relative rounded-xl bg-black/5 border border-line flex items-center justify-center p-2 max-h-80 overflow-auto">
                     {isRenderingPreview && (
-                      <div className="absolute inset-0 z-10 bg-white/75 backdrop-blur-2xs flex flex-col items-center justify-center gap-1.5 rounded-xl">
+                      <div className="absolute inset-0 z-10 bg-white/90 flex flex-col items-center justify-center gap-1.5 rounded-xl">
                         <Loader2 className="w-5 h-5 text-ink-soft animate-spin" />
                         <span className="text-xs font-semibold text-ink-soft">Menerapkan mode scan...</span>
                       </div>
@@ -1783,8 +1784,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Fallback Paste Text Modal */}
       {showPasteModal && (
-        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+        <Sheet label="Tempel teks pesanan" width="max-w-lg" className="px-5 pb-5 sm:p-6 space-y-4 overflow-y-auto" onClose={() => setShowPasteModal(false)}>
             <div>
               <h3 className="text-lg font-semibold text-ink">Tempel teks pesanan</h3>
               <p className="text-xs text-muted mt-0.5">
@@ -1833,8 +1833,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                 Baca pesanan
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       )}
 
       {/* Back button */}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Cloud, LogIn, LogOut, CheckCircle2, AlertCircle, Loader2, ShieldCheck, RefreshCw, ExternalLink } from 'lucide-react';
 import { FirebaseService } from '../services/firebase';
 import { StorageService } from '../services/storage';
+import { Sheet } from './Sheet';
 
 interface GoogleAuthModalProps {
   currentUser: any;
@@ -101,8 +102,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 my-auto">
+    <Sheet label="Akun Google" width="max-w-md" className="px-5 pb-5 sm:p-6 space-y-5 overflow-y-auto" onClose={onClose}>
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">
@@ -294,7 +294,6 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </Sheet>
   );
 };

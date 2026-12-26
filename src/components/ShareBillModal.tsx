@@ -7,6 +7,7 @@ import { PersonalBillExportCard } from './BillExportCards';
 import { ExportPreview } from './ExportPreview';
 import { shareOrDownloadPng, downloadFile, captureElementToPng } from '../services/imageExporter';
 import { StorageService } from '../services/storage';
+import { Sheet } from './Sheet';
 
 interface ShareBillModalProps {
   member: MemberConsolidatedBill;
@@ -171,8 +172,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
+    <Sheet label="Bagikan tagihan" width="max-w-lg" className="px-5 pb-5 sm:p-6 space-y-4 overflow-y-auto" onClose={onClose}>
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">
@@ -404,8 +404,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </Sheet>
   );
 };
 

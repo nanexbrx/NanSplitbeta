@@ -2,8 +2,10 @@ import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, FileText } from 'lucide-react';
 import { BillSession, Receipt } from '../types';
 import { formatCurrency } from '../utils/currency';
+import { formatDateId } from '../utils/date';
 import { calculateReceiptBill } from '../services/calculationEngine';
 import { MAX_RECEIPTS_PER_SESSION } from '../utils/billLimits';
+import { StepBar } from './StepBar';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -58,9 +60,6 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
       {/* Header */}
       <div>
-        <div className="text-xs font-semibold text-brand-ink mb-1">
-          Struk
-        </div>
         <div className="flex items-center justify-between">
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
             Struk di tagihan ini
@@ -77,7 +76,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
           </button>
         </div>
         <p className="text-sm text-muted mt-1">
-          {session.name} • {receipts.length} receipt{receipts.length !== 1 ? 's' : ''} • Total Struk:{' '}
+          {receipts.length} struk · Total{' '}
           <strong className="text-ink font-semibold">{formatCurrency(grandTotal, session.currency)}</strong>
           {sessionTotalBillDiscount > 0 && (
             <>
@@ -132,9 +131,9 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                       {receipt.merchantName || receipt.name}
                     </h3>
                     <div className="text-xs text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-                      <span>{receipt.items?.length || 0} items</span>
-                      <span>•</span>
-                      <span>{receipt.date}</span>
+                      <span>{receipt.items?.length || 0} pesanan</span>
+                      <span>·</span>
+                      <span>{formatDateId(receipt.date)}</span>
                     </div>
                   </div>
                 </div>
@@ -147,12 +146,12 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                     {isReconciled ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md">
                         <CheckCircle2 className="w-3 h-3 text-success" />
-                        <span>Allocated</span>
+                        <span>Terbagi</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-warn bg-warn-soft border border-warn-line px-2 py-0.5 rounded-md">
                         <AlertCircle className="w-3 h-3 text-warn" />
-                        <span>{unassignedCount} unassigned</span>
+                        <span>{unassignedCount} belum dibagi</span>
                       </span>
                     )}
                   </div>
@@ -240,28 +239,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
       </div>
 
       {/* Fixed bottom action */}
-      <div className="fixed bottom-0 inset-x-0 bg-surface border-t py-3 px-4 z-20">
-        <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Kembali</span>
-          </button>
-
-          <button
-            id="multi-continue-to-billing"
-            type="button"
-            onClick={onContinueToBilling}
-            className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-colors flex items-center gap-2"
-          >
-            <span>Lihat tagihan</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
+      <StepBar onBack={onBack} nextLabel="Lihat tagihan" nextId="multi-continue-to-billing" onNext={onContinueToBilling} />
 
       {viewingReceiptForPhoto && (
         <Suspense fallback={null}>

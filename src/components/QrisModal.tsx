@@ -26,6 +26,7 @@ import {
   triggerPngBlobDownload,
   type QrisShareFileResult,
 } from '../utils/qrisShare';
+import { Sheet } from './Sheet';
 
 interface QrisModalProps {
   member: MemberConsolidatedBill;
@@ -255,12 +256,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div
-        className={`bg-surface rounded-2xl w-full p-5 sm:p-6 shadow-xl transition-all ${
-          isFullScreen ? 'max-w-md' : 'max-w-sm'
-        } space-y-4`}
-      >
+    <Sheet label="QRIS" width="max-w-md" className="px-5 pb-5 sm:p-6 space-y-4 overflow-y-auto" onClose={onClose}>
         {/* Modal Header */}
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
@@ -300,7 +296,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         </div>
 
         {/* Amount Banner */}
-        <div className="bg-raised-2 text-white rounded-xl p-4 text-center space-y-1">
+        <div className="bg-card text-white rounded-xl p-4 text-center space-y-1">
           <span className="text-xs font-semibold text-muted">
             Yang harus dibayar
           </span>
@@ -419,7 +415,6 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             * This confirmation is manual and has not been automatically verified by a payment gateway.
           </p>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

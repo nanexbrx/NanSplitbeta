@@ -10,6 +10,7 @@ import { PublicHubReceiptMeta } from '../types';
 import { PaymentHubService } from '../services/paymentHubService';
 import { formatDateId } from '../utils/date';
 import { formatCurrency } from '../utils/currency';
+import { SnapRow } from './SnapRow';
 
 interface HubReceiptThumbnailCardProps {
   ownerUid: string;
@@ -100,13 +101,13 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
       }}
       aria-label={cardAriaLabel}
       title={canOpen ? `Ketuk untuk membuka & zoom ${title}` : undefined}
-      className={`group w-full h-full text-left bg-surface rounded-xl overflow-hidden flex flex-col transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
+      className={`group w-full h-full text-left bg-surface border border-line rounded-3xl overflow-hidden flex flex-col transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
         canOpen || isRetryableError
           ? 'cursor-pointer hover:border-brand-line active:bg-raised'
           : 'cursor-default opacity-90'
       }`}
     >
-      <div className="relative w-full h-36 sm:h-44 bg-raised-2 border-b border-line overflow-hidden flex items-center justify-center shrink-0">
+      <div className="relative w-full h-40 sm:h-44 bg-raised-2 border-b border-line overflow-hidden flex items-center justify-center shrink-0">
         {thumbUrl ? (
           <>
             <img
@@ -151,8 +152,8 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
         </span>
       </div>
 
-      <div className="p-2.5 flex-1 flex flex-col justify-between gap-1 bg-surface w-full min-w-0">
-        <div className="text-xs font-extrabold text-ink truncate leading-snug">
+      <div className="p-3.5 flex-1 flex flex-col justify-between gap-1 bg-surface w-full min-w-0">
+        <div className="text-base font-medium text-ink truncate leading-snug">
           {title}
         </div>
         <div className="space-y-0.5 leading-tight">
@@ -161,7 +162,7 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
               {formatDateId(receipt.date)}
             </div>
           )}
-          <div className="text-xs font-bold text-ink tabular-nums truncate">
+          <div className="text-sm text-ink tabular-nums truncate">
             {formattedTotal}
           </div>
         </div>
@@ -199,7 +200,7 @@ export const HubReceiptGallery: React.FC<HubReceiptGalleryProps> = ({
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
-          <div className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+          <div className="text-base font-semibold text-ink flex items-center gap-1.5">
             <ReceiptIcon className="w-4 h-4 text-brand-ink shrink-0" />
             <span>
               {title || `Struk Tagihan Asli (${receiptsMeta.length})`}
@@ -211,7 +212,7 @@ export const HubReceiptGallery: React.FC<HubReceiptGalleryProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 items-stretch">
+      <SnapRow label="Foto struk" itemClassName="w-[62%] sm:w-[42%]">
         {receiptsMeta.map((rec, idx) => (
           <HubReceiptThumbnailCard
             key={rec.receiptId}
@@ -225,7 +226,7 @@ export const HubReceiptGallery: React.FC<HubReceiptGalleryProps> = ({
             onOpenReceiptPhoto={onOpenReceiptPhoto}
           />
         ))}
-      </div>
+      </SnapRow>
     </div>
   );
 };

@@ -276,7 +276,7 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
           type="button"
           disabled={!validation.valid || isRendering}
           onClick={() => onApply(quad)}
-          className="px-4 py-1.5 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+          className="px-4 py-1.5 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-ink text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
         >
           {isRendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
           <span>Terapkan Sudut</span>

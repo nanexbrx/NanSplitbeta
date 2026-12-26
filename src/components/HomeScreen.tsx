@@ -1,40 +1,14 @@
-import React, { useState, useMemo } from 'react';
-import {
-  Plus,
-  Trash2,
-  AlertTriangle,
-  Loader2,
-  AlertCircle,
-} from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, ChevronRight, ReceiptText } from 'lucide-react';
 import { BillSession } from '../types';
-import { formatCurrency } from '../utils/currency';
-import { formatDateId } from '../utils/date';
-import { calculateSessionBill } from '../services/calculationEngine';
+import { getBillSummary, type BillSummary } from '../utils/billSummary';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { BillCard } from './BillCard';
-import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
+import { BillRow } from './BillRow';
+import { DeleteBillSheet } from './DeleteBillSheet';
+import { GoogleIcon } from './GoogleIcon';
+import { SnapRow } from './SnapRow';
 import { PerfProfiler } from '../utils/perfInstrumentation';
-
-const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
-  <svg className={className} viewBox="0 0 24 24">
-    <path
-      fill="#4285F4"
-      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-    />
-  </svg>
-);
 
 interface HomeScreenProps {
   sessions: BillSession[];
@@ -45,41 +19,9 @@ interface HomeScreenProps {
   authNeedsRelogin?: boolean;
   onRetryCloudSync?: () => void;
   onLoginGoogle?: () => void;
-  onNewSplit: () => void;
   onResumeSession: (session: BillSession) => void;
   onDeleteSession: (sessionId: string) => Promise<void> | void;
-  onOpenQrisSettings: () => void;
-}
-
-interface SessionBillSummary {
-  grandTotal: number;
-  /** Jumlah tagihan anggota yang belum lunas */
-  remaining: number;
-  paidCount: number;
-  memberCount: number;
-}
-
-const sessionBillCalcCache = new WeakMap<
-  BillSession,
-  { sig: string; summary: SessionBillSummary }
->();
-
-function getCachedSessionSummary(s: BillSession): SessionBillSummary {
-  const sig = `${s.updatedAt || 0}:${s.receipts?.length || 0}:${s.members?.length || 0}`;
-  const cached = sessionBillCalcCache.get(s);
-  if (cached && cached.sig === sig) {
-    return cached.summary;
-  }
-  const calc = calculateSessionBill(s, { skipQris: true });
-  const unpaid = calc.members.filter((m) => m.paymentStatus !== 'manually_paid');
-  const summary = {
-    grandTotal: calc.grandTotal,
-    remaining: unpaid.reduce((sum, m) => sum + m.finalTotal, 0),
-    paidCount: calc.members.length - unpaid.length,
-    memberCount: calc.members.length,
-  };
-  sessionBillCalcCache.set(s, { sig, summary });
-  return summary;
+  onOpenHistory: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
@@ -91,50 +33,38 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   authNeedsRelogin,
   onRetryCloudSync,
   onLoginGoogle,
-  onNewSplit,
   onResumeSession,
   onDeleteSession,
-  onOpenQrisSettings,
+  onOpenHistory,
 }) => {
   PerfProfiler.recordRender('HomeScreen');
   const [sessionToDelete, setSessionToDelete] = useState<BillSession | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const summaries = useMemo(() => {
     const t0 = performance.now();
-    const map = new Map<string, SessionBillSummary>();
+    const map = new Map<string, BillSummary>();
     for (const s of sessions) {
-      map.set(s.id, getCachedSessionSummary(s));
+      map.set(s.id, getBillSummary(s));
     }
     PerfProfiler.recordTiming('home_calc_all_sessions', performance.now() - t0, { count: sessions.length });
     return map;
   }, [sessions]);
 
-  // Kartu utama: tagihan yang sedang dibuka, kalau tidak ada yang belum lunas, kalau tidak ada yang terbaru
-  const featured =
-    activeSession ??
-    sessions.find((s) => !s.paymentHub?.isClosed && (summaries.get(s.id)?.remaining ?? 0) > 0) ??
-    sessions[0] ??
-    null;
-  const featuredSummary = featured
-    ? summaries.get(featured.id) ?? getCachedSessionSummary(featured)
-    : null;
-  const otherSessions = sessions.filter((s) => s.id !== featured?.id);
-
-  const closeDelete = () => {
-    setSessionToDelete(null);
-    setDeleteError(null);
-  };
-
-  const openDelete = (e: React.MouseEvent, session: BillSession) => {
-    e.stopPropagation();
-    setDeleteError(null);
-    setSessionToDelete(session);
-  };
+  // Yang belum lunas tampil sebagai kartu, tagihan yang sedang dibuka paling depan
+  const openBills = useMemo(() => {
+    const unfinished = sessions.filter((s) => {
+      const x = summaries.get(s.id)!;
+      return !s.paymentHub?.isClosed && (x.memberCount === 0 || x.remaining > 0 || s.receipts.length === 0);
+    });
+    const draft = activeSession && !sessions.some((s) => s.id === activeSession.id) ? [activeSession] : [];
+    const isActive = (s: BillSession) => Number(s.id === activeSession?.id);
+    return [...draft, ...unfinished].sort((a, b) => isActive(b) - isActive(a)).slice(0, 8);
+  }, [sessions, summaries, activeSession]);
+  const recent = sessions.filter((s) => !openBills.some((o) => o.id === s.id)).slice(0, 5);
+  const isFirstLoad = sessions.length === 0 && cloudSyncStatus === 'syncing' && Boolean(currentUser);
 
   return (
-    <div className="max-w-xl mx-auto px-4 pt-5 pb-28 space-y-8">
+    <div className="max-w-xl mx-auto px-4 pt-3 pb-nav space-y-8">
       {/* Cloud Sync Error / Token Refresh Notice (never wipes local bill data) */}
       {(authNeedsRelogin || cloudSyncError) && (
         <div className="bg-warn-soft rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -176,106 +106,84 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </div>
       )}
 
-      {featured && featuredSummary ? (
-        <BillCard
-          title={featured.name || 'Tagihan baru'}
-          paidCount={featuredSummary.paidCount}
-          memberCount={featuredSummary.memberCount}
-          remaining={featuredSummary.remaining}
-          total={featuredSummary.grandTotal}
-          currency={featured.currency}
-          action={
-            sessions.some((s) => s.id === featured.id) ? (
-              <button
-                type="button"
-                onClick={(e) => openDelete(e, featured)}
-                className="w-11 h-11 -mr-2 shrink-0 rounded-full hover:bg-white/15 text-on-card flex items-center justify-center transition-colors"
-                aria-label={`Hapus ${featured.name || 'tagihan'}`}
-              >
-                <Trash2 className="w-5 h-5" />
-              </button>
-            ) : null
-          }
-        >
-          <button
-            id="home-resume-active-btn"
-            type="button"
-            onClick={() => onResumeSession(featured)}
-            className="mt-5 w-full min-h-13 rounded-full bg-white hover:bg-on-card text-card-ink text-base font-semibold transition-colors"
-          >
-            Buka tagihan
-          </button>
-        </BillCard>
-      ) : cloudSyncStatus === 'syncing' && currentUser ? (
-        <div className="bg-surface rounded-3xl p-8 text-center" role="status">
-          <Loader2 className="w-6 h-6 animate-spin mx-auto text-muted" />
-          <p className="mt-3 text-base text-ink">Memuat tagihanmu...</p>
+      {isFirstLoad ? (
+        <div className="space-y-6" role="status">
+          <span className="sr-only">Memuat tagihanmu...</span>
+          <div className="skeleton h-56 rounded-3xl" />
+          <div className="space-y-3">
+            <div className="skeleton h-6 w-1/3 rounded-lg" />
+            <div className="skeleton h-18 rounded-3xl" />
+            <div className="skeleton h-18 rounded-3xl" />
+          </div>
         </div>
+      ) : openBills.length > 0 ? (
+        <section className="space-y-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Belum lunas</h1>
+          <SnapRow label="Tagihan yang belum lunas">
+            {openBills.map((s) => {
+              const summary = getBillSummary(s);
+              return (
+                <BillCard
+                  key={s.id}
+                  title={s.name || 'Tagihan baru'}
+                  members={s.members}
+                  paidCount={summary.paidCount}
+                  memberCount={summary.memberCount}
+                  remaining={summary.remaining}
+                  total={summary.grandTotal}
+                  currency={s.currency}
+                  onOpen={() => onResumeSession(s)}
+                />
+              );
+            })}
+          </SnapRow>
+        </section>
+      ) : sessions.length === 0 ? (
+        <section className="bg-card text-white rounded-3xl p-6 pb-7 space-y-10">
+          <ReceiptText className="w-10 h-10" strokeWidth={1.5} aria-hidden="true" />
+          <div>
+            <h1 className="text-2xl font-semibold">Belum ada tagihan</h1>
+            <p className="mt-2 text-base text-on-card">
+              Foto struknya, pilih siapa pesan apa, lalu kirim tagihannya ke teman.
+            </p>
+          </div>
+        </section>
       ) : (
         <section className="bg-card text-white rounded-3xl p-6">
-          <h1 className="text-2xl font-semibold">Belum ada tagihan</h1>
-          <p className="mt-2 text-base text-on-card">
-            Foto struknya, pilih siapa pesan apa, lalu kirim tagihannya ke teman.
-          </p>
+          <h1 className="text-2xl font-semibold">Semua sudah lunas</h1>
+          <p className="mt-1 text-base text-on-card">Tidak ada yang perlu ditagih.</p>
         </section>
       )}
 
-      {otherSessions.length > 0 && (
+      {recent.length > 0 && (
         <section className="space-y-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className="text-xl font-semibold text-ink">Tagihan lain</h2>
-            <span className="text-sm text-muted">
-              {otherSessions.length} tagihan
-            </span>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-ink">Terakhir</h2>
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="px-3 -mr-3 rounded-full text-sm font-semibold text-brand-ink hover:bg-brand-soft flex items-center gap-0.5"
+            >
+              Semua
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </button>
           </div>
-          <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
-            {otherSessions.map((session) => {
-              const summary = summaries.get(session.id)!;
-              const paid = summary.memberCount > 0 && summary.paidCount >= summary.memberCount;
-              return (
-                <div key={session.id} className="flex items-center hover:bg-raised transition-colors">
-                  <button
-                    type="button"
-                    onClick={() => onResumeSession(session)}
-                    className="flex-1 min-w-0 min-h-18 pl-4 py-3 text-left flex items-center gap-3 cursor-pointer"
-                  >
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-base font-medium text-ink truncate">
-                        {session.name || 'Tanpa nama'}
-                      </span>
-                      <span className="block text-sm text-muted truncate">
-                        {session.paymentHub?.isClosed ? (
-                          'Ditutup'
-                        ) : paid ? (
-                          <span className="text-success">Lunas</span>
-                        ) : (
-                          `${summary.paidCount}/${summary.memberCount} bayar`
-                        )}
-                        {' · '}
-                        {formatDateId(session.date) || new Date(session.createdAt).toLocaleDateString('id-ID')}
-                      </span>
-                    </span>
-                    <span className="text-base text-ink whitespace-nowrap">
-                      {formatCurrency(summary.grandTotal, session.currency)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => openDelete(e, session)}
-                    className="w-11 h-11 mx-1 shrink-0 rounded-full text-muted hover:text-danger flex items-center justify-center transition-colors"
-                    aria-label={`Hapus ${session.name || 'tagihan'}`}
-                  >
-                    <Trash2 className="w-5 h-5" />
-                  </button>
-                </div>
-              );
-            })}
+          <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
+            {recent.map((s) => (
+              <BillRow
+                key={s.id}
+                session={s}
+                summary={summaries.get(s.id)!}
+                onOpen={() => onResumeSession(s)}
+                onDelete={() => setSessionToDelete(s)}
+              />
+            ))}
           </div>
         </section>
       )}
 
       {!currentUser && onLoginGoogle && (
-        <section className="bg-surface rounded-3xl p-5 space-y-4">
+        <section className="bg-surface border border-line rounded-3xl p-5 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-ink">Simpan ke akun Google</h2>
             <p className="text-sm text-muted">
@@ -293,84 +201,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      <BottomBar>
-        <div className="flex gap-2">
-          <button id="home-primary-new-split" type="button" onClick={onNewSplit} className={barPrimaryClass}>
-            <Plus className="w-5 h-5" />
-            <span>Tagihan baru</span>
-          </button>
-          <button id="home-qris-status-btn" type="button" onClick={onOpenQrisSettings} className={barSecondaryClass}>
-            <span>Rekening</span>
-          </button>
-        </div>
-      </BottomBar>
-
-      {/* Konfirmasi hapus */}
       {sessionToDelete && (
-        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="delete-bill-title"
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && !isDeleting) closeDelete();
-            }}
-            className="bg-surface rounded-3xl max-w-sm w-full p-6 space-y-5"
-          >
-            <div className="space-y-3">
-              <h2 id="delete-bill-title" className="text-xl font-semibold text-ink">Hapus tagihan ini?</h2>
-              <p className="text-base text-ink-soft break-words">
-                Tagihan <strong className="text-ink">"{sessionToDelete.name || 'Tanpa nama'}"</strong> akan dihapus permanen di semua perangkatmu.
-              </p>
-              {sessionToDelete.paymentHub?.shareToken && (
-                <p className="text-sm text-warn bg-warn-soft rounded-2xl p-4">
-                  Link tagihannya juga mati, jadi temanmu tidak bisa membukanya lagi.
-                </p>
-              )}
-              {deleteError && (
-                <div role="alert" className="p-4 bg-danger-soft rounded-2xl text-sm text-danger flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
-                  <span>{deleteError}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={isDeleting}
-                autoFocus
-                onClick={closeDelete}
-                className="flex-1 min-h-13 px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-base font-medium transition-colors disabled:opacity-50"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={async () => {
-                  const idToDelete = sessionToDelete.id;
-                  setIsDeleting(true);
-                  setDeleteError(null);
-                  try {
-                    await onDeleteSession(idToDelete);
-                    setSessionToDelete(null);
-                  } catch (err: any) {
-                    setDeleteError(
-                      err?.message || 'Gagal menonaktifkan Payment Hub atau menghapus tagihan.'
-                    );
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
-                className="flex-1 min-h-13 px-4 rounded-full bg-danger-strong hover:bg-danger-line text-white text-base font-semibold transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
-              >
-                {isDeleting && <Loader2 className="w-5 h-5 animate-spin" />}
-                <span>{isDeleting ? 'Menghapus...' : 'Hapus'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <DeleteBillSheet session={sessionToDelete} onDelete={onDeleteSession} onClose={() => setSessionToDelete(null)} />
       )}
     </div>
   );

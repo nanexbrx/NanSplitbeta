@@ -134,7 +134,7 @@ export const BlurredProofThumbnailButton: React.FC<BlurredProofThumbnailButtonPr
         ) : (
           <div
             aria-hidden="true"
-            className="w-full h-full bg-gradient-to-br from-raised-2 via-raised-2 to-card"
+            className="w-full h-full bg-gradient-to-br from-card to-brand"
           />
         )}
 

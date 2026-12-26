@@ -25,6 +25,7 @@ import {
 import { PaymentHubService } from '../services/paymentHubService';
 import { inspectMerchantQris } from '../services/qrisEngine';
 import { decodeQrFromImage } from '../utils/qrDecoder';
+import { Sheet } from './Sheet';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 const QUICK_BANKS = [
@@ -638,8 +639,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <Sheet label="Cara bayar" width="max-w-xl" className="flex flex-col overflow-hidden" onClose={onClose}>
         {/* Header */}
         <div className="px-5 py-4 border-b flex items-center justify-between bg-raised shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -893,7 +893,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                 <button
                   type="button"
                   onClick={() => void handleAddPayerQrisToCatalog()}
-                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-ink font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Tambahkan QRIS ke Daftar</span>
@@ -1082,7 +1082,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
               <button
                 type="button"
                 onClick={handleAddBank}
-                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-ink font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah Rekening</span>
@@ -1270,7 +1270,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
               <button
                 type="button"
                 onClick={handleAddWallet}
-                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-white font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 bg-raised-2 hover:bg-raised-2 text-ink font-bold rounded-xl inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tambah E-Wallet</span>
@@ -1299,7 +1299,6 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
             <span>{saving ? 'Menyimpan...' : 'Simpan Metode Aktif'}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

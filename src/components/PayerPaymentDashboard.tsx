@@ -26,7 +26,9 @@ import {
   Users,
   Wallet,
   XCircle,
+  ReceiptText,
 } from 'lucide-react';
+import { BottomNav } from './BottomNav';
 import { formatMemberQuantity } from '../services/calculationEngine';
 import {
   FieldMatchState,
@@ -1561,54 +1563,9 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         </div>
       )}
 
-      {/* Workspace Navigation Tabs */}
-      <nav
-        aria-label="Navigasi Payment Management"
-        className="grid grid-cols-3 gap-1.5 p-1 bg-raised rounded-2xl"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('members')}
-          className={`min-h-[44px] px-2.5 py-2 rounded-xl text-sm font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
-            activeTab === 'members'
-              ? 'bg-surface text-ink'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <span className="truncate">Teman</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('proofs')}
-          className={`min-h-[44px] px-2.5 py-2 rounded-xl text-sm font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
-            activeTab === 'proofs'
-              ? 'bg-surface text-ink'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <span className="truncate">
-            Bukti{proofCounts.pending > 0 ? ` (${proofCounts.pending})` : ''}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('manage')}
-          title="Kelola &amp; Rekap"
-          className={`min-h-[44px] px-2.5 py-2 rounded-xl text-sm font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
-            activeTab === 'manage'
-              ? 'bg-surface text-ink'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <span className="truncate">Rekap</span>
-        </button>
-      </nav>
-
       {/* TAB 1: C. Daftar Anggota + D. Detail Pembayaran Anggota */}
       {activeTab === 'members' && (
-        <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
+        <section className="rise-in bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
               <h2 className="text-sm sm:text-base font-semibold text-ink">
@@ -1999,11 +1956,11 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
       {/* TAB 2: Antrean Verifikasi Bukti Pembayaran & Analisis AI */}
       {activeTab === 'proofs' && (
-        <section className="bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
+        <section className="rise-in bg-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div>
               <h2 className="text-sm sm:text-base font-semibold text-ink">
-                Antrean Verifikasi Bukti &amp; AI ({proofCounts.total})
+                Bukti masuk ({proofCounts.total})
               </h2>
               <p className="text-xs text-muted">
                 Cek fotonya, lalu setujui atau tolak.
@@ -2080,7 +2037,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div>
                 <h2 className="text-sm sm:text-base font-semibold text-ink">
-                  Pengelolaan QRIS &amp; Rekening Tujuan
+                  QRIS dan rekening
                 </h2>
                 <p className="text-xs text-muted">
                   Perubahan langsung terlihat oleh temanmu.
@@ -2546,6 +2503,21 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           />
         </section>
       )}
+
+      {/* Teman, Bukti, Kelola &amp; Rekap */}
+      <BottomNav
+        label="Navigasi Payment Management"
+        items={[
+          { key: 'members', label: 'Teman', icon: Users },
+          { key: 'proofs', label: 'Bukti', icon: ImageIcon, badge: proofCounts.pending },
+          { key: 'manage', label: 'Rekap', icon: ReceiptText },
+        ]}
+        active={activeTab}
+        onSelect={(tab: PayerWorkspaceTab) => {
+          setActiveTab(tab);
+          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        }}
+      />
     </div>
   );
 };

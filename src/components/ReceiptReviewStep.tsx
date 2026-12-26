@@ -21,6 +21,7 @@ import {
   reconcileReceiptDiscounts,
 } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
+import { StepBar } from './StepBar';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -619,7 +620,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form id="review-form" onSubmit={handleSubmit} className="space-y-6">
         {/* Merchant & Receipt Title Card */}
         <div className="bg-surface rounded-xl p-5 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1447,28 +1448,9 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
         </div>
 
         {/* Fixed Bottom Action Bar */}
-        <div className="fixed bottom-0 inset-x-0 bg-surface border-t py-3 px-4 z-20">
-          <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onBack}
-              className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Kembali</span>
-            </button>
-
-            <button
-              id="review-save-continue-btn"
-              type="submit"
-              className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-colors flex items-center gap-2"
-            >
-              <span>Bagi pesanan</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
       </form>
+
+      <StepBar onBack={onBack} nextLabel="Bagi pesanan" nextId="review-save-continue-btn" form="review-form" />
 
       {showReceiptPhotoModal && (
         <Suspense fallback={null}>

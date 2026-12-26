@@ -4716,22 +4716,28 @@ async function runMemberHubSimplificationTests() {
   assert.equal(customLabelThumbHtml.includes('blur-[4px]'), true);
   assert.equal(customLabelThumbHtml.includes('<svg'), true);
 
-  // 6. Exact 5-section ordering in Member Mode:
-  // (1) Judul Tagihan -> (2) Kartu Anggota -> (3) Informasi & QRIS -> (4) Upload Bukti -> (5) Rincian Tagihan + Struk Asli
-  const billInfoIdx = memberModeSrc.indexOf('Tagihan Bersama');
-  const selectorIdx = memberModeSrc.indexOf('Kartu Anggota &amp; Tagihan Pribadi');
-  const rincianIdx = memberModeSrc.indexOf('Rincian Tagihan');
-  const qrisIdx = memberModeSrc.indexOf('Cara bayar');
-  const uploadIdx = memberModeSrc.indexOf('Kirim bukti pembayaran');
-  assert.equal(
-    billInfoIdx >= 0 &&
-      selectorIdx > billInfoIdx &&
-      qrisIdx > selectorIdx &&
-      uploadIdx > qrisIdx &&
-      rincianIdx > uploadIdx,
-    true,
-    'Member Payment Hub sections must follow exact 5-step hierarchy'
-  );
+  // 6. Judul -> Kartu anggota -> tab Tagihan (QRIS), Struk, Rekening, Bukti. Navigasi bawah memuat keempatnya.
+  const tabMarkers = [
+    'Tagihan Bersama',
+    'Kartu Anggota &amp; Tagihan Pribadi',
+    "hidden={currentTab !== 'bill'}",
+    "hidden={currentTab !== 'receipts'}",
+    'Struk Tagihan Asli',
+    "hidden={currentTab !== 'accounts'}",
+    'Transfer Rekening Bank',
+    "hidden={currentTab !== 'proof'}",
+    'Kirim bukti pembayaran',
+    '<BottomNav',
+  ];
+  let lastMarkerIdx = -1;
+  for (const marker of tabMarkers) {
+    const idx = memberModeSrc.indexOf(marker, lastMarkerIdx + 1);
+    assert.equal(idx > lastMarkerIdx, true, `Bagian "${marker}" harus ada dan urut di tampilan anggota`);
+    lastMarkerIdx = idx;
+  }
+  for (const label of ['Tagihan', 'Struk', 'Rekening', 'Bukti']) {
+    assert.equal(memberModeSrc.includes(`label: '${label}'`), true, `Tab ${label} harus ada di navigasi bawah`);
+  }
 
   // 7. Payer Dashboard remains completely unaffected
   assert.equal(payerDashSrc.includes('MODE PAYER'), true);
@@ -5332,8 +5338,7 @@ async function runAuditAndFix14ScenariosTests() {
     })
   );
   assert.equal(singleGalleryHtml.includes('Struk 1'), true, 'Single receipt card shows compact index overlay');
-  assert.equal(galleryHtml.includes('grid-cols-2'), true, 'Mobile uses 2-column grid');
-  assert.equal(galleryHtml.includes('sm:grid-cols-3'), true, 'Tablet/desktop uses 3-column grid');
+  assert.equal(galleryHtml.includes('snap-row'), true, 'Foto struk digeser ke samping');
   assert.equal(galleryHtml.includes('<span>Buka</span>'), false, 'Large Buka button must be removed');
   assert.equal(hubPageSrc.includes('RECEIPT_ZOOM_LEVELS = [1, 1.5, 2, 2.5, 3]'), true);
   assert.equal(payerDashSrc.includes('Struk Tagihan Asli'), true);
@@ -5629,7 +5634,7 @@ async function runCrossDeviceHubReceiptBridgeTests() {
   assert.equal(gallerySrc.includes('object-cover object-center'), true, 'Thumbnails must use center-cropped object-cover');
   assert.equal(gallerySrc.includes('object-contain'), false, 'Thumbnails must not shrink whole document with object-contain');
   assert.equal(gallerySrc.includes('blur-['), true, 'Thumbnails must apply strong UI blur overlay');
-  assert.equal(gallerySrc.includes('grid-cols-2 sm:grid-cols-3'), true);
+  assert.equal(gallerySrc.includes('<SnapRow'), true, 'Foto struk digeser ke samping');
   assert.equal(gallerySrc.includes('focus-visible:ring-2'), true);
   assert.equal(payerSrc.includes('<HubReceiptGallery'), true);
   assert.equal(memberPageSrc.includes('<HubReceiptGallery'), true);

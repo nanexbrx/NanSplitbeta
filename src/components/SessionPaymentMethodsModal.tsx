@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BankAccount, EWalletAccount, BillSession, SavedQrisAccount } from '../types';
 import { StorageService } from '../services/storage';
+import { Sheet } from './Sheet';
 
 interface SessionPaymentMethodsModalProps {
   isOpen: boolean;
@@ -243,8 +244,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-surface rounded-2xl w-full max-w-lg shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+    <Sheet label="Cara bayar tagihan ini" width="max-w-lg" className="flex flex-col overflow-hidden" onClose={onClose}>
         {/* Modal Header */}
         <div className="px-5 py-4 border-b flex items-center justify-between bg-raised shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -469,7 +469,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               >
                 Pilih Semua
               </button>
-              <span className="text-on-card">•</span>
+              <span className="text-muted">•</span>
               <button
                 type="button"
                 onClick={handleSelectOnlyDefault}
@@ -477,7 +477,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               >
                 Utama saja
               </button>
-              <span className="text-on-card">•</span>
+              <span className="text-muted">•</span>
               <button
                 type="button"
                 onClick={handleClearAll}
@@ -660,7 +660,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                 <button
                   type="button"
                   onClick={handleCopyPreview}
-                  className="text-xs text-on-card hover:text-white flex items-center gap-1 transition-colors"
+                  className="text-xs text-brand-ink flex items-center gap-1 transition-colors"
                 >
                   {copiedText ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
                   <span>{copiedText ? 'Tersalin' : 'Salin'}</span>
@@ -692,11 +692,10 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
             onClick={handleSave}
             className="px-5 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5"
           >
-            <CheckCircle2 className="w-4 h-4 text-on-card" />
+            <CheckCircle2 className="w-4 h-4 text-muted" />
             <span>Terapkan ({totalActive} Metode)</span>
           </button>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

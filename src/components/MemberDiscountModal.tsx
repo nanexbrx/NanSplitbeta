@@ -10,6 +10,7 @@ import {
 import { BillSession } from '../types';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { calculateReceiptBill, calculateSessionBill } from '../services/calculationEngine';
+import { Sheet } from './Sheet';
 
 type DiscountModalScope = 'all_bills' | 'per_receipt';
 
@@ -253,16 +254,9 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
   const currentCount = scope === 'all_bills' ? allBillsMembersCount : receiptMembersCount;
 
   return (
-    <div
-      id="member-discount-modal-overlay"
-      className="dialog-scrim fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="bg-surface rounded-3xl max-w-lg w-full shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+    <Sheet label="Diskon per orang" width="max-w-lg" className="flex flex-col overflow-hidden" onClose={onClose}>
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-line flex items-start justify-between gap-3 bg-gradient-to-b from-brand-soft to-white">
+        <div className="p-4 sm:p-5 border-b border-line flex items-start justify-between gap-3 ">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-brand text-white flex items-center justify-center shadow-black/20 shrink-0">
               <Tag className="w-5 h-5" />
@@ -586,7 +580,6 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 };

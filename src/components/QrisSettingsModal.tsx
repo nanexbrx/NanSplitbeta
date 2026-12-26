@@ -1,1334 +1,740 @@
-import React, { useState, useRef, useEffect } from 'react';
-import {
-  X,
-  QrCode,
-  Upload,
-  Camera,
-  CheckCircle2,
-  AlertCircle,
-  Trash2,
-  RefreshCw,
-  Building,
-  Wallet,
-  Plus,
-  Cloud,
-  Loader2,
-  Copy,
-  Check,
-  CreditCard,
-  Sparkles,
-  Tag,
-  Star,
-  Pencil,
-  Edit2,
-  Power,
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, Check, ChevronRight, ImageUp, Loader2, Plus, QrCode, RefreshCw, Trash2 } from 'lucide-react';
 import { inspectMerchantQris } from '../services/qrisEngine';
 import { decodeQrFromImage } from '../utils/qrDecoder';
-import { MerchantQrisInfo, BankAccount, EWalletAccount, SavedQrisAccount } from '../types';
+import { BankAccount, EWalletAccount, SavedQrisAccount } from '../types';
 import { StorageService } from '../services/storage';
-import { FirebaseService } from '../services/firebase';
 import { PaymentHubService } from '../services/paymentHubService';
+import { checkAccountNumber, checkQrisPayload, type PaymentCatalog } from '../utils/paymentCatalog';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
+import { SnapRow } from './SnapRow';
+import { Sheet } from './Sheet';
 
 interface QrisSettingsModalProps {
-  currentPayload: string;
-  onSavePayload: (payload: string, info: MerchantQrisInfo, account?: SavedQrisAccount) => void;
+  /** Halaman sendiri dari navigasi bawah, atau lembar kalau dibuka dari dalam tagihan */
+  variant: 'page' | 'sheet';
+  onCatalogChange: (before: PaymentCatalog, after: PaymentCatalog) => void;
   onClose: () => void;
 }
 
-const COMMON_BANKS = [
-  'BCA',
-  'Mandiri',
-  'BRI',
-  'BNI',
-  'Bank Jago',
-  'SeaBank',
-  'blu (BCA Digital)',
-  'Bank Permata',
-  'CIMB Niaga',
-  'BSI (Bank Syariah Indonesia)',
-  'Lainnya',
-];
+const BANKS = ['BCA', 'Mandiri', 'BRI', 'BNI', 'Bank Jago', 'SeaBank', 'blu (BCA Digital)', 'Bank Permata', 'CIMB Niaga', 'BSI (Bank Syariah Indonesia)'];
+const WALLETS = ['GoPay', 'OVO', 'DANA', 'ShopeePay', 'LinkAja', 'AstraPay'];
 
-const COMMON_EWALLETS = [
-  'GoPay',
-  'OVO',
-  'DANA',
-  'ShopeePay',
-  'LinkAja',
-  'AstraPay',
-  'Lainnya',
-];
+const inputClass =
+  'w-full min-h-12 px-4 bg-surface border border-line rounded-2xl text-base text-ink placeholder:text-muted focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand';
+const saveClass =
+  'w-full min-h-13 px-4 rounded-full bg-brand hover:bg-card text-white text-base font-semibold disabled:opacity-60';
+const deleteClass =
+  'w-full min-h-12 px-4 rounded-full text-danger hover:bg-danger-soft text-base font-medium flex items-center justify-center gap-2';
 
-export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
-  currentPayload,
-  onSavePayload,
-  onClose,
-}) => {
-  const [activeTab, setActiveTab] = useState<'bank_wallet' | 'qris'>('qris');
+const readCatalog = (): PaymentCatalog => ({
+  qris: StorageService.getQrisCatalog(),
+  banks: StorageService.getBankAccounts(),
+  wallets: StorageService.getEWallets(),
+});
 
-  // Bank & E-Wallet state
-  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
-  const [eWallets, setEWallets] = useState<EWalletAccount[]>([]);
+interface QrisDraft {
+  name: string;
+  payload: string;
+  isDefault: boolean;
+  isActive: boolean;
+}
 
-  // New Bank form inputs
-  const [newBankName, setNewBankName] = useState('BCA');
-  const [customBankName, setCustomBankName] = useState('');
-  const [newBankNumber, setNewBankNumber] = useState('');
-  const [newBankHolder, setNewBankHolder] = useState('');
+interface AccountDraft {
+  provider: string;
+  number: string;
+  holder: string;
+}
 
-  // New E-Wallet form inputs
-  const [newWalletType, setNewWalletType] = useState('GoPay');
-  const [customWalletType, setCustomWalletType] = useState('');
-  const [newWalletNumber, setNewWalletNumber] = useState('');
-  const [newWalletHolder, setNewWalletHolder] = useState('');
-  const [bankError, setBankError] = useState<string | null>(null);
-  const [walletError, setWalletError] = useState<string | null>(null);
+type Editing =
+  | { kind: 'qris'; item: SavedQrisAccount | null }
+  | { kind: 'bank'; item: BankAccount | null }
+  | { kind: 'wallet'; item: EWalletAccount | null };
 
-  // Multi-QRIS state
-  const [qrisAccounts, setQrisAccounts] = useState<SavedQrisAccount[]>([]);
-  const [isAddingQris, setIsAddingQris] = useState(false);
-  const [newQrisName, setNewQrisName] = useState('');
-  const [newQrisPayload, setNewQrisPayload] = useState('');
-  const [newQrisInspection, setNewQrisInspection] = useState<MerchantQrisInfo | null>(null);
-  const [newQrisIsDefault, setNewQrisIsDefault] = useState(false);
-  const [newQrisError, setNewQrisError] = useState<string | null>(null);
+type SyncState = 'idle' | 'saving' | 'saved' | 'local' | 'failed';
 
-  // Inline edit state (supports editing name, QRIS image, and EMVCo payload/details)
-  const [editingQrisId, setEditingQrisId] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState('');
-  const [editingPayload, setEditingPayload] = useState('');
-  const [editingInspection, setEditingInspection] = useState<MerchantQrisInfo | null>(null);
-  const [editingError, setEditingError] = useState<string | null>(null);
-  const [isDecodingEdit, setIsDecodingEdit] = useState(false);
+const ErrorText: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <p role="alert" className="shake text-sm text-danger bg-danger-soft rounded-2xl px-4 py-3">
+    {children}
+  </p>
+);
 
-  const [isDecoding, setIsDecoding] = useState(false);
-  const [decodeError, setDecodeError] = useState<string | null>(null);
+const SwitchRow: React.FC<{
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}> = ({ label, hint, checked, disabled, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className="w-full min-h-14 px-4 py-2.5 text-left flex items-center justify-between gap-4 cursor-pointer disabled:cursor-default"
+  >
+    <span className="min-w-0">
+      <span className="block text-base text-ink">{label}</span>
+      {hint && <span className="block text-sm text-muted">{hint}</span>}
+    </span>
+    <span className="switch" data-on={checked} data-disabled={disabled || undefined} aria-hidden="true" />
+  </button>
+);
 
-  // Cloud Save state
-  const [isSavingCloud, setIsSavingCloud] = useState(false);
-  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
-  const [saveFeedbackIsWarning, setSaveFeedbackIsWarning] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const editFileInputRef = useRef<HTMLInputElement>(null);
-  const editCameraInputRef = useRef<HTMLInputElement>(null);
-
-  const showTimedFeedback = (msg: string, isWarning = false, durationMs = 3200) => {
-    setSaveFeedback(msg);
-    setSaveFeedbackIsWarning(isWarning);
-    setTimeout(() => {
-      setSaveFeedback((prev) => (prev === msg ? null : prev));
-    }, durationMs);
-  };
-
-  const refreshLocalCatalogState = () => {
-    setBankAccounts(StorageService.getBankAccounts());
-    setEWallets(StorageService.getEWallets());
-    const catalog = StorageService.getQrisCatalog();
-    setQrisAccounts(catalog);
-    if (catalog.length === 0) {
-      setIsAddingQris(true);
-    }
-  };
-
-  // Load accounts on mount, sync latest from cloud, and listen to real-time updates across devices
+const QrisForm: React.FC<{
+  item: SavedQrisAccount | null;
+  initial: QrisDraft;
+  others: SavedQrisAccount[];
+  onDraft: (draft: QrisDraft) => void;
+  onSave: (draft: QrisDraft) => string | null;
+  onDelete: () => void;
+}> = ({ item, initial, others, onDraft, onSave, onDelete }) => {
+  const [draft, setDraft] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [isReading, setIsReading] = useState(false);
+  const [showPaste, setShowPaste] = useState(false);
+  const galleryRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const aliveRef = useRef(true);
   useEffect(() => {
-    refreshLocalCatalogState();
-
-    const handleSettingsUpdate = () => {
-      refreshLocalCatalogState();
-    };
-    window.addEventListener('nansplit:settings-updated', handleSettingsUpdate);
-
-    if (StorageService.getActiveGoogleUid()) {
-      setIsRefreshingCloud(true);
-      StorageService.syncSettingsFromCloud()
-        .then(() => {
-          refreshLocalCatalogState();
-        })
-        .catch(() => {})
-        .finally(() => setIsRefreshingCloud(false));
-    }
-
+    aliveRef.current = true;
     return () => {
-      window.removeEventListener('nansplit:settings-updated', handleSettingsUpdate);
+      aliveRef.current = false;
     };
   }, []);
 
-  const syncAfterMutation = async (successMessage: string) => {
-    const syncRes = await StorageService.syncUserSettingsToCloud({ immediate: true });
+  const change = (patch: Partial<QrisDraft>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    onDraft(next);
+    setError(null);
+  };
+  const info = draft.payload.trim() ? inspectMerchantQris(draft.payload.trim()) : null;
+  const payloadError = info ? checkQrisPayload(draft.payload) : null;
+
+  const setPayload = (payload: string) => {
+    const problem = checkQrisPayload(payload);
+    const merchant = problem ? '' : inspectMerchantQris(payload.trim()).merchantName;
+    change({ payload, name: draft.name.trim() ? draft.name : merchant });
+  };
+  const readImage = async (file: File | undefined) => {
+    if (!file) return;
+    setIsReading(true);
+    setError(null);
+    try {
+      const payload = await decodeQrFromImage(file);
+      if (!aliveRef.current) return;
+      const problem = payload ? checkQrisPayload(payload) : 'QR tidak terbaca. Coba gambar yang lebih jelas.';
+      if (problem) setError(problem);
+      else setPayload(payload!);
+    } catch {
+      if (aliveRef.current) setError('Gambar tidak bisa dibuka. Coba gambar lain.');
+    } finally {
+      if (aliveRef.current) setIsReading(false);
+    }
+  };
+  const save = () => {
+    const same = others.find((q) => q.payload === draft.payload.trim());
+    const problem = !draft.payload.trim()
+      ? 'Masukkan gambar QRIS dulu.'
+      : payloadError || (same ? `QRIS ini sudah ada, namanya "${same.name}".` : onSave(draft));
+    if (problem) setError(problem);
+  };
+  const hasValid = Boolean(info && !payloadError);
+  const soleActive = !others.some((q) => q.isActive !== false);
+
+  return (
+    <>
+      <h2 className="text-xl font-semibold text-ink">{item ? 'Atur QRIS' : 'Tambah QRIS'}</h2>
+      {[galleryRef, cameraRef].map((ref, i) => (
+        <input
+          key={i}
+          ref={ref}
+          type="file"
+          accept="image/*"
+          capture={i === 1 ? 'environment' : undefined}
+          className="hidden"
+          aria-label={i === 1 ? 'Foto QRIS' : 'Gambar QRIS'}
+          onChange={(e) => {
+            void readImage(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+      ))}
+
+      {hasValid && (
+        <div className="rise-in flex items-center gap-3 bg-brand-soft rounded-2xl p-4">
+          <span className="w-10 h-10 rounded-full bg-brand text-white flex items-center justify-center shrink-0">
+            <Check className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-base font-semibold text-ink truncate">{info!.merchantName}</div>
+            <div className="text-sm text-muted truncate">{info!.merchantCity}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          disabled={isReading}
+          onClick={() => galleryRef.current?.click()}
+          className="min-h-13 px-3 rounded-2xl bg-raised hover:bg-raised-2 text-ink text-base font-medium flex items-center justify-center gap-2"
+        >
+          {isReading ? <Loader2 className="w-5 h-5 animate-spin" /> : <ImageUp className="w-5 h-5" />}
+          <span>{hasValid ? 'Ganti gambar' : 'Pilih gambar'}</span>
+        </button>
+        <button
+          type="button"
+          disabled={isReading}
+          onClick={() => cameraRef.current?.click()}
+          className="min-h-13 px-3 rounded-2xl bg-raised hover:bg-raised-2 text-ink text-base font-medium flex items-center justify-center gap-2"
+        >
+          <Camera className="w-5 h-5" />
+          <span>Foto</span>
+        </button>
+      </div>
+
+      {showPaste ? (
+        <label className="block space-y-1.5">
+          <span className="text-sm text-ink-soft">Kode QRIS</span>
+          <textarea
+            rows={3}
+            value={draft.payload}
+            onChange={(e) => setPayload(e.target.value)}
+            placeholder="00020101..."
+            className={`${inputClass} py-3 break-all`}
+          />
+          {payloadError && <span className="block text-sm text-danger">{payloadError}</span>}
+        </label>
+      ) : (
+        !hasValid && (
+          <button type="button" onClick={() => setShowPaste(true)} className="text-sm text-brand-ink font-medium">
+            Tempel kodenya saja
+          </button>
+        )
+      )}
+
+      <label className="block space-y-1.5">
+        <span className="text-sm text-ink-soft">Nama QRIS</span>
+        <input
+          type="text"
+          value={draft.name}
+          maxLength={40}
+          onChange={(e) => change({ name: e.target.value })}
+          placeholder="Contoh: BCA pribadi"
+          className={inputClass}
+        />
+      </label>
+
+      <div className="rounded-2xl bg-base divide-y divide-line overflow-hidden">
+        <SwitchRow
+          label="Jadikan utama"
+          hint={item?.isDefault ? 'Untuk mengganti, pilih QRIS lain.' : 'Dipakai otomatis di tagihan baru.'}
+          checked={draft.isActive && (draft.isDefault || soleActive)}
+          disabled={!draft.isActive || soleActive || Boolean(item?.isDefault)}
+          onChange={(isDefault) => change({ isDefault })}
+        />
+        {item && (
+          <SwitchRow
+            label="Aktif"
+            hint="Kalau mati, temanmu tidak melihat QRIS ini."
+            checked={draft.isActive}
+            onChange={(isActive) => change({ isActive })}
+          />
+        )}
+      </div>
+
+      {error && <ErrorText key={error}>{error}</ErrorText>}
+      <div className="space-y-1">
+        <button type="button" onClick={save} disabled={isReading} className={saveClass}>
+          Simpan
+        </button>
+        {item && (
+          <button type="button" onClick={onDelete} className={deleteClass}>
+            <Trash2 className="w-5 h-5" />
+            <span>Hapus QRIS</span>
+          </button>
+        )}
+      </div>
+    </>
+  );
+};
+
+const AccountForm: React.FC<{
+  kind: 'bank' | 'wallet';
+  isNew: boolean;
+  initial: AccountDraft;
+  onDraft: (draft: AccountDraft) => void;
+  onSave: (draft: AccountDraft) => string | null;
+  onDelete: () => void;
+}> = ({ kind, isNew, initial, onDraft, onSave, onDelete }) => {
+  const options = kind === 'bank' ? BANKS : WALLETS;
+  const [draft, setDraft] = useState(initial);
+  const [custom, setCustom] = useState(Boolean(initial.provider) && !options.includes(initial.provider));
+  const [error, setError] = useState<string | null>(null);
+  const isBank = kind === 'bank';
+
+  const change = (patch: Partial<AccountDraft>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    onDraft(next);
+    setError(null);
+  };
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    const number = checkAccountNumber(draft.number);
+    const problem = !draft.provider.trim()
+      ? isBank
+        ? 'Pilih banknya dulu.'
+        : 'Pilih e-wallet dulu.'
+      : number.error ||
+        (!draft.holder.trim()
+          ? 'Isi nama pemiliknya.'
+          : onSave({ provider: draft.provider.trim(), number: number.value, holder: draft.holder.trim() }));
+    if (problem) setError(problem);
+  };
+  const chip = (on: boolean) =>
+    `min-h-11 px-4 rounded-full text-sm font-medium cursor-pointer ${
+      on ? 'bg-ink text-white' : 'bg-raised hover:bg-raised-2 text-ink-soft'
+    }`;
+
+  return (
+    <form onSubmit={save} noValidate className="space-y-5">
+      <h2 className="text-xl font-semibold text-ink">
+        {isNew ? 'Tambah' : 'Ubah'} {isBank ? 'rekening bank' : 'e-wallet'}
+      </h2>
+      <div role="group" aria-label={isBank ? 'Bank' : 'E-wallet'} className="flex flex-wrap gap-2">
+        {options.map((name) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={!custom && draft.provider === name}
+            onClick={() => {
+              setCustom(false);
+              change({ provider: name });
+            }}
+            className={chip(!custom && draft.provider === name)}
+          >
+            {name.replace(/ \(.*\)/, '')}
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-pressed={custom}
+          onClick={() => {
+            if (!custom) change({ provider: '' });
+            setCustom(true);
+          }}
+          className={chip(custom)}
+        >
+          Lainnya
+        </button>
+      </div>
+      {custom && (
+        <label className="block space-y-1.5">
+          <span className="text-sm text-ink-soft">{isBank ? 'Nama bank' : 'Nama e-wallet'}</span>
+          <input
+            type="text"
+            autoFocus
+            value={draft.provider}
+            maxLength={40}
+            onChange={(e) => change({ provider: e.target.value })}
+            className={inputClass}
+          />
+        </label>
+      )}
+      <label className="block space-y-1.5">
+        <span className="text-sm text-ink-soft">{isBank ? 'Nomor rekening' : 'Nomor HP'}</span>
+        <input
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={draft.number}
+          maxLength={30}
+          onChange={(e) => change({ number: e.target.value })}
+          placeholder={isBank ? '1234567890' : '081234567890'}
+          className={inputClass}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-sm text-ink-soft">Atas nama</span>
+        <input
+          type="text"
+          autoComplete="name"
+          value={draft.holder}
+          maxLength={60}
+          onChange={(e) => change({ holder: e.target.value })}
+          className={inputClass}
+        />
+      </label>
+      {error && <ErrorText key={error}>{error}</ErrorText>}
+      <div className="space-y-1">
+        <button type="submit" className={saveClass}>
+          Simpan
+        </button>
+        {!isNew && (
+          <button type="button" onClick={onDelete} className={deleteClass}>
+            <Trash2 className="w-5 h-5" />
+            <span>Hapus</span>
+          </button>
+        )}
+      </div>
+    </form>
+  );
+};
+
+export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({ variant, onCatalogChange, onClose }) => {
+  const [catalog, setCatalog] = useState<PaymentCatalog>(readCatalog);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isLoading, setIsLoading] = useState(() => Boolean(StorageService.getActiveGoogleUid()));
+  const [sync, setSync] = useState<SyncState>(() => (StorageService.getActiveGoogleUid() ? 'saved' : 'local'));
+  const syncRun = useRef(0);
+  // Isian yang belum disimpan tetap ada kalau lembarnya tertutup tidak sengaja
+  const draftsRef = useRef<{ qris?: QrisDraft; bank?: AccountDraft; wallet?: AccountDraft }>({});
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => alive && setCatalog(readCatalog());
+    window.addEventListener('nansplit:settings-updated', refresh);
+    if (StorageService.getActiveGoogleUid()) {
+      StorageService.syncSettingsFromCloud()
+        .then(refresh)
+        .catch(() => {})
+        .finally(() => alive && setIsLoading(false));
+    }
+    return () => {
+      alive = false;
+      window.removeEventListener('nansplit:settings-updated', refresh);
+    };
+  }, []);
+
+  const pushToCloud = async () => {
+    const run = ++syncRun.current;
+    setSync('saving');
     void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-    if (syncRes.synced) {
-      const user = FirebaseService.getCurrentUser();
-      const emailSuffix = user?.email ? ` • tersinkron ke ${user.email}` : ' • tersinkron ke Google Cloud';
-      showTimedFeedback(`${successMessage}${emailSuffix}`, false);
-    } else if (syncRes.reason === 'not_logged_in') {
-      showTimedFeedback(
-        `${successMessage} (Tersimpan lokal; masuk akun Google agar tersinkron lintas perangkat).`,
-        true,
-        4500
-      );
-    } else {
-      showTimedFeedback(
-        `${successMessage} (Gagal kirim ke cloud: ${syncRes.error || 'periksa koneksi'}).`,
-        true,
-        4500
-      );
-    }
+    const result = await StorageService.syncUserSettingsToCloud({ immediate: true }).catch(() => null);
+    if (run !== syncRun.current) return;
+    setSync(result?.synced ? 'saved' : result?.reason === 'not_logged_in' ? 'local' : 'failed');
   };
 
-  const handlePayloadInput = (text: string) => {
-    setNewQrisPayload(text);
-    setDecodeError(null);
-    setNewQrisError(null);
-    if (text.trim()) {
-      const info = inspectMerchantQris(text.trim());
-      setNewQrisInspection(info);
-      if (!newQrisName.trim() && info.merchantName) {
-        setNewQrisName(`QRIS ${info.merchantName}`);
-      }
-    } else {
-      setNewQrisInspection(null);
-    }
+  /** Semua perubahan lewat sini: simpan, kabari tagihan yang terbuka, lalu kirim ke akun. */
+  const commit = (mutate: () => void) => {
+    const before = readCatalog();
+    mutate();
+    const after = readCatalog();
+    setCatalog(after);
+    onCatalogChange(before, after);
+    void pushToCloud();
+  };
+  const finish = () => {
+    if (editing && !editing.item) delete draftsRef.current[editing.kind];
+    setEditing(null);
+    setConfirmDelete(false);
   };
 
-  const handleImageSelected = async (file: File) => {
-    try {
-      setIsDecoding(true);
-      setDecodeError(null);
-      setNewQrisError(null);
-      const decodedString = await decodeQrFromImage(file);
-
-      if (!decodedString) {
-        throw new Error('Tidak ada kode QR yang terdeteksi di gambar ini. Pastikan gambar QRIS jelas dan terang.');
-      }
-
-      handlePayloadInput(decodedString);
-    } catch (err: any) {
-      setDecodeError(err?.message || 'Gagal memindai gambar QRIS.');
-    } finally {
-      setIsDecoding(false);
-    }
-  };
-
-  const handleEditPayloadInput = (text: string) => {
-    setEditingPayload(text);
-    setEditingError(null);
-    if (text.trim()) {
-      setEditingInspection(inspectMerchantQris(text.trim()));
-    } else {
-      setEditingInspection(null);
-    }
-  };
-
-  const handleEditImageSelected = async (file: File) => {
-    try {
-      setIsDecodingEdit(true);
-      setEditingError(null);
-      const decodedString = await decodeQrFromImage(file);
-      if (!decodedString) {
-        throw new Error('Tidak ada kode QR terdeteksi di gambar baru.');
-      }
-      handleEditPayloadInput(decodedString);
-    } catch (err: any) {
-      setEditingError(err?.message || 'Gagal memindai gambar QRIS baru.');
-    } finally {
-      setIsDecodingEdit(false);
-    }
-  };
-
-  // Add QRIS Account
-  const handleSaveNewQris = async (andClose: boolean = false) => {
-    const trimmedPayload = newQrisPayload.trim();
-    const trimmedName = newQrisName.trim();
-
-    if (!trimmedPayload) {
-      setNewQrisError('Harap upload gambar QRIS atau masukkan teks payload QRIS.');
-      return;
-    }
-
-    const info = inspectMerchantQris(trimmedPayload);
-    const finalName = trimmedName || info.merchantName || `QRIS #${qrisAccounts.length + 1}`;
-
-    const newAcc = StorageService.addQrisAccount({
-      name: finalName,
-      payload: trimmedPayload,
+  const saveQris = (item: SavedQrisAccount | null, draft: QrisDraft): string | null => {
+    const payload = draft.payload.trim();
+    const info = inspectMerchantQris(payload);
+    const data = {
+      name: draft.name.trim() || info.merchantName || 'QRIS',
+      payload,
       merchantName: info.merchantName || 'Merchant',
       merchantCity: info.merchantCity,
-      isDefault: newQrisIsDefault || qrisAccounts.filter((q) => q.isActive !== false).length === 0,
-      isActive: true,
-    });
-
-    const updated = StorageService.getQrisCatalog();
-    setQrisAccounts(updated);
-
-    // Always update parent with the newly saved QRIS
-    onSavePayload(newAcc.payload, info, newAcc);
-
-    // Reset form
-    setNewQrisPayload('');
-    setNewQrisName('');
-    setNewQrisInspection(null);
-    setNewQrisIsDefault(false);
-    setIsAddingQris(false);
-    setNewQrisError(null);
-
-    if (andClose) {
-      void syncAfterMutation(`✓ QRIS "${finalName}" disimpan`);
-      onClose();
-      return;
-    }
-
-    await syncAfterMutation(`✓ QRIS "${finalName}" berhasil disimpan`);
-  };
-
-  // Set Default QRIS
-  const handleSetDefault = async (id: string) => {
-    StorageService.setDefaultQrisAccount(id);
-    const updated = StorageService.getQrisCatalog();
-    setQrisAccounts(updated);
-    const def = updated.find((a) => a.id === id);
-    if (def) {
-      onSavePayload(def.payload, inspectMerchantQris(def.payload), def);
-      await syncAfterMutation(`✓ "${def.name}" dijadikan QRIS Utama`);
-    }
-  };
-
-  // Activate / Deactivate QRIS
-  const handleToggleActive = async (account: SavedQrisAccount) => {
-    const currentlyActive = account.isActive !== false;
-    const nextActive = !currentlyActive;
-    StorageService.toggleQrisAccountActive(account.id, nextActive);
-    const updated = StorageService.getQrisCatalog();
-    setQrisAccounts(updated);
-    const def = StorageService.getDefaultQrisAccount();
-    if (def) {
-      onSavePayload(def.payload, inspectMerchantQris(def.payload), def);
-    }
-    await syncAfterMutation(
-      nextActive ? `✓ QRIS "${account.name}" diaktifkan` : `QRIS "${account.name}" dinonaktifkan`
-    );
-  };
-
-  // Delete QRIS (tombstoned so deletions propagate across devices)
-  const handleDeleteQris = async (id: string) => {
-    const target = qrisAccounts.find((a) => a.id === id);
-    StorageService.deleteQrisAccount(id);
-    const updated = StorageService.getQrisCatalog();
-    setQrisAccounts(updated);
-    if (updated.length === 0) {
-      setIsAddingQris(true);
-    }
-    const def = StorageService.getDefaultQrisAccount();
-    if (def) {
-      onSavePayload(def.payload, inspectMerchantQris(def.payload), def);
-    }
-    if (target) {
-      await syncAfterMutation(`QRIS "${target.name}" telah dihapus`);
-    }
-  };
-
-  // Start editing QRIS (name + image/payload)
-  const handleStartEditName = (account: SavedQrisAccount) => {
-    setEditingQrisId(account.id);
-    setEditingName(account.name);
-    setEditingPayload(account.payload);
-    setEditingInspection(inspectMerchantQris(account.payload));
-    setEditingError(null);
-  };
-
-  // Save edited QRIS (name, image/payload, merchant details)
-  const handleSaveEditName = async (id: string) => {
-    const nextName = editingName.trim();
-    const nextPayload = editingPayload.trim();
-    if (!nextName) {
-      setEditingError('Nama QRIS tidak boleh kosong.');
-      return;
-    }
-    if (!nextPayload) {
-      setEditingError('Payload QRIS tidak boleh kosong.');
-      return;
-    }
-    const info = inspectMerchantQris(nextPayload);
-    const updatedAcc = StorageService.updateQrisAccount(id, {
-      name: nextName,
-      payload: nextPayload,
-      merchantName: info.merchantName || 'Merchant',
-      merchantCity: info.merchantCity,
-    });
-    const updatedList = StorageService.getQrisCatalog();
-    setQrisAccounts(updatedList);
-    setEditingQrisId(null);
-    setEditingError(null);
-    if (updatedAcc && (updatedAcc.isDefault || updatedAcc.isActive !== false)) {
-      const def = StorageService.getDefaultQrisAccount();
-      if (def) {
-        onSavePayload(def.payload, inspectMerchantQris(def.payload), def);
-      }
-    }
-    await syncAfterMutation(`✓ Perubahan QRIS "${nextName}" disimpan`);
-  };
-
-  // Add Bank Account
-  const handleAddBank = () => {
-    const finalBankName = newBankName === 'Lainnya' ? customBankName.trim() : newBankName;
-    if (!finalBankName || !newBankNumber.trim() || !newBankHolder.trim()) {
-      setBankError('Lengkapi nama bank, nomor rekening, dan nama pemilik rekening.');
-      return;
-    }
-    setBankError(null);
-
-    const newAcc: BankAccount = {
-      id: `bank_${Date.now()}`,
-      bankName: finalBankName,
-      accountNumber: newBankNumber.trim(),
-      accountHolder: newBankHolder.trim(),
-      isDefault: bankAccounts.length === 0,
     };
-
-    const updated = [...bankAccounts, newAcc];
-    setBankAccounts(updated);
-    StorageService.saveBankAccounts(updated);
-    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-    setNewBankNumber('');
-    setNewBankHolder('');
-    setCustomBankName('');
-  };
-
-  const handleDeleteBank = (id: string) => {
-    const updated = bankAccounts.filter((b) => b.id !== id);
-    setBankAccounts(updated);
-    StorageService.saveBankAccounts(updated);
-    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-  };
-
-  // Add E-Wallet
-  const handleAddEWallet = () => {
-    const finalWalletName = newWalletType === 'Lainnya' ? customWalletType.trim() : newWalletType;
-    if (!finalWalletName || !newWalletNumber.trim() || !newWalletHolder.trim()) {
-      setWalletError('Lengkapi jenis e-wallet, nomor akun/HP, dan nama pemilik akun.');
-      return;
+    if (item && !StorageService.getQrisCatalog().some((q) => q.id === item.id)) {
+      return 'QRIS ini sudah dihapus di perangkat lain.';
     }
-    setWalletError(null);
-
-    const newWallet: EWalletAccount = {
-      id: `wallet_${Date.now()}`,
-      walletType: finalWalletName,
-      accountNumber: newWalletNumber.trim(),
-      accountHolder: newWalletHolder.trim(),
-    };
-
-    const updated = [...eWallets, newWallet];
-    setEWallets(updated);
-    StorageService.saveEWallets(updated);
-    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-    setNewWalletNumber('');
-    setNewWalletHolder('');
-    setCustomWalletType('');
-  };
-
-  const handleDeleteEWallet = (id: string) => {
-    const updated = eWallets.filter((w) => w.id !== id);
-    setEWallets(updated);
-    StorageService.saveEWallets(updated);
-    void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-  };
-
-  // Save everything to local & Cloud
-  const handleSaveToCloud = async () => {
-    setIsSavingCloud(true);
-    setSaveFeedback(null);
-    try {
-      // Auto-commit pending QRIS from form if user pasted or uploaded without clicking add first
-      if (newQrisPayload.trim()) {
-        const trimmedPayload = newQrisPayload.trim();
-        const info = inspectMerchantQris(trimmedPayload);
-        const finalName = newQrisName.trim() || info.merchantName || `QRIS #${qrisAccounts.length + 1}`;
-        const newAcc = StorageService.addQrisAccount({
-          name: finalName,
-          payload: trimmedPayload,
-          merchantName: info.merchantName || 'Merchant',
-          merchantCity: info.merchantCity,
-          isDefault: newQrisIsDefault || qrisAccounts.filter((q) => q.isActive !== false).length === 0,
-          isActive: true,
+    commit(() => {
+      if (item) {
+        StorageService.updateQrisAccount(item.id, {
+          ...data,
+          isActive: draft.isActive,
+          isDefault: draft.isActive && draft.isDefault,
         });
-        setQrisAccounts(StorageService.getQrisCatalog());
-        onSavePayload(newAcc.payload, info, newAcc);
-        setNewQrisPayload('');
-        setNewQrisName('');
-        setNewQrisInspection(null);
-        setIsAddingQris(false);
+      } else {
+        const isFirst = !StorageService.getDefaultQrisAccount();
+        StorageService.addQrisAccount({ ...data, isDefault: draft.isDefault || isFirst, isActive: true });
       }
+    });
+    finish();
+    return null;
+  };
 
-      StorageService.saveBankAccounts(bankAccounts);
-      StorageService.saveEWallets(eWallets);
-
-      const syncRes = await StorageService.syncUserSettingsToCloud({ immediate: true });
-      void PaymentHubService.syncOwnerPaymentCatalogToActiveHubs().catch(() => {});
-
-      if (syncRes.synced) {
-        const user = FirebaseService.getCurrentUser();
-        const accountNote = user?.email ? ` (${user.email})` : '';
-        showTimedFeedback(`✓ Tersimpan di Google Cloud${accountNote}!`, false);
-      } else if (syncRes.reason === 'not_logged_in') {
-        showTimedFeedback(
-          'Tersimpan lokal di perangkat ini. Masuk akun Google agar sinkron ke perangkat lain.',
-          true,
-          4500
+  const saveAccount = (kind: 'bank' | 'wallet', id: string | null, draft: AccountDraft): string | null => {
+    const { banks, wallets } = readCatalog();
+    const list = kind === 'bank' ? banks : wallets;
+    const nameOf = (x: BankAccount | EWalletAccount) => ('bankName' in x ? x.bankName : x.walletType);
+    if (list.some((x) => x.id !== id && x.accountNumber === draft.number && nameOf(x) === draft.provider)) {
+      return 'Nomor ini sudah ada di daftar.';
+    }
+    if (id && !list.some((x) => x.id === id)) return 'Rekening ini sudah dihapus di perangkat lain.';
+    const base = { accountNumber: draft.number, accountHolder: draft.holder };
+    const newId = `${kind}_${Date.now()}`;
+    commit(() => {
+      if (kind === 'bank') {
+        StorageService.saveBankAccounts(
+          id
+            ? banks.map((b) => (b.id === id ? { ...b, ...base, bankName: draft.provider } : b))
+            : [...banks, { id: newId, ...base, bankName: draft.provider, isDefault: banks.length === 0 }]
         );
       } else {
-        showTimedFeedback(
-          syncRes.error || 'Gagal menyimpan ke Google Cloud. Periksa koneksi internet.',
-          true,
-          4500
+        StorageService.saveEWallets(
+          id
+            ? wallets.map((w) => (w.id === id ? { ...w, ...base, walletType: draft.provider } : w))
+            : [...wallets, { id: newId, ...base, walletType: draft.provider }]
         );
       }
-    } catch (e) {
-      console.error('Save to cloud error:', e);
-      showTimedFeedback('Gagal menyimpan ke cloud', true);
-    } finally {
-      setIsSavingCloud(false);
-    }
+    });
+    finish();
+    return null;
   };
 
-  const handleManualPullFromCloud = async () => {
-    if (!StorageService.getActiveGoogleUid() || isRefreshingCloud) return;
-    setIsRefreshingCloud(true);
-    try {
-      await StorageService.syncSettingsFromCloud();
-      refreshLocalCatalogState();
-      showTimedFeedback('✓ Katalog QRIS disinkronkan dari Google Cloud!', false);
-    } catch {
-      showTimedFeedback('Gagal mengambil pembaruan QRIS dari Google Cloud.', true);
-    } finally {
-      setIsRefreshingCloud(false);
-    }
+  const deleteCurrent = () => {
+    const target = editing;
+    if (!target?.item) return;
+    const { id } = target.item;
+    commit(() => {
+      if (target.kind === 'qris') StorageService.deleteQrisAccount(id);
+      else if (target.kind === 'bank') StorageService.saveBankAccounts(StorageService.getBankAccounts().filter((b) => b.id !== id));
+      else StorageService.saveEWallets(StorageService.getEWallets().filter((w) => w.id !== id));
+    });
+    finish();
+  };
+
+  const { qris, banks, wallets } = catalog;
+  const isEmpty = qris.length + banks.length + wallets.length === 0;
+  const sortedQris = [...qris].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || Number(b.isActive !== false) - Number(a.isActive !== false));
+
+  const syncText: Record<SyncState, string> = {
+    idle: '',
+    saving: 'Menyimpan...',
+    saved: 'Tersimpan di akun Google',
+    local: 'Tersimpan di perangkat ini',
+    failed: 'Belum terkirim ke akun Google',
+  };
+
+  const sectionHead = (title: string, kind: Editing['kind'], count: number) => (
+    <div className="flex items-center justify-between gap-3">
+      <h2 className="text-lg font-semibold text-ink">{title}</h2>
+      {count > 0 && (
+        <button
+          type="button"
+          onClick={() => setEditing({ kind, item: null })}
+          aria-label={`Tambah ${title}`}
+          className="min-h-11 px-3 -mr-3 rounded-full text-brand-ink hover:bg-brand-soft text-sm font-semibold flex items-center gap-1"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Tambah</span>
+        </button>
+      )}
+    </div>
+  );
+  const addRow = (text: string, kind: Editing['kind']) => (
+    <button
+      type="button"
+      onClick={() => setEditing({ kind, item: null })}
+      className="w-full min-h-16 px-4 rounded-3xl border border-dashed border-brand-line text-brand-ink text-base font-medium flex items-center justify-center gap-2 hover:bg-brand-soft"
+    >
+      <Plus className="w-5 h-5" />
+      <span>{text}</span>
+    </button>
+  );
+  const accountList = (kind: 'bank' | 'wallet', list: (BankAccount | EWalletAccount)[]) => (
+    <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
+      {list.map((x) => {
+        const provider = 'bankName' in x ? x.bankName : x.walletType;
+        return (
+          <button
+            key={x.id}
+            type="button"
+            onClick={() => setEditing({ kind, item: x } as Editing)}
+            className="w-full min-h-18 px-4 py-3 text-left flex items-center gap-3 cursor-pointer"
+          >
+            <span className="w-24 shrink-0 flex">
+              <PaymentMethodLogo name={provider} category={kind === 'bank' ? 'bank' : 'ewallet'} />
+            </span>
+            <span className="flex-1 min-w-0">
+              <span className="block text-base font-medium text-ink truncate">{x.accountNumber}</span>
+              <span className="block text-sm text-muted truncate">{x.accountHolder}</span>
+            </span>
+            <ChevronRight className="w-5 h-5 text-muted shrink-0" aria-hidden="true" />
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const content = (
+    <>
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Rekening</h1>
+        <div className="mt-1 min-h-6 text-sm text-muted flex items-center gap-2" role="status">
+          <span>{syncText[sync]}</span>
+          {sync === 'failed' && (
+            <button
+              type="button"
+              onClick={() => void pushToCloud()}
+              className="min-h-0 text-brand-ink font-semibold inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Coba lagi
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isEmpty && isLoading ? (
+        <div className="space-y-3" role="status">
+          <span className="sr-only">Memuat rekening...</span>
+          <div className="skeleton h-40 rounded-3xl" />
+          <div className="skeleton h-18 rounded-3xl" />
+          <div className="skeleton h-18 rounded-3xl" />
+        </div>
+      ) : (
+        <>
+          <section className="space-y-3">
+            {sectionHead('QRIS', 'qris', qris.length)}
+            {qris.length === 0 ? (
+              addRow('Tambah QRIS', 'qris')
+            ) : (
+              <SnapRow label="Daftar QRIS">
+                {sortedQris.map((q) => {
+                  const isOff = q.isActive === false;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setEditing({ kind: 'qris', item: q })}
+                      className={`w-full h-40 p-5 rounded-3xl flex flex-col items-start justify-between text-left cursor-pointer ${
+                        isOff ? 'qris-card bg-raised text-ink-soft' : 'qris-card bg-card text-white'
+                      }`}
+                    >
+                      <span className="w-full flex items-start justify-between gap-3">
+                        <QrCode className="w-8 h-8 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        {(isOff || q.isDefault) && (
+                          <span className={`text-sm font-medium ${isOff ? 'text-muted' : 'text-on-card'}`}>
+                            {isOff ? 'Mati' : 'Utama'}
+                          </span>
+                        )}
+                      </span>
+                      <span className="w-full min-w-0">
+                        <span className="block text-lg font-semibold truncate">{q.name}</span>
+                        <span className={`block text-sm truncate ${isOff ? 'text-muted' : 'text-on-card'}`}>
+                          {q.merchantName}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </SnapRow>
+            )}
+          </section>
+          <section className="space-y-3">
+            {sectionHead('Bank', 'bank', banks.length)}
+            {banks.length === 0 ? addRow('Tambah rekening bank', 'bank') : accountList('bank', banks)}
+          </section>
+          <section className="space-y-3">
+            {sectionHead('E-wallet', 'wallet', wallets.length)}
+            {wallets.length === 0 ? addRow('Tambah e-wallet', 'wallet') : accountList('wallet', wallets)}
+          </section>
+        </>
+      )}
+    </>
+  );
+
+  const accountDraft = (target: Editing & { kind: 'bank' | 'wallet' }): AccountDraft => {
+    const { item } = target;
+    if (!item) return draftsRef.current[target.kind] ?? { provider: '', number: '', holder: banks[0]?.accountHolder ?? wallets[0]?.accountHolder ?? '' };
+    return { provider: 'bankName' in item ? item.bankName : item.walletType, number: item.accountNumber, holder: item.accountHolder };
   };
 
   return (
-    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-auto">
-        {/* Hidden inputs for QR scanning */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) handleImageSelected(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) handleImageSelected(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={editFileInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) handleEditImageSelected(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={editCameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) handleEditImageSelected(f);
-            e.target.value = '';
-          }}
-        />
+    <>
+      {variant === 'page' ? (
+        <div className="max-w-xl mx-auto px-4 pt-3 pb-nav space-y-8">{content}</div>
+      ) : (
+        <Sheet label="Rekening" width="max-w-xl" className="px-4 pb-6 sm:p-6 space-y-7 overflow-y-auto" onClose={onClose}>
+          {content}
+        </Sheet>
+      )}
 
-        {/* Header */}
-        <div className="flex items-start justify-between border-b border-line pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-brand-soft border border-brand-line text-brand-ink flex items-center justify-center shrink-0">
-              <CreditCard className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-semibold text-ink text-lg leading-tight">
-                Cara bayar
-              </h2>
-              <p className="text-xs text-muted">
-                QRIS, rekening, dan e-wallet
-              </p>
-            </div>
+      {editing && (
+        <Sheet
+          key={`${editing.kind}-${editing.item?.id ?? 'baru'}`}
+          label={editing.kind === 'qris' ? 'QRIS' : editing.kind === 'bank' ? 'Rekening bank' : 'E-wallet'}
+          width="max-w-md"
+          onClose={() => setEditing(null)}
+        >
+          {editing.kind === 'qris' ? (
+            <QrisForm
+              item={editing.item}
+              initial={
+                editing.item
+                  ? {
+                      name: editing.item.name,
+                      payload: editing.item.payload,
+                      isDefault: Boolean(editing.item.isDefault),
+                      isActive: editing.item.isActive !== false,
+                    }
+                  : draftsRef.current.qris ?? { name: '', payload: '', isDefault: false, isActive: true }
+              }
+              others={qris.filter((q) => q.id !== editing.item?.id)}
+              onDraft={(draft) => {
+                if (!editing.item) draftsRef.current.qris = draft;
+              }}
+              onSave={(draft) => saveQris(editing.item, draft)}
+              onDelete={() => setConfirmDelete(true)}
+            />
+          ) : (
+            <AccountForm
+              kind={editing.kind}
+              isNew={!editing.item}
+              initial={accountDraft(editing)}
+              onDraft={(draft) => {
+                if (!editing.item) draftsRef.current[editing.kind] = draft;
+              }}
+              onSave={(draft) => saveAccount(editing.kind as 'bank' | 'wallet', editing.item?.id ?? null, draft)}
+              onDelete={() => setConfirmDelete(true)}
+            />
+          )}
+        </Sheet>
+      )}
+
+      {editing?.item && confirmDelete && (
+        <Sheet label="Hapus" role="alertdialog" width="max-w-sm" onClose={() => setConfirmDelete(false)}>
+          <div className="space-y-2">
+            <h2 className="text-xl font-semibold text-ink break-words">
+              Hapus{' '}
+              {editing.kind === 'qris'
+                ? editing.item.name
+                : editing.kind === 'bank'
+                  ? editing.item.bankName
+                  : editing.item.walletType}
+              ?
+            </h2>
+            <p className="text-base text-ink-soft">Temanmu tidak bisa lagi membayar ke sini.</p>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex rounded-xl bg-raised p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('qris')}
-            className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
-              activeTab === 'qris'
-                ? 'bg-surface text-brand-ink'
-                : 'text-ink-soft hover:text-ink'
-            }`}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>QRIS</span>
-            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-semibold">
-              {qrisAccounts.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('bank_wallet')}
-            className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
-              activeTab === 'bank_wallet'
-                ? 'bg-surface text-brand-ink'
-                : 'text-ink-soft hover:text-ink'
-            }`}
-          >
-            <Building className="w-3.5 h-3.5" />
-            <span>Rekening</span>
-            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-semibold">
-              {bankAccounts.length + eWallets.length}
-            </span>
-          </button>
-        </div>
-
-        {/* Feedback Alert */}
-        {saveFeedback && (
-          <div
-            className={`p-3 rounded-2xl border text-xs font-semibold flex items-center gap-2 ${
-              saveFeedbackIsWarning
-                ? 'bg-warn-soft border-warn-line text-warn'
-                : 'bg-success-soft border-success-line text-success'
-            }`}
-          >
-            {saveFeedbackIsWarning ? (
-              <AlertCircle className="w-4 h-4 text-warn shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
-            )}
-            <span>{saveFeedback}</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="flex-1 min-h-13 px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-base font-medium"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={deleteCurrent}
+              className="flex-1 min-h-13 px-4 rounded-full bg-danger-strong hover:bg-danger text-white text-base font-semibold"
+            >
+              Hapus
+            </button>
           </div>
-        )}
-
-        {/* TAB 1: QRIS HOST (Multi-QRIS dengan Penamaan) */}
-        {activeTab === 'qris' && (
-          <div className="space-y-4 max-h-[480px] overflow-y-auto pr-1">
-            {/* Header section with Refresh & Add Button */}
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <span className="text-xs font-semibold text-ink block">
-                  Daftar QRIS Anda ({qrisAccounts.length})
-                </span>
-                <span className="text-xs text-muted">
-                  Bisa lebih dari satu.
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {StorageService.getActiveGoogleUid() && (
-                  <button
-                    type="button"
-                    onClick={handleManualPullFromCloud}
-                    disabled={isRefreshingCloud}
-                    className="p-1.5 rounded-xl bg-surface hover:bg-raised text-ink-soft hover:text-brand-ink transition-colors"
-                    title="Segarkan"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin text-brand-ink' : ''}`} />
-                  </button>
-                )}
-                {!isAddingQris && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAddingQris(true);
-                      setNewQrisName('');
-                      setNewQrisPayload('');
-                      setNewQrisInspection(null);
-                      setNewQrisError(null);
-                    }}
-                    className="px-3 py-1.5 bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs rounded-full flex items-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah QRIS</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* FORM: Tambah QRIS Baru */}
-            {isAddingQris && (
-              <div className="p-4 rounded-2xl bg-brand-soft border border-brand-line space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-brand-ink">
-                    <Plus className="w-4 h-4 text-brand-ink" />
-                    <span>Tambah QRIS</span>
-                  </div>
-                  {qrisAccounts.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setIsAddingQris(false)}
-                      className="text-xs font-semibold text-muted hover:text-ink"
-                    >
-                      Batal
-                    </button>
-                  )}
-                </div>
-
-                {/* Input 1: Nama QRIS (User-defined Name) */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-ink-soft block">
-                    Nama / Label QRIS <span className="text-danger">*</span>
-                  </label>
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-brand-ink">
-                      <Tag className="w-3.5 h-3.5" />
-                    </div>
-                    <input
-                      type="text"
-                      value={newQrisName}
-                      onChange={(e) => setNewQrisName(e.target.value)}
-                      placeholder="QRIS BCA"
-                      className="w-full pl-9 pr-3 py-2 bg-surface rounded-xl border border-line text-xs font-semibold text-ink placeholder:text-muted focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
-                    />
-                  </div>
-                  <p className="text-xs text-muted">
-                    Supaya gampang dipilih nanti.
-                  </p>
-                </div>
-
-                {/* Input 2: Action Bar Upload / Scan */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-ink-soft block">
-                    Gambar QRIS
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={isDecoding}
-                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-brand-ink text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{isDecoding ? 'Membaca...' : 'Unggah foto'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => cameraInputRef.current?.click()}
-                      disabled={isDecoding}
-                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>Pakai kamera</span>
-                    </button>
-                  </div>
-                </div>
-
-                {decodeError && (
-                  <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-medium flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 text-danger shrink-0" />
-                    <span>{decodeError}</span>
-                  </div>
-                )}
-
-                {/* Live Inspection Result */}
-                {newQrisInspection && (
-                  <div
-                    className={`rounded-xl p-3 border text-xs space-y-1.5 ${
-                      newQrisInspection.isValid
-                        ? 'bg-success-soft border-success-line text-success'
-                        : 'bg-danger-soft border-danger-line text-danger'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-xs text-muted">
-                        Hasil Pemindaian QRIS
-                      </span>
-                      {newQrisInspection.isValid ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft px-2 py-0.5 rounded-md">
-                          <CheckCircle2 className="w-3 h-3 text-success" />
-                          EMVCo Valid
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-danger bg-danger-soft px-2 py-0.5 rounded-md">
-                          <AlertCircle className="w-3 h-3 text-danger" />
-                          Tidak Valid
-                        </span>
-                      )}
-                    </div>
-                    {newQrisInspection.isValid ? (
-                      <div className="grid grid-cols-2 gap-2 pt-0.5">
-                        <div>
-                          <span className="text-xs text-muted block">Merchant:</span>
-                          <span className="font-semibold text-ink">{newQrisInspection.merchantName}</span>
-                        </div>
-                        <div>
-                          <span className="text-xs text-muted block">Kota:</span>
-                          <span className="font-semibold text-ink-soft">{newQrisInspection.merchantCity || 'INDONESIA'}</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-danger">{newQrisInspection.errorMessage}</p>
-                    )}
-                  </div>
-                )}
-
-                {/* Input 3: Teks Payload */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-muted block">
-                    Atau tempel kode QRIS
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={newQrisPayload}
-                    onChange={(e) => handlePayloadInput(e.target.value)}
-                    placeholder="00020101021126590014ID.LINKAJA.WWW0118936009110021601614..."
-                    className="w-full p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
-                  />
-                </div>
-
-                {/* Checkbox: Jadikan Utama */}
-                <label className="flex items-center gap-2 cursor-pointer pt-0.5 select-none">
-                  <input
-                    type="checkbox"
-                    checked={newQrisIsDefault || qrisAccounts.length === 0}
-                    onChange={(e) => setNewQrisIsDefault(e.target.checked)}
-                    className="w-4 h-4 text-brand-ink rounded-md border-line focus:ring-brand"
-                  />
-                  <span className="text-xs font-semibold text-ink-soft">
-                    Jadikan QRIS utama
-                  </span>
-                </label>
-
-                {newQrisError && (
-                  <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-semibold flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
-                    <span>{newQrisError}</span>
-                  </div>
-                )}
-
-                {/* Save New QRIS Action Buttons */}
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  {qrisAccounts.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setIsAddingQris(false)}
-                      className="px-3 py-2 text-xs font-semibold text-ink-soft hover:text-ink rounded-xl"
-                    >
-                      Batal
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleSaveNewQris(false)}
-                    className="px-3.5 py-2 bg-raised hover:bg-raised-2 active:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5"
-                  >
-                    <span>Simpan Saja</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveNewQris(true)}
-                    className="px-4 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-semibold rounded-full transition-colors flex items-center gap-1.5"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Simpan & Terapkan</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* LIST OF SAVED QRIS ACCOUNTS */}
-            {qrisAccounts.length > 0 ? (
-              <div className="space-y-2.5">
-                {qrisAccounts.map((account) => {
-                  const isEditing = editingQrisId === account.id;
-                  const isActive = account.isActive !== false;
-
-                  return (
-                    <div
-                      key={account.id}
-                      className={`p-3.5 rounded-2xl border transition-all ${
-                        !isActive
-                          ? 'bg-raised opacity-80'
-                          : account.isDefault
-                            ? 'bg-brand-soft border-brand-line'
-                            : 'bg-surface'
-                      } space-y-2`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                              !isActive
-                                ? 'bg-raised-2 text-muted'
-                                : account.isDefault
-                                  ? 'bg-brand text-white'
-                                  : 'bg-raised text-ink-soft'
-                            }`}
-                          >
-                            <QrCode className="w-5 h-5" />
-                          </div>
-
-                          <div className="min-w-0 flex-1">
-                            {/* QRIS Edit Form (Name + Image/Payload + Details) */}
-                            {isEditing ? (
-                              <div className="space-y-2 pb-1">
-                                <input
-                                  type="text"
-                                  value={editingName}
-                                  onChange={(e) => setEditingName(e.target.value)}
-                                  placeholder="Nama / Label QRIS"
-                                  className="w-full text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-brand-line focus:outline-hidden focus:ring-1 focus:ring-brand bg-surface"
-                                />
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <button
-                                    type="button"
-                                    disabled={isDecodingEdit}
-                                    onClick={() => editFileInputRef.current?.click()}
-                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-semibold text-brand-ink inline-flex items-center gap-1"
-                                  >
-                                    <Upload className="w-3 h-3" />
-                                    <span>{isDecodingEdit ? 'Membaca...' : 'Ganti Foto QRIS'}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isDecodingEdit}
-                                    onClick={() => editCameraInputRef.current?.click()}
-                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-semibold text-ink-soft inline-flex items-center gap-1"
-                                  >
-                                    <Camera className="w-3 h-3" />
-                                    <span>Pindai Ulang</span>
-                                  </button>
-                                </div>
-                                <textarea
-                                  rows={2}
-                                  value={editingPayload}
-                                  onChange={(e) => handleEditPayloadInput(e.target.value)}
-                                  placeholder="Kode QRIS"
-                                  className="w-full p-2 rounded-lg border border-line text-xs text-ink-soft bg-surface focus:outline-hidden focus:ring-1 focus:ring-brand"
-                                />
-                                {editingInspection && (
-                                  <div className="text-xs text-ink-soft">
-                                    Merchant terdeteksi:{' '}
-                                    <strong className={editingInspection.isValid ? 'text-success' : 'text-danger'}>
-                                      {editingInspection.merchantName || 'Tidak terbaca'}
-                                    </strong>
-                                    {editingInspection.merchantCity ? ` • ${editingInspection.merchantCity}` : ''}
-                                  </div>
-                                )}
-                                {editingError && (
-                                  <div className="text-xs font-semibold text-danger">{editingError}</div>
-                                )}
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSaveEditName(account.id)}
-                                    className="px-2.5 py-1 text-xs font-semibold bg-success-strong hover:bg-success-strong text-white rounded-lg inline-flex items-center gap-1"
-                                  >
-                                    <Check className="w-3 h-3" />
-                                    <span>Simpan Perubahan</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingQrisId(null);
-                                      setEditingError(null);
-                                    }}
-                                    className="px-2.5 py-1 text-xs font-semibold text-muted hover:bg-raised-2 rounded-lg"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <>
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-semibold text-ink text-sm">
-                                    {account.name}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleStartEditName(account)}
-                                    className="text-muted hover:text-brand-ink p-0.5 rounded transition-colors"
-                                    title="Edit Nama, Gambar, & Detail QRIS"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
-                                  {account.isDefault && isActive && (
-                                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand-ink bg-brand-soft px-2 py-0.5 rounded-md border border-brand-line">
-                                      <Star className="w-3 h-3 fill-brand-ink text-brand-ink" />
-                                      Utama
-                                    </span>
-                                  )}
-                                  {!isActive && (
-                                    <span className="inline-flex items-center text-xs font-semibold text-ink-soft bg-raised-2 px-2 py-0.5 rounded-md">
-                                      Nonaktif
-                                    </span>
-                                  )}
-                                </div>
-
-                                {/* Merchant Metadata */}
-                                <div className="text-xs text-ink-soft pt-0.5 flex items-center gap-2 flex-wrap">
-                                  <span>
-                                    Merchant: <strong className="text-ink">{account.merchantName}</strong>
-                                  </span>
-                                  {account.merchantCity && (
-                                    <span className="text-muted">• {account.merchantCity}</span>
-                                  )}
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Actions: Aktif/Nonaktif, Jadikan Utama & Hapus */}
-                        {!isEditing && (
-                          <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleActive(account)}
-                              className={`px-2 py-1 text-xs font-semibold rounded-lg transition-colors border inline-flex items-center gap-1 ${
-                                isActive
-                                  ? 'text-success bg-success-soft border-success-line hover:bg-success-soft'
-                                  : 'text-ink-soft bg-surface hover:bg-raised-2'
-                              }`}
-                              title={isActive ? 'Nonaktifkan QRIS ini' : 'Aktifkan QRIS ini'}
-                            >
-                              <Power className="w-3 h-3" />
-                              <span>{isActive ? 'Aktif' : 'Nonaktif'}</span>
-                            </button>
-                            {isActive && !account.isDefault && (
-                              <button
-                                type="button"
-                                onClick={() => handleSetDefault(account.id)}
-                                className="px-2 py-1 text-xs font-semibold text-brand-ink hover:text-brand-ink hover:bg-brand-soft rounded-lg transition-colors border border-brand-line"
-                              >
-                                Jadikan Utama
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteQris(account.id)}
-                              className="p-1.5 text-muted hover:text-danger hover:bg-danger-soft rounded-lg transition-colors"
-                              title="Hapus QRIS"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : !isAddingQris ? (
-              <div className="p-6 rounded-2xl bg-raised border border-dashed border-line text-center space-y-2">
-                <QrCode className="w-8 h-8 text-muted mx-auto" />
-                <p className="text-xs text-muted">Belum ada QRIS yang ditambahkan.</p>
-                <button
-                  type="button"
-                  onClick={() => setIsAddingQris(true)}
-                  className="px-3.5 py-1.5 bg-brand hover:bg-card text-white font-semibold text-xs rounded-full"
-                >
-                  + Tambah QRIS Sekarang
-                </button>
-              </div>
-            ) : null}
-          </div>
-        )}
-
-        {/* TAB 2: BANK & E-WALLET */}
-        {activeTab === 'bank_wallet' && (
-          <div className="space-y-5 max-h-[480px] overflow-y-auto pr-1">
-            {/* Section: Rekening Bank */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                  <Building className="w-4 h-4 text-brand-ink" />
-                  <span>Rekening bank</span>
-                </span>
-                <span className="text-xs text-muted font-medium">
-                  {bankAccounts.length} Rekening
-                </span>
-              </div>
-
-              {/* Bank Accounts List */}
-              {bankAccounts.length > 0 ? (
-                <div className="space-y-2">
-                  {bankAccounts.map((b) => (
-                    <div
-                      key={b.id}
-                      className="p-3 rounded-2xl bg-raised flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink flex items-center justify-center shrink-0 font-semibold text-xs">
-                          {b.bankName.slice(0, 3).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-semibold text-ink text-sm">
-                            {b.bankName} • <span className="">{b.accountNumber}</span>
-                          </div>
-                          <div className="text-xs text-muted">
-                            a.n. <span className="font-semibold text-ink-soft">{b.accountHolder}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBank(b.id)}
-                        className="p-1.5 text-muted hover:text-danger rounded-lg hover:bg-danger-soft transition-colors"
-                        title="Hapus Rekening"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-3 rounded-2xl bg-raised border border-dashed border-line text-center text-xs text-muted">
-                  Belum ada rekening bank yang ditambahkan.
-                </div>
-              )}
-
-              {/* Add Bank Form */}
-              <div className="p-3.5 rounded-2xl bg-brand-soft border border-brand-line space-y-2.5">
-                <span className="text-xs font-semibold text-brand-ink block">
-                  + Tambah Rekening Bank Baru
-                </span>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <select
-                    value={newBankName}
-                    onChange={(e) => setNewBankName(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs font-semibold text-ink focus:ring-2 focus:ring-brand"
-                  >
-                    {COMMON_BANKS.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-
-                  {newBankName === 'Lainnya' ? (
-                    <input
-                      type="text"
-                      placeholder="Nama bank"
-                      value={customBankName}
-                      onChange={(e) => setCustomBankName(e.target.value)}
-                      className="p-2 rounded-xl bg-surface text-xs text-ink"
-                    />
-                  ) : null}
-
-                  <input
-                    type="text"
-                    placeholder="Nomor Rekening"
-                    value={newBankNumber}
-                    onChange={(e) => setNewBankNumber(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:ring-2 focus:ring-brand"
-                  />
-
-                  <input
-                    type="text"
-                    placeholder="Atas Nama (a.n.)"
-                    value={newBankHolder}
-                    onChange={(e) => setNewBankHolder(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:ring-2 focus:ring-brand"
-                  />
-                </div>
-
-                {bankError && (
-                  <p className="text-xs text-danger font-medium">{bankError}</p>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleAddBank}
-                  className="w-full py-2 rounded-xl bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Simpan Rekening Bank</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Section: E-Wallet */}
-            <div className="space-y-3 pt-2 border-t border-line">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                  <Wallet className="w-4 h-4 text-success" />
-                  <span>E-wallet</span>
-                </span>
-                <span className="text-xs text-muted font-medium">
-                  {eWallets.length} E-Wallet
-                </span>
-              </div>
-
-              {/* E-Wallets List */}
-              {eWallets.length > 0 ? (
-                <div className="space-y-2">
-                  {eWallets.map((w) => (
-                    <div
-                      key={w.id}
-                      className="p-3 rounded-2xl bg-raised flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-success-soft text-success flex items-center justify-center shrink-0 font-semibold text-xs">
-                          {w.walletType.slice(0, 3).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-semibold text-ink text-sm">
-                            {w.walletType} • <span className="">{w.accountNumber}</span>
-                          </div>
-                          <div className="text-xs text-muted">
-                            a.n. <span className="font-semibold text-ink-soft">{w.accountHolder}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteEWallet(w.id)}
-                        className="p-1.5 text-muted hover:text-danger rounded-lg hover:bg-danger-soft transition-colors"
-                        title="Hapus E-Wallet"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-3 rounded-2xl bg-raised border border-dashed border-line text-center text-xs text-muted">
-                  Belum ada e-wallet yang ditambahkan.
-                </div>
-              )}
-
-              {/* Add E-Wallet Form */}
-              <div className="p-3.5 rounded-2xl bg-success-soft border border-success-line space-y-2.5">
-                <span className="text-xs font-semibold text-success block">
-                  + Tambah E-Wallet Baru
-                </span>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <select
-                    value={newWalletType}
-                    onChange={(e) => setNewWalletType(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs font-semibold text-ink focus:ring-2 focus:ring-success-line"
-                  >
-                    {COMMON_EWALLETS.map((w) => (
-                      <option key={w} value={w}>
-                        {w}
-                      </option>
-                    ))}
-                  </select>
-
-                  {newWalletType === 'Lainnya' ? (
-                    <input
-                      type="text"
-                      placeholder="Nama e-wallet"
-                      value={customWalletType}
-                      onChange={(e) => setCustomWalletType(e.target.value)}
-                      className="p-2 rounded-xl bg-surface text-xs text-ink"
-                    />
-                  ) : null}
-
-                  <input
-                    type="text"
-                    placeholder="Nomor HP"
-                    value={newWalletNumber}
-                    onChange={(e) => setNewWalletNumber(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:ring-2 focus:ring-success-line"
-                  />
-
-                  <input
-                    type="text"
-                    placeholder="Atas Nama (a.n.)"
-                    value={newWalletHolder}
-                    onChange={(e) => setNewWalletHolder(e.target.value)}
-                    className="p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:ring-2 focus:ring-success-line"
-                  />
-                </div>
-
-                {walletError && (
-                  <p className="text-xs text-danger font-medium">{walletError}</p>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleAddEWallet}
-                  className="w-full py-2 rounded-xl bg-success-strong hover:bg-success-strong active:bg-success-strong text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Simpan E-Wallet</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Preview Box */}
-            <div className="p-3.5 rounded-2xl bg-raised-2 text-white space-y-1.5">
-              <span className="text-xs font-semibold text-on-card block">
-                Yang dilihat temanmu
-              </span>
-              <p className="text-xs text-ink leading-relaxed">
-                {StorageService.formatPaymentSummary(bankAccounts, eWallets) ||
-                  '(Belum ada rekening atau e-wallet yang dimasukkan)'}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Global Footer: Cloud Save Button */}
-        <div className="pt-2 border-t border-line flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="py-2.5 px-4 rounded-xl text-ink-soft hover:text-ink hover:bg-raised-2 font-semibold text-xs transition-colors"
-          >
-            Tutup
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSaveToCloud}
-            disabled={isSavingCloud}
-            className="py-2.5 px-5 rounded-full bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs flex items-center gap-2 hover:shadow-lg transition-all"
-          >
-            {isSavingCloud ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Cloud className="w-4 h-4 text-on-card" />
-            )}
-            <span>Simpan</span>
-          </button>
-        </div>
-      </div>
-    </div>
+        </Sheet>
+      )}
+    </>
   );
 };

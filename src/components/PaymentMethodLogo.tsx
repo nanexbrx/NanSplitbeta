@@ -52,7 +52,6 @@ export const PaymentMethodLogo: React.FC<PaymentMethodLogoProps> = ({
       <img
         src={spec.logoSrc}
         alt={spec.displayName}
-        loading="lazy"
         onError={() => setImgFailed(true)}
         className={`${imgSizeClass} w-auto object-contain select-none`}
       />
