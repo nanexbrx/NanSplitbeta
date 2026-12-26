@@ -4568,13 +4568,11 @@ async function runDistinctPayerAndMemberDashboardTests() {
   );
 
   for (const expectedText of [
-    'MODE PAYER',
-    'Total Tagihan',
-    'Sudah Diterima',
-    'Masih Tertunda',
-    'Anggota LUNAS',
-    'Menunggu Verifikasi',
-    'Belum Membayar',
+    'Sudah masuk',
+    'orang lunas',
+    'Kurang',
+    'Perlu dicek',
+    'Belum bayar',
     'Nominal Terdeteksi',
     'Nama Pengirim',
     'Rekening / Merchant Tujuan',
@@ -4582,8 +4580,8 @@ async function runDistinctPayerAndMemberDashboardTests() {
     'Waktu Transaksi Terdeteksi',
     'Budi Santoso',
     'REF-20261201-01',
-    'Setujui &amp; Tandai LUNAS',
-    'Tandai LUNAS',
+    'Setujui, tandai lunas',
+    'Tandai lunas',
   ]) {
     assert.equal(
       payerDashHtml.includes(expectedText),
@@ -5212,7 +5210,7 @@ async function runPriority3GeminiOverloadResilienceTests() {
     })
   );
   assert.equal(retryingDashHtml.includes('Layanan AI sedang sibuk, mencoba kembali otomatis...'), true);
-  assert.equal(retryingDashHtml.includes('Setujui &amp; Tandai LUNAS'), true);
+  assert.equal(retryingDashHtml.includes('Setujui, tandai lunas'), true);
   assert.equal(retryingDashHtml.includes('Tolak'), true);
 
   // 4. Verify server.ts Gemini handler avoids returning HTTP 502/503/504/403
@@ -5909,7 +5907,7 @@ async function runProcessedOnlyReceiptsAndPayerQrisSelectorTests() {
   const multiHtml = renderToString(
     React.createElement(PayerPaymentDashboard, { ...commonProps, methodsConfig: multiCfg })
   );
-  assert.equal(multiHtml.includes('Pilih QRIS Pembayaran'), true);
+  assert.equal(multiHtml.includes('Pilih QRIS'), true);
   assert.equal(multiHtml.includes('QRIS Utama Toko A'), true);
   assert.equal(multiHtml.includes('QRIS Cadangan Warung B'), true);
   assert.equal(multiHtml.includes('Bagikan QRIS'), true);
@@ -5921,7 +5919,7 @@ async function runProcessedOnlyReceiptsAndPayerQrisSelectorTests() {
       methodsConfig: { ...multiCfg, staticQrisPayload: null, availableQrisAccounts: [], enabledQrisIds: [] },
     })
   );
-  assert.equal(emptyHtml.includes('Belum ada QRIS tersimpan milik pemilik'), true);
+  assert.equal(emptyHtml.includes('Belum ada QRIS tersimpan'), true);
 
   // Confirm Payer QRIS switcher never writes to StorageService or Firestore
   assert.equal(payerDashSrc.includes('setSelectedPayerQrisId'), true);

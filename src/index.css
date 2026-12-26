@@ -450,3 +450,12 @@ button.text-left:not(:disabled):active {
     animation-duration: 1ms;
   }
 }
+
+/* Kotak centang cukup besar untuk jari */
+input[type="checkbox"],
+input[type="radio"] {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-shrink: 0;
+  accent-color: var(--color-brand);
+}

@@ -268,7 +268,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               <Tag className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base sm:text-lg font-bold text-ink">
+              <h2 className="text-base sm:text-lg font-semibold text-ink">
                 Atur Diskon Per Orang
               </h2>
               <p className="text-xs text-muted mt-0.5">
@@ -296,7 +296,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 id="discount-tab-all-bills"
                 type="button"
                 onClick={() => setScope('all_bills')}
-                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
                   scope === 'all_bills'
                     ? 'bg-surface text-brand-ink'
                     : 'text-ink-soft hover:text-ink'
@@ -305,7 +305,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 <Layers className="w-3.5 h-3.5 shrink-0" />
                 <span>Total Semua Bill</span>
                 {allBillsMembersCount > 0 && (
-                  <span className="text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-md font-extrabold">
+                  <span className="text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-md font-semibold">
                     {allBillsMembersCount}
                   </span>
                 )}
@@ -316,7 +316,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 type="button"
                 onClick={() => setScope('per_receipt')}
                 disabled={!activeReceipt}
-                className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 disabled:opacity-40 ${
+                className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 disabled:opacity-40 ${
                   scope === 'per_receipt'
                     ? 'bg-surface text-brand-ink'
                     : 'text-ink-soft hover:text-ink'
@@ -325,7 +325,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 <ReceiptIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>Per Struk</span>
                 {receiptMembersCount > 0 && (
-                  <span className="text-xs bg-danger-soft text-danger px-1.5 py-0.2 rounded-md font-extrabold">
+                  <span className="text-xs bg-danger-soft text-danger px-1.5 py-0.2 rounded-md font-semibold">
                     {receiptMembersCount}
                   </span>
                 )}
@@ -344,7 +344,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
             <select
               value={selectedReceiptId}
               onChange={(e) => setSelectedReceiptId(e.target.value)}
-              className="text-xs font-bold text-ink bg-surface border border-line rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand max-w-[240px] truncate"
+              className="text-xs font-semibold text-ink bg-surface border border-line rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand max-w-[240px] truncate"
             >
               {receipts.map((r, idx) => (
                 <option key={r.id} value={r.id}>
@@ -359,22 +359,22 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
         <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 flex-1 divide-y divide-line">
           {scope === 'all_bills' ? (
             <div className="p-3 bg-brand-soft border border-brand-line rounded-2xl text-xs text-brand-ink leading-snug mb-2">
-              <span className="font-bold block text-brand-ink mb-0.5">
-                Diskon Total Semua Bill (Per Orang)
+              <span className="font-semibold block text-brand-ink mb-0.5">
+                Diskon per orang
               </span>
               Nominal yang diisi langsung mengurangi <strong>total tagihan seluruh struk</strong> milik orang tersebut saja (bukan dibagi rata ke semua anggota).
             </div>
           ) : (
             receiptTotalGeneralDiscount > 0 && (
               <div className="p-3 bg-success-soft border border-success-line rounded-2xl text-xs text-success space-y-1 mb-2">
-                <div className="font-bold flex items-center justify-between">
+                <div className="font-semibold flex items-center justify-between">
                   <span>Diskon Struk Terdeteksi:</span>
-                  <span className="text-success font-extrabold">
+                  <span className="text-success font-semibold">
                     -{formatCurrency(receiptTotalGeneralDiscount, session.currency)}
                   </span>
                 </div>
                 <p className="text-xs text-success leading-tight">
-                  Diskon struk ini sudah otomatis dipotong secara proporsional dari tagihan tiap orang sesuai nominal pesanan mereka. Kolom di bawah ini untuk voucher pribadi tambahan pada struk ini.
+                  Diskon struk sudah dibagi otomatis. Isi di bawah hanya untuk voucher pribadi.
                 </p>
               </div>
             )
@@ -411,16 +411,16 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-white shrink-0"
                       style={{ backgroundColor: member.color || '#8A5A5E' }}
                     >
                       {member.name.charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
-                      <div className="font-bold text-ink text-sm truncate flex items-center gap-1.5">
+                      <div className="font-semibold text-ink text-sm truncate flex items-center gap-1.5">
                         <span>{member.name}</span>
                         {isInitial && (
-                          <span className="text-xs font-extrabold bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-md">
+                          <span className="text-xs font-semibold bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-md">
                             Dipilih
                           </span>
                         )}
@@ -461,7 +461,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                         )
                       }
                       placeholder="0"
-                      className="w-28 px-2.5 py-1.5 bg-danger-soft border border-danger-line rounded-xl text-right text-xs font-bold text-danger focus:outline-none focus:ring-2 focus:ring-danger-line focus:border-danger-line"
+                      className="w-28 px-2.5 py-1.5 bg-danger-soft border border-danger-line rounded-xl text-right text-xs font-semibold text-danger focus:outline-none focus:ring-2 focus:ring-danger-line focus:border-danger-line"
                     />
                   </div>
                 </div>
@@ -471,21 +471,21 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleAddQuickAmount(member.id, 5000)}
-                    className="text-xs font-bold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
+                    className="text-xs font-semibold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
                   >
                     +5rb
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAddQuickAmount(member.id, 10000)}
-                    className="text-xs font-bold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
+                    className="text-xs font-semibold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
                   >
                     +10rb
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAddQuickAmount(member.id, 20000)}
-                    className="text-xs font-bold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
+                    className="text-xs font-semibold px-2 py-0.5 bg-raised hover:bg-raised-2 text-ink-soft rounded-lg transition-colors"
                   >
                     +20rb
                   </button>
@@ -494,14 +494,14 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleApplyPercentage(member.id, 10, baseAmount)}
-                        className="text-xs font-bold px-2 py-0.5 bg-brand-soft hover:bg-brand-soft text-brand-ink rounded-lg transition-colors"
+                        className="text-xs font-semibold px-2 py-0.5 bg-brand-soft hover:bg-brand-soft text-brand-ink rounded-lg transition-colors"
                       >
                         10%
                       </button>
                       <button
                         type="button"
                         onClick={() => handleApplyPercentage(member.id, 20, baseAmount)}
-                        className="text-xs font-bold px-2 py-0.5 bg-brand-soft hover:bg-brand-soft text-brand-ink rounded-lg transition-colors"
+                        className="text-xs font-semibold px-2 py-0.5 bg-brand-soft hover:bg-brand-soft text-brand-ink rounded-lg transition-colors"
                       >
                         20%
                       </button>
@@ -529,7 +529,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               <div className="text-ink-soft font-medium">
                 Diskon Per Struk ({receiptMembersCount} orang):
               </div>
-              <div className="font-bold text-success">
+              <div className="font-semibold text-success">
                 -{formatCurrency(totalReceiptDiscounts, session.currency)}
               </div>
             </div>
@@ -539,7 +539,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               <div className="text-ink-soft font-medium">
                 Diskon Total Semua Bill ({allBillsMembersCount} orang):
               </div>
-              <div className="font-bold text-brand-ink">
+              <div className="font-semibold text-brand-ink">
                 -{formatCurrency(totalAllBillsDiscounts, session.currency)}
               </div>
             </div>
@@ -549,7 +549,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               {scope === 'all_bills' ? 'Total Diskon Semua Bill: ' : 'Total Diskon Struk Ini: '}
               <span className="font-semibold text-ink">{currentCount} orang</span>
             </div>
-            <div className="font-extrabold text-sm text-danger">
+            <div className="font-semibold text-sm text-danger">
               -{formatCurrency(currentTotal, session.currency)}
             </div>
           </div>
@@ -562,7 +562,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               className="px-3 py-2 text-xs font-semibold text-muted hover:text-danger disabled:opacity-40 disabled:hover:text-muted transition-colors flex items-center gap-1"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Tab Ini</span>
+              <span>Kosongkan</span>
             </button>
 
             <div className="flex items-center gap-2">
@@ -578,7 +578,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                 id="save-member-discounts-btn"
                 type="button"
                 onClick={handleSave}
-                className="px-5 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-bold rounded-full transition-all flex items-center gap-1.5"
+                className="px-5 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5"
               >
                 <Check className="w-4 h-4" />
                 <span>Simpan Diskon</span>

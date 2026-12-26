@@ -260,14 +260,11 @@ export const MembersStep: React.FC<MembersStepProps> = ({
     <div className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-6">
       {/* Header */}
       <div>
-        <div className="text-xs font-bold text-brand-ink mb-1">
-          Langkah 2 • Anggota Patungan
-        </div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
           Siapa saja yang ikut patungan?
         </h1>
         <p className="text-sm text-muted mt-1">
-          Tambah nama teman, pilih dari kontak tersimpan, atau muat Circle pertemanan Anda.
+          Ketik nama, atau ambil dari kontak dan circle.
         </p>
       </div>
 
@@ -283,7 +280,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          <span>Sesi Ini ({members.length})</span>
+          <span>Ikut ({members.length})</span>
         </button>
 
         <button
@@ -326,8 +323,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 value={newMemberName}
                 onChange={(e) => setNewMemberName(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ketik nama teman (contoh: Adnan, Budi)..."
-                className="flex-1 px-4 py-2.5 bg-surface border border-line rounded-xl text-ink placeholder:text-muted focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand text-sm font-medium"
+                placeholder="Nama teman"
+                className="min-w-0 flex-1 px-4 py-2.5 bg-surface border border-line rounded-xl text-ink placeholder:text-muted focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand text-sm font-medium"
               />
               <button
                 id="add-member-btn"
@@ -385,7 +382,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
           {/* Members list */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-muted">
+            <div className="flex items-center justify-between text-xs font-semibold text-muted">
               <span>DAFTAR ANGGOTA ({members.length})</span>
               {members.length > 1 && (
                 <button
@@ -394,7 +391,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                   className="normal-case text-brand-ink hover:text-brand-ink font-semibold flex items-center gap-1"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
-                  <span>Simpan Jadi Circle</span>
+                  <span>Simpan circle</span>
                 </button>
               )}
             </div>
@@ -404,8 +401,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
               <div className="bg-warn-soft border border-warn-line rounded-2xl p-3 sm:p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
                   <Crown className="w-4 h-4 text-warn fill-warn" />
-                  <span className="text-xs font-bold text-warn">
-                    Payer (Yang Bayar Struk)
+                  <span className="text-xs font-semibold text-warn">
+                    Siapa yang menalangi?
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
@@ -416,7 +413,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                         type="button"
                         key={m.id}
                         onClick={() => handleTogglePayer(m.id)}
-                        className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                        className={`px-3 py-1 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                           isSelected
                             ? 'bg-warn-strong text-white ring-2 ring-warn-line'
                             : 'bg-surface hover:bg-warn-soft text-ink-soft border border-warn-line'
@@ -425,8 +422,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                         <Crown className={`w-3 h-3 ${isSelected ? 'fill-white text-white' : 'text-warn'}`} />
                         <span>{m.name}</span>
                         {isSelected && (
-                          <span className="text-xs font-extrabold bg-warn-strong text-warn px-1 py-0.5 rounded">
-                            Payer
+                          <span className="text-xs font-semibold bg-warn-strong text-warn px-1 py-0.5 rounded">
+                            Nalangin
                           </span>
                         )}
                       </button>
@@ -438,7 +435,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
             {members.length === 0 ? (
               <div className="p-8 text-center border border-dashed border-line rounded-2xl bg-surface text-muted text-sm">
-                Belum ada anggota. Ketik nama di atas atau pilih dari Kontak/Circle.
+                Belum ada nama.
               </div>
             ) : (
               <div className="space-y-2">
@@ -459,7 +456,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                       <div className="flex items-center gap-2.5 basis-full sm:basis-0 grow min-w-0">
                         {/* Avatar circle */}
                         <div
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0 relative"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-semibold shrink-0 relative"
                           style={{ backgroundColor: member.color }}
                         >
                           {member.name.charAt(0).toUpperCase()}
@@ -479,14 +476,14 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                         />
 
                         {isPayer && (
-                          <span className="text-xs font-extrabold px-2 py-0.5 rounded-md bg-warn-soft text-warn border border-warn-line shrink-0 flex items-center gap-1">
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-warn-soft text-warn border border-warn-line shrink-0 flex items-center gap-1">
                             <Crown className="w-2.5 h-2.5 fill-warn text-warn" />
-                            Payer
+                            Nalangin
                           </span>
                         )}
 
                         {allocatedItems > 0 && (
-                          <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-brand-soft text-brand-ink border border-brand-line shrink-0">
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-brand-soft text-brand-ink border border-brand-line shrink-0">
                             {allocatedItems} menu
                           </span>
                         )}
@@ -498,15 +495,15 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                         <button
                           type="button"
                           onClick={() => handleTogglePayer(member.id)}
-                          className={`px-2 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
+                          className={`px-2 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1 ${
                             isPayer
                               ? 'bg-warn-soft text-warn border border-warn-line'
                               : 'text-muted hover:text-warn hover:bg-warn-soft'
                           }`}
-                          title={isPayer ? 'Payer aktif (Otomatis Lunas)' : 'Tandai sebagai Payer (Yang nalangi struk)'}
+                          title={isPayer ? 'Yang menalangi' : 'Jadikan yang menalangi'}
                         >
                           <Crown className={`w-3.5 h-3.5 ${isPayer ? 'fill-warn text-warn' : ''}`} />
-                          <span className="hidden sm:inline text-xs">{isPayer ? 'Payer' : 'Set Payer'}</span>
+                          <span className="hidden sm:inline text-xs">{isPayer ? 'Nalangin' : 'Jadikan penalang'}</span>
                         </button>
 
                         {/* Star to save to contacts */}
@@ -565,9 +562,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-ink">Circle Pertemanan</h3>
+              <h3 className="text-sm font-semibold text-ink">Circle Pertemanan</h3>
               <p className="text-xs text-muted">
-                Grup teman yang sering patungan bareng (misal: Teman Kantor, Anak Kos).
+                Grup yang sering patungan bareng.
               </p>
             </div>
             {members.length > 0 && (
@@ -588,9 +585,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 <Bookmark className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sm font-bold text-ink">Belum Ada Circle Tersimpan</p>
+                <p className="text-sm font-semibold text-ink">Belum Ada Circle Tersimpan</p>
                 <p className="text-xs text-muted mt-1 max-w-xs mx-auto">
-                  Tambahkan anggota di tab "Sesi Ini", lalu klik "Simpan Jadi Circle" agar langsung tersimpan permanen.
+                  Tambahkan anggota di tab "Sesi Ini", lalu klik "Simpan circle" agar langsung tersimpan permanen.
                 </p>
               </div>
             </div>
@@ -603,8 +600,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-ink text-sm">{circle.name}</span>
-                      <span className="px-2 py-0.5 rounded text-xs font-bold bg-brand-soft text-brand-ink border border-brand-line">
+                      <span className="font-semibold text-ink text-sm">{circle.name}</span>
+                      <span className="px-2 py-0.5 rounded text-xs font-semibold bg-brand-soft text-brand-ink border border-brand-line">
                         {circle.members.length} Orang
                       </span>
                     </div>
@@ -645,9 +642,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-ink">Kontak Tersimpan</h3>
+              <h3 className="text-sm font-semibold text-ink">Kontak Tersimpan</h3>
               <p className="text-xs text-muted">
-                Daftar teman yang sering ikut patungan, tersimpan di cloud & lokal.
+                Teman yang sering ikut patungan.
               </p>
             </div>
             <button
@@ -666,7 +663,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 <Star className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sm font-bold text-ink">Belum Ada Kontak Tersimpan</p>
+                <p className="text-sm font-semibold text-ink">Belum Ada Kontak Tersimpan</p>
                 <p className="text-xs text-muted mt-1 max-w-xs mx-auto">
                   Klik ikon bintang pada anggota atau tekan tombol "+ Tambah Kontak" untuk menyimpan teman.
                 </p>
@@ -686,7 +683,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-semibold shrink-0"
                         style={{ backgroundColor: person.color || '#8A5A5E' }}
                       >
                         {person.name.charAt(0).toUpperCase()}
@@ -737,7 +734,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
         <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4">
             <div>
-              <h3 className="text-base font-bold text-ink">Simpan Sebagai Circle</h3>
+              <h3 className="text-base font-semibold text-ink">Simpan Sebagai Circle</h3>
               <p className="text-xs text-muted mt-0.5">
                 Simpan {members.length} anggota saat ini sebagai satu grup circle permanen.
               </p>
@@ -750,7 +747,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 type="text"
                 value={circleNameInput}
                 onChange={(e) => setCircleNameInput(e.target.value)}
-                placeholder="Contoh: Teman Kantor / Anak Kos / Futsal"
+                placeholder="Teman kantor"
                 className="w-full px-3.5 py-2 text-sm border border-line rounded-xl focus:ring-2 focus:ring-brand outline-hidden"
               />
             </div>
@@ -781,9 +778,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
         <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4">
             <div>
-              <h3 className="text-base font-bold text-ink">Tambah Kontak Baru</h3>
+              <h3 className="text-base font-semibold text-ink">Tambah Kontak Baru</h3>
               <p className="text-xs text-muted mt-0.5">
-                Simpan data kontak teman untuk digunakan di setiap split bill.
+                Bisa dipakai lagi di tagihan berikutnya.
               </p>
             </div>
 
@@ -795,7 +792,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                   type="text"
                   value={personNameInput}
                   onChange={(e) => setPersonNameInput(e.target.value)}
-                  placeholder="Contoh: Budi"
+                  placeholder="Budi"
                   className="w-full px-3.5 py-2 text-sm border border-line rounded-xl focus:ring-2 focus:ring-brand outline-hidden"
                 />
               </div>
@@ -842,11 +839,11 @@ export const MembersStep: React.FC<MembersStepProps> = ({
             </div>
 
             <div className="space-y-1">
-              <h3 className="font-bold text-ink text-base">
+              <h3 className="font-semibold text-ink text-base">
                 Hapus {memberToDelete.name}?
               </h3>
               <p className="text-xs text-ink-soft leading-relaxed">
-                Anggota ini sudah memiliki item menu yang dialokasikan di struk. Jika dihapus, alokasi menu terkait akan dilepas.
+                Orang ini sudah punya pesanan. Kalau dihapus, pesanannya jadi belum ada yang punya.
               </p>
             </div>
 
@@ -888,7 +885,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           onClick={onContinue}
           className="px-5 py-2.5 bg-brand hover:bg-card disabled:opacity-50 active:bg-card text-white font-medium text-sm rounded-full transition-all flex items-center gap-2"
         >
-          <span>Lanjut ke Struk</span>
+          <span>Lanjut</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

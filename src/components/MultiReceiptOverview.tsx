@@ -58,12 +58,12 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 space-y-6 pb-28">
       {/* Header */}
       <div>
-        <div className="text-xs font-bold text-brand-ink mb-1">
-          Session Receipts
+        <div className="text-xs font-semibold text-brand-ink mb-1">
+          Struk
         </div>
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-            Receipts in this Session
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
+            Struk di tagihan ini
           </h1>
           <button
             id="multi-add-receipt-top-btn"
@@ -73,7 +73,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             className="px-3.5 py-1.5 bg-brand hover:bg-card disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-xs rounded-full transition-colors flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Receipt</span>
+            <span>Tambah struk</span>
           </button>
         </div>
         <p className="text-sm text-muted mt-1">
@@ -124,11 +124,11 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-lg bg-raised text-ink-soft flex items-center justify-center font-bold text-sm shrink-0">
+                  <div className="w-10 h-10 rounded-lg bg-raised text-ink-soft flex items-center justify-center font-semibold text-sm shrink-0">
                     #{index + 1}
                   </div>
                   <div className="min-w-0">
-                    <h3 className="font-bold text-ink text-base truncate">
+                    <h3 className="font-semibold text-ink text-base truncate">
                       {receipt.merchantName || receipt.name}
                     </h3>
                     <div className="text-xs text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
@@ -140,17 +140,17 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                 </div>
 
                 <div className="text-right shrink-0">
-                  <div className="text-base font-extrabold text-ink">
+                  <div className="text-base font-semibold text-ink">
                     {formatCurrency(receipt.grandTotal, receipt.currency)}
                   </div>
                   <div className="flex items-center justify-end gap-1 mt-1">
                     {isReconciled ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md">
                         <CheckCircle2 className="w-3 h-3 text-success" />
                         <span>Allocated</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-warn bg-warn-soft border border-warn-line px-2 py-0.5 rounded-md">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-warn bg-warn-soft border border-warn-line px-2 py-0.5 rounded-md">
                         <AlertCircle className="w-3 h-3 text-warn" />
                         <span>{unassignedCount} unassigned</span>
                       </span>
@@ -166,10 +166,10 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                     <button
                       type="button"
                       onClick={() => setViewingReceiptForPhoto(receipt)}
-                      className="px-3.5 py-2 min-h-11 bg-raised hover:bg-raised active:bg-raised text-ink-soft border-2 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
+                      className="px-3.5 py-2 min-h-11 bg-raised hover:bg-raised active:bg-raised text-ink-soft border-2 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5"
                     >
                       <FileText className="w-4 h-4 text-ink-soft shrink-0" />
-                      <span>Lihat Struk</span>
+                      <span>Lihat struk</span>
                     </button>
                   )}
 
@@ -178,7 +178,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                     onClick={() => onAllocateReceipt(receipt.id)}
                     className="px-3 py-2 min-h-11 bg-raised hover:bg-brand-soft hover:text-brand-ink text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center gap-1"
                   >
-                    <span>Allocate Items</span>
+                    <span>Bagi pesanan</span>
                   </button>
 
                   <button
@@ -187,20 +187,20 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                     className="px-2.5 py-2 min-h-11 text-muted hover:text-ink text-xs font-medium rounded-xl hover:bg-raised-2 transition-colors flex items-center gap-1"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit Values</span>
+                    <span>Ubah struk</span>
                   </button>
                 </div>
 
                 {receiptPendingDelete === receipt.id ? (
                   <div className="flex items-center gap-1.5 bg-danger-soft border border-danger-line px-2 py-1 rounded-lg">
-                    <span className="text-xs text-danger font-bold">Hapus struk?</span>
+                    <span className="text-xs text-danger font-semibold">Hapus struk?</span>
                     <button
                       type="button"
                       onClick={() => {
                         onDeleteReceipt(receipt.id);
                         setReceiptPendingDelete(null);
                       }}
-                      className="px-2 py-0.5 bg-danger-strong hover:bg-danger-strong text-white text-xs font-bold rounded transition-colors"
+                      className="px-2 py-0.5 bg-danger-strong hover:bg-danger-strong text-white text-xs font-semibold rounded transition-colors"
                     >
                       Hapus
                     </button>
@@ -235,7 +235,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
           className="w-full py-4 disabled:opacity-50 disabled:cursor-not-allowed border border-dashed border-line hover:border-brand hover:bg-brand-soft rounded-xl text-ink-soft hover:text-brand-ink text-sm font-semibold transition-all flex items-center justify-center gap-2 bg-surface"
         >
           <Plus className="w-4 h-4 text-brand-ink" />
-          <span>Add Another Receipt to this Session</span>
+          <span>Tambah struk</span>
         </button>
       </div>
 
@@ -248,7 +248,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
+            <span>Kembali</span>
           </button>
 
           <button
@@ -257,7 +257,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             onClick={onContinueToBilling}
             className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-colors flex items-center gap-2"
           >
-            <span>Proceed to Consolidated Billing</span>
+            <span>Lihat tagihan</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

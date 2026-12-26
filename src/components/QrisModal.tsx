@@ -265,16 +265,16 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div
-              className="w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm font-bold shrink-0"
+              className="w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm font-semibold shrink-0"
               style={{ backgroundColor: member.color || '#8A5A5E' }}
             >
               {member.memberName.charAt(0).toUpperCase()}
             </div>
             <div>
-              <div className="text-xs font-bold text-muted">
-                Payment Destination
+              <div className="text-xs font-semibold text-muted">
+                Tujuan transfer
               </div>
-              <h3 className="font-bold text-ink text-lg leading-tight">
+              <h3 className="font-semibold text-ink text-lg leading-tight">
                 {member.memberName}'s QRIS
               </h3>
             </div>
@@ -285,7 +285,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               type="button"
               onClick={() => setIsFullScreen(!isFullScreen)}
               className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
-              title={isFullScreen ? 'Exit full screen' : 'Expand full screen'}
+              title={isFullScreen ? 'Perkecil' : 'Layar penuh'}
             >
               {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
@@ -301,10 +301,10 @@ export const QrisModal: React.FC<QrisModalProps> = ({
 
         {/* Amount Banner */}
         <div className="bg-raised-2 text-white rounded-xl p-4 text-center space-y-1">
-          <span className="text-xs font-bold text-muted">
-            Exact Amount to Pay
+          <span className="text-xs font-semibold text-muted">
+            Yang harus dibayar
           </span>
-          <div className="text-2xl sm:text-3xl font-black text-brand-ink">
+          <div className="text-2xl sm:text-3xl font-semibold text-brand-ink">
             {formatCurrency(finalAmount, currency)}
           </div>
           <div className="text-xs text-muted font-medium truncate max-w-[260px] mx-auto">
@@ -333,7 +333,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               ref={canvasRef}
               className="rounded-lg bg-surface p-2"
             />
-            <div className="font-extrabold text-ink text-sm tracking-tight text-center mt-1">
+            <div className="font-semibold text-ink text-sm tracking-tight text-center mt-1">
               {formatCurrency(finalAmount, currency)}
             </div>
             <div className="text-xs font-semibold text-muted text-center">
@@ -341,14 +341,14 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             </div>
 
             {encodedAmountVerified && (
-              <div className="inline-flex items-center gap-1 text-xs font-bold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md mt-1">
+              <div className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md mt-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-success" />
                 <span>Verified: Encoded amount matches {formatCurrency(finalAmount, currency)}</span>
               </div>
             )}
 
             <p className="text-xs text-muted text-center max-w-[260px] pt-1">
-              Scan with mobile banking (BCA, Mandiri, BRI, BNI) or e-wallets (GoPay, OVO, Dana, ShopeePay).
+              Scan pakai m-banking atau e-wallet.
             </p>
           </div>
         )}
@@ -360,7 +360,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               type="button"
               onClick={handleShareQris}
               disabled={sharingQris}
-              className="w-full py-2.5 px-3 bg-brand hover:bg-card active:bg-card disabled:opacity-60 text-white text-xs font-bold rounded-full transition-colors flex items-center justify-center gap-1.5"
+              className="w-full py-2.5 px-3 bg-brand hover:bg-card active:bg-card disabled:opacity-60 text-white text-xs font-semibold rounded-full transition-colors flex items-center justify-center gap-1.5"
             >
               {sharingQris ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -377,7 +377,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
                 className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Save QR Image</span>
+                <span>Simpan gambar</span>
               </button>
 
               <button
@@ -386,7 +386,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
                 className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied Payload!' : 'Copy String'}</span>
+                <span>{copied ? 'Tersalin' : 'Salin kode'}</span>
               </button>
             </div>
 
@@ -412,7 +412,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
             className="w-full py-2.5 bg-brand hover:bg-card active:bg-card text-white text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>Mark as Paid</span>
+            <span>Tandai lunas</span>
           </button>
 
           <p className="text-xs text-muted text-center leading-tight">

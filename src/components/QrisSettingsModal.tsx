@@ -566,11 +566,11 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
               <CreditCard className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-extrabold text-ink text-lg leading-tight">
-                Pengaturan Pembayaran & QRIS
+              <h2 className="font-semibold text-ink text-lg leading-tight">
+                Cara bayar
               </h2>
               <p className="text-xs text-muted">
-                Kelola QRIS (bisa lebih dari satu & dinamai), Rekening Bank, dan E-Wallet
+                QRIS, rekening, dan e-wallet
               </p>
             </div>
           </div>
@@ -589,15 +589,15 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('qris')}
-            className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
               activeTab === 'qris'
                 ? 'bg-surface text-brand-ink'
                 : 'text-ink-soft hover:text-ink'
             }`}
           >
             <QrCode className="w-3.5 h-3.5" />
-            <span>Kelola QRIS Host</span>
-            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-extrabold">
+            <span>QRIS</span>
+            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-semibold">
               {qrisAccounts.length}
             </span>
           </button>
@@ -605,15 +605,15 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('bank_wallet')}
-            className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
               activeTab === 'bank_wallet'
                 ? 'bg-surface text-brand-ink'
                 : 'text-ink-soft hover:text-ink'
             }`}
           >
             <Building className="w-3.5 h-3.5" />
-            <span>Rekening Bank & E-Wallet</span>
-            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-extrabold">
+            <span>Rekening</span>
+            <span className="text-xs px-1.5 py-0.2 rounded-full bg-brand-soft text-brand-ink font-semibold">
               {bankAccounts.length + eWallets.length}
             </span>
           </button>
@@ -643,11 +643,11 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
             {/* Header section with Refresh & Add Button */}
             <div className="flex items-center justify-between gap-2">
               <div>
-                <span className="text-xs font-extrabold text-ink block">
+                <span className="text-xs font-semibold text-ink block">
                   Daftar QRIS Anda ({qrisAccounts.length})
                 </span>
                 <span className="text-xs text-muted">
-                  Simpan beberapa QRIS (toko, pribadi, e-wallet), atur aktif/nonaktif, & sinkronkan antarperangkat.
+                  Bisa lebih dari satu.
                 </span>
               </div>
 
@@ -658,7 +658,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                     onClick={handleManualPullFromCloud}
                     disabled={isRefreshingCloud}
                     className="p-1.5 rounded-xl bg-surface hover:bg-raised text-ink-soft hover:text-brand-ink transition-colors"
-                    title="Segarkan dari Google Cloud"
+                    title="Segarkan"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin text-brand-ink' : ''}`} />
                   </button>
@@ -673,7 +673,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                       setNewQrisInspection(null);
                       setNewQrisError(null);
                     }}
-                    className="px-3 py-1.5 bg-brand hover:bg-card active:bg-card text-white font-bold text-xs rounded-full flex items-center gap-1.5 transition-colors"
+                    className="px-3 py-1.5 bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs rounded-full flex items-center gap-1.5 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Tambah QRIS</span>
@@ -686,9 +686,9 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
             {isAddingQris && (
               <div className="p-4 rounded-2xl bg-brand-soft border border-brand-line space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-brand-ink">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-brand-ink">
                     <Plus className="w-4 h-4 text-brand-ink" />
-                    <span>Tambah Akun QRIS Baru</span>
+                    <span>Tambah QRIS</span>
                   </div>
                   {qrisAccounts.length > 0 && (
                     <button
@@ -703,7 +703,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
                 {/* Input 1: Nama QRIS (User-defined Name) */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-ink-soft block">
+                  <label className="text-xs font-semibold text-ink-soft block">
                     Nama / Label QRIS <span className="text-danger">*</span>
                   </label>
                   <div className="relative">
@@ -714,39 +714,39 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                       type="text"
                       value={newQrisName}
                       onChange={(e) => setNewQrisName(e.target.value)}
-                      placeholder="e.g. QRIS BCA Toko, QRIS GoPay Warung, QRIS Pribadi"
+                      placeholder="QRIS BCA"
                       className="w-full pl-9 pr-3 py-2 bg-surface rounded-xl border border-line text-xs font-semibold text-ink placeholder:text-muted focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
                     />
                   </div>
                   <p className="text-xs text-muted">
-                    Beri nama pengenal agar mudah dipilih saat membuat sesi split bill.
+                    Supaya gampang dipilih nanti.
                   </p>
                 </div>
 
                 {/* Input 2: Action Bar Upload / Scan */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-ink-soft block">
-                    Pindai atau Unggah Gambar QRIS
+                  <label className="text-xs font-semibold text-ink-soft block">
+                    Gambar QRIS
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       disabled={isDecoding}
-                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-brand-ink text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-brand-ink text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>{isDecoding ? 'Membaca...' : 'Upload Foto QRIS'}</span>
+                      <span>{isDecoding ? 'Membaca...' : 'Unggah foto'}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => cameraInputRef.current?.click()}
                       disabled={isDecoding}
-                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                      className="py-2 px-3 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                     >
                       <Camera className="w-3.5 h-3.5" />
-                      <span>Pindai Kamera</span>
+                      <span>Pakai kamera</span>
                     </button>
                   </div>
                 </div>
@@ -768,16 +768,16 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-xs text-muted">
+                      <span className="font-semibold text-xs text-muted">
                         Hasil Pemindaian QRIS
                       </span>
                       {newQrisInspection.isValid ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-success bg-success-soft px-2 py-0.5 rounded-md">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft px-2 py-0.5 rounded-md">
                           <CheckCircle2 className="w-3 h-3 text-success" />
                           EMVCo Valid
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-danger bg-danger-soft px-2 py-0.5 rounded-md">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-danger bg-danger-soft px-2 py-0.5 rounded-md">
                           <AlertCircle className="w-3 h-3 text-danger" />
                           Tidak Valid
                         </span>
@@ -787,7 +787,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                       <div className="grid grid-cols-2 gap-2 pt-0.5">
                         <div>
                           <span className="text-xs text-muted block">Merchant:</span>
-                          <span className="font-bold text-ink">{newQrisInspection.merchantName}</span>
+                          <span className="font-semibold text-ink">{newQrisInspection.merchantName}</span>
                         </div>
                         <div>
                           <span className="text-xs text-muted block">Kota:</span>
@@ -802,8 +802,8 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
                 {/* Input 3: Teks Payload */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-muted block">
-                    Atau Tempel Teks Payload EMVCo:
+                  <label className="text-xs font-semibold text-muted block">
+                    Atau tempel kode QRIS
                   </label>
                   <textarea
                     rows={2}
@@ -823,7 +823,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                     className="w-4 h-4 text-brand-ink rounded-md border-line focus:ring-brand"
                   />
                   <span className="text-xs font-semibold text-ink-soft">
-                    Jadikan QRIS Utama (Default untuk sesi baru)
+                    Jadikan QRIS utama
                   </span>
                 </label>
 
@@ -848,14 +848,14 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSaveNewQris(false)}
-                    className="px-3.5 py-2 bg-raised hover:bg-raised-2 active:bg-raised-2 text-ink-soft text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
+                    className="px-3.5 py-2 bg-raised hover:bg-raised-2 active:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5"
                   >
                     <span>Simpan Saja</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSaveNewQris(true)}
-                    className="px-4 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center gap-1.5"
+                    className="px-4 py-2 bg-brand hover:bg-card active:bg-card text-white text-xs font-semibold rounded-full transition-colors flex items-center gap-1.5"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>Simpan & Terapkan</span>
@@ -905,14 +905,14 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                                   value={editingName}
                                   onChange={(e) => setEditingName(e.target.value)}
                                   placeholder="Nama / Label QRIS"
-                                  className="w-full text-xs font-bold px-2.5 py-1.5 rounded-lg border border-brand-line focus:outline-hidden focus:ring-1 focus:ring-brand bg-surface"
+                                  className="w-full text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-brand-line focus:outline-hidden focus:ring-1 focus:ring-brand bg-surface"
                                 />
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <button
                                     type="button"
                                     disabled={isDecodingEdit}
                                     onClick={() => editFileInputRef.current?.click()}
-                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-bold text-brand-ink inline-flex items-center gap-1"
+                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-semibold text-brand-ink inline-flex items-center gap-1"
                                   >
                                     <Upload className="w-3 h-3" />
                                     <span>{isDecodingEdit ? 'Membaca...' : 'Ganti Foto QRIS'}</span>
@@ -921,7 +921,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                                     type="button"
                                     disabled={isDecodingEdit}
                                     onClick={() => editCameraInputRef.current?.click()}
-                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-bold text-ink-soft inline-flex items-center gap-1"
+                                    className="px-2.5 py-1 rounded-lg bg-surface hover:bg-raised text-xs font-semibold text-ink-soft inline-flex items-center gap-1"
                                   >
                                     <Camera className="w-3 h-3" />
                                     <span>Pindai Ulang</span>
@@ -931,7 +931,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                                   rows={2}
                                   value={editingPayload}
                                   onChange={(e) => handleEditPayloadInput(e.target.value)}
-                                  placeholder="Payload EMVCo QRIS"
+                                  placeholder="Kode QRIS"
                                   className="w-full p-2 rounded-lg border border-line text-xs text-ink-soft bg-surface focus:outline-hidden focus:ring-1 focus:ring-brand"
                                 />
                                 {editingInspection && (
@@ -950,7 +950,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleSaveEditName(account.id)}
-                                    className="px-2.5 py-1 text-xs font-bold bg-success-strong hover:bg-success-strong text-white rounded-lg inline-flex items-center gap-1"
+                                    className="px-2.5 py-1 text-xs font-semibold bg-success-strong hover:bg-success-strong text-white rounded-lg inline-flex items-center gap-1"
                                   >
                                     <Check className="w-3 h-3" />
                                     <span>Simpan Perubahan</span>
@@ -970,7 +970,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                             ) : (
                               <>
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-extrabold text-ink text-sm">
+                                  <span className="font-semibold text-ink text-sm">
                                     {account.name}
                                   </span>
                                   <button
@@ -982,13 +982,13 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                                     <Pencil className="w-3 h-3" />
                                   </button>
                                   {account.isDefault && isActive && (
-                                    <span className="inline-flex items-center gap-1 text-xs font-extrabold text-brand-ink bg-brand-soft px-2 py-0.5 rounded-md border border-brand-line">
+                                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand-ink bg-brand-soft px-2 py-0.5 rounded-md border border-brand-line">
                                       <Star className="w-3 h-3 fill-brand-ink text-brand-ink" />
                                       Utama
                                     </span>
                                   )}
                                   {!isActive && (
-                                    <span className="inline-flex items-center text-xs font-bold text-ink-soft bg-raised-2 px-2 py-0.5 rounded-md">
+                                    <span className="inline-flex items-center text-xs font-semibold text-ink-soft bg-raised-2 px-2 py-0.5 rounded-md">
                                       Nonaktif
                                     </span>
                                   )}
@@ -1014,7 +1014,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleToggleActive(account)}
-                              className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors border inline-flex items-center gap-1 ${
+                              className={`px-2 py-1 text-xs font-semibold rounded-lg transition-colors border inline-flex items-center gap-1 ${
                                 isActive
                                   ? 'text-success bg-success-soft border-success-line hover:bg-success-soft'
                                   : 'text-ink-soft bg-surface hover:bg-raised-2'
@@ -1028,7 +1028,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSetDefault(account.id)}
-                                className="px-2 py-1 text-xs font-bold text-brand-ink hover:text-brand-ink hover:bg-brand-soft rounded-lg transition-colors border border-brand-line"
+                                className="px-2 py-1 text-xs font-semibold text-brand-ink hover:text-brand-ink hover:bg-brand-soft rounded-lg transition-colors border border-brand-line"
                               >
                                 Jadikan Utama
                               </button>
@@ -1055,7 +1055,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsAddingQris(true)}
-                  className="px-3.5 py-1.5 bg-brand hover:bg-card text-white font-bold text-xs rounded-full"
+                  className="px-3.5 py-1.5 bg-brand hover:bg-card text-white font-semibold text-xs rounded-full"
                 >
                   + Tambah QRIS Sekarang
                 </button>
@@ -1070,9 +1070,9 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
             {/* Section: Rekening Bank */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
                   <Building className="w-4 h-4 text-brand-ink" />
-                  <span>Rekening Bank Host</span>
+                  <span>Rekening bank</span>
                 </span>
                 <span className="text-xs text-muted font-medium">
                   {bankAccounts.length} Rekening
@@ -1088,11 +1088,11 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                       className="p-3 rounded-2xl bg-raised flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink flex items-center justify-center shrink-0 font-black text-xs">
+                        <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink flex items-center justify-center shrink-0 font-semibold text-xs">
                           {b.bankName.slice(0, 3).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-extrabold text-ink text-sm">
+                          <div className="font-semibold text-ink text-sm">
                             {b.bankName} • <span className="">{b.accountNumber}</span>
                           </div>
                           <div className="text-xs text-muted">
@@ -1120,7 +1120,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
               {/* Add Bank Form */}
               <div className="p-3.5 rounded-2xl bg-brand-soft border border-brand-line space-y-2.5">
-                <span className="text-xs font-bold text-brand-ink block">
+                <span className="text-xs font-semibold text-brand-ink block">
                   + Tambah Rekening Bank Baru
                 </span>
 
@@ -1140,7 +1140,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                   {newBankName === 'Lainnya' ? (
                     <input
                       type="text"
-                      placeholder="Nama Bank (misal: Bank DKI)"
+                      placeholder="Nama bank"
                       value={customBankName}
                       onChange={(e) => setCustomBankName(e.target.value)}
                       className="p-2 rounded-xl bg-surface text-xs text-ink"
@@ -1171,7 +1171,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddBank}
-                  className="w-full py-2 rounded-xl bg-brand hover:bg-card active:bg-card text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full py-2 rounded-xl bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Simpan Rekening Bank</span>
@@ -1182,9 +1182,9 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
             {/* Section: E-Wallet */}
             <div className="space-y-3 pt-2 border-t border-line">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-ink flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
                   <Wallet className="w-4 h-4 text-success" />
-                  <span>E-Wallet Host</span>
+                  <span>E-wallet</span>
                 </span>
                 <span className="text-xs text-muted font-medium">
                   {eWallets.length} E-Wallet
@@ -1200,11 +1200,11 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                       className="p-3 rounded-2xl bg-raised flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-success-soft text-success flex items-center justify-center shrink-0 font-black text-xs">
+                        <div className="w-8 h-8 rounded-xl bg-success-soft text-success flex items-center justify-center shrink-0 font-semibold text-xs">
                           {w.walletType.slice(0, 3).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-extrabold text-ink text-sm">
+                          <div className="font-semibold text-ink text-sm">
                             {w.walletType} • <span className="">{w.accountNumber}</span>
                           </div>
                           <div className="text-xs text-muted">
@@ -1232,7 +1232,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
               {/* Add E-Wallet Form */}
               <div className="p-3.5 rounded-2xl bg-success-soft border border-success-line space-y-2.5">
-                <span className="text-xs font-bold text-success block">
+                <span className="text-xs font-semibold text-success block">
                   + Tambah E-Wallet Baru
                 </span>
 
@@ -1252,7 +1252,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                   {newWalletType === 'Lainnya' ? (
                     <input
                       type="text"
-                      placeholder="Nama E-Wallet (misal: i.saku)"
+                      placeholder="Nama e-wallet"
                       value={customWalletType}
                       onChange={(e) => setCustomWalletType(e.target.value)}
                       className="p-2 rounded-xl bg-surface text-xs text-ink"
@@ -1261,7 +1261,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
                   <input
                     type="text"
-                    placeholder="Nomor Akun / HP (08...)"
+                    placeholder="Nomor HP"
                     value={newWalletNumber}
                     onChange={(e) => setNewWalletNumber(e.target.value)}
                     className="p-2 rounded-xl bg-surface border border-line text-xs text-ink focus:ring-2 focus:ring-success-line"
@@ -1283,7 +1283,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddEWallet}
-                  className="w-full py-2 rounded-xl bg-success-strong hover:bg-success-strong active:bg-success-strong text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full py-2 rounded-xl bg-success-strong hover:bg-success-strong active:bg-success-strong text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Simpan E-Wallet</span>
@@ -1293,8 +1293,8 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
 
             {/* Preview Box */}
             <div className="p-3.5 rounded-2xl bg-raised-2 text-white space-y-1.5">
-              <span className="text-xs font-bold text-on-card block">
-                Pratinjau Teks Transfer di Ringkasan & WhatsApp:
+              <span className="text-xs font-semibold text-on-card block">
+                Yang dilihat temanmu
               </span>
               <p className="text-xs text-ink leading-relaxed">
                 {StorageService.formatPaymentSummary(bankAccounts, eWallets) ||
@@ -1309,7 +1309,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="py-2.5 px-4 rounded-xl text-ink-soft hover:text-ink hover:bg-raised-2 font-bold text-xs transition-colors"
+            className="py-2.5 px-4 rounded-xl text-ink-soft hover:text-ink hover:bg-raised-2 font-semibold text-xs transition-colors"
           >
             Tutup
           </button>
@@ -1318,14 +1318,14 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({
             type="button"
             onClick={handleSaveToCloud}
             disabled={isSavingCloud}
-            className="py-2.5 px-5 rounded-full bg-brand hover:bg-card active:bg-card text-white font-bold text-xs flex items-center gap-2 hover:shadow-lg transition-all"
+            className="py-2.5 px-5 rounded-full bg-brand hover:bg-card active:bg-card text-white font-semibold text-xs flex items-center gap-2 hover:shadow-lg transition-all"
           >
             {isSavingCloud ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Cloud className="w-4 h-4 text-on-card" />
             )}
-            <span>Simpan ke Google Cloud</span>
+            <span>Simpan</span>
           </button>
         </div>
       </div>

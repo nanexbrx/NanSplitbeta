@@ -421,7 +421,16 @@ function OwnerSplitBillApp({
                       clearTimeout(syncSafetyTimer);
                       syncSafetyTimer = undefined;
                     }
-                    const merged = StorageService.mergeCloudSnapshot(cleaned);
+                    const merged = StorageService.mergeCloudSnapshot(cleaned, {
+                      allCloudIds: meta?.allCloudIds,
+                      onDeletedElsewhere: (ids) => {
+                        const openId = activeSessionRef.current?.id;
+                        if (!openId || !ids.includes(openId)) return;
+                        activeSessionRef.current = null;
+                        setActiveSession(null);
+                        setCurrentView('home');
+                      },
+                    });
                     setSessions((prev) => (prev === merged ? prev : merged));
                     // Send unsent edits only after merging, so an old copy never replaces a newer cloud one
                     if (!didPushPending) {

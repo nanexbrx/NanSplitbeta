@@ -53,6 +53,7 @@ const BASE_KEYS = {
   SAVED_CIRCLES: 'saved_circles',
   SETTINGS_DIRTY: 'settings_dirty',
   SETTINGS_UPDATED_AT: 'settings_updated_at',
+  SEEN_IN_CLOUD: 'seen_in_cloud',
 };
 
 function getDeviceClientUid(): string {
@@ -796,7 +797,7 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
 function writeSessionsForIdentity(
   sessions: BillSession[],
   googleUid: string | null,
-  options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
+  options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string; deletedSessionIds?: string[] }
 ): boolean {
   const t0 = performance.now();
   PerfProfiler.incrementCounter('ls_write_sessions');
@@ -823,7 +824,11 @@ function writeSessionsForIdentity(
     updateSessionBackupsForIdentity(
       guarded,
       googleUid,
-      options?.deletedSessionId ? new Set([options.deletedSessionId]) : undefined
+      options?.deletedSessionId
+        ? new Set([options.deletedSessionId])
+        : options?.deletedSessionIds?.length
+          ? new Set(options.deletedSessionIds)
+          : undefined
     );
     return true;
   } catch (e) {
@@ -962,13 +967,24 @@ export const StorageService = {
 
   saveSessions(
     sessions: BillSession[],
-    options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
+    options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string; deletedSessionIds?: string[] }
   ): boolean {
     return writeSessionsForIdentity(sessions, activeGoogleUid, options);
   },
 
-  mergeCloudSnapshot(cloudSessions: BillSession[]): BillSession[] {
+  /**
+   * `allCloudIds` lists every bill on the server. With it, a bill that this device has already seen
+   * there and that is now gone was deleted on another device, so it is removed here too.
+   */
+  mergeCloudSnapshot(
+    cloudSessions: BillSession[],
+    options?: { allCloudIds?: string[]; onDeletedElsewhere?: (ids: string[]) => void }
+  ): BillSession[] {
     const cleanedCloud = filterOutDemos(cloudSessions);
+    if (options?.allCloudIds) {
+      const removed = this.removeSessionsDeletedElsewhere(cleanedCloud, options.allCloudIds);
+      if (removed.length > 0) options.onDeletedElsewhere?.(removed);
+    }
     const localSessions = this.getSessions();
     const merged = mergeCloudAndLocalSessions(localSessions, cleanedCloud);
     const isUnchanged =
@@ -981,6 +997,45 @@ export const StorageService = {
       this.saveSessions(merged);
     }
     return merged;
+  },
+
+  removeSessionsDeletedElsewhere(cloudSessions: BillSession[], allCloudIds: string[]): string[] {
+    if (!activeGoogleUid) return [];
+    const key = nsKey(BASE_KEYS.SEEN_IN_CLOUD);
+    const seen = readCachedJson<Record<string, number>>(key, {}) || {};
+    const inCloud = new Set(allCloudIds);
+    const localSessions = this.getSessions();
+
+    // Unsent edits, or a version newer than the server ever had, are never thrown away
+    const removed = localSessions
+      .filter(
+        (s) =>
+          s.id in seen &&
+          !inCloud.has(s.id) &&
+          s.syncState === 'synced' &&
+          (s.updatedAt || 0) <= seen[s.id]
+      )
+      .map((s) => s.id);
+    // A server that suddenly holds nothing looks like a fault, not like someone deleting every bill
+    if (allCloudIds.length === 0 && removed.length > 1) return [];
+
+    if (removed.length > 0) {
+      const gone = new Set(removed);
+      this.saveSessions(
+        localSessions.filter((s) => !gone.has(s.id)),
+        { deletedSessionIds: removed }
+      );
+      const active = this.getActiveSession();
+      if (active && gone.has(active.id)) removeCachedKey(nsKey(BASE_KEYS.ACTIVE_SESSION));
+    }
+
+    const nextSeen: Record<string, number> = {};
+    for (const id of Object.keys(seen)) {
+      if (inCloud.has(id)) nextSeen[id] = seen[id];
+    }
+    for (const s of cloudSessions) nextSeen[s.id] = s.updatedAt || 0;
+    if (JSON.stringify(nextSeen) !== JSON.stringify(seen)) writeCachedJson(key, nextSeen);
+    return removed;
   },
 
   async pushPendingSessionsToCloud(): Promise<{

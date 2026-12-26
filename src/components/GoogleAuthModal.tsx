@@ -110,11 +110,11 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
               <Cloud className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-extrabold text-ink text-base leading-snug">
-                Akun Google & Cloud Sync
+              <h3 className="font-semibold text-ink text-base leading-snug">
+                Akun Google
               </h3>
               <p className="text-xs text-muted">
-                Penyimpanan data cloud otomatis NanSplit
+                Tagihanmu tersimpan online
               </p>
             </div>
           </div>
@@ -156,17 +156,17 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                   className="w-12 h-12 rounded-full border-2 border-white"
                 />
               ) : (
-                <div className="w-12 h-12 rounded-full bg-brand text-white flex items-center justify-center font-bold text-lg">
+                <div className="w-12 h-12 rounded-full bg-brand text-white flex items-center justify-center font-semibold text-lg">
                   {(currentUser.displayName || currentUser.email || 'U').charAt(0).toUpperCase()}
                 </div>
               )}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-extrabold text-ink text-sm truncate">
+                  <span className="font-semibold text-ink text-sm truncate">
                     {currentUser.displayName || 'Pengguna Google'}
                   </span>
-                  <span className="text-xs font-bold text-success bg-success-soft px-1.5 py-0.5 rounded">
+                  <span className="text-xs font-semibold text-success bg-success-soft px-1.5 py-0.5 rounded">
                     TERHUBUNG
                   </span>
                 </div>
@@ -181,20 +181,20 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
             {/* Cloud Status Breakdown */}
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="p-3 rounded-xl bg-raised space-y-1">
-                <span className="text-xs font-bold text-muted block">
+                <span className="text-xs font-semibold text-muted block">
                   Riwayat Patungan
                 </span>
-                <span className="font-extrabold text-ink block text-sm">
+                <span className="font-semibold text-ink block text-sm">
                   {StorageService.getSessions().length} Sesi Aktif
                 </span>
                 <span className="text-xs text-success font-medium">✓ Tersimpan di Cloud</span>
               </div>
 
               <div className="p-3 rounded-xl bg-raised space-y-1">
-                <span className="text-xs font-bold text-muted block">
+                <span className="text-xs font-semibold text-muted block">
                   Rekening & QRIS
                 </span>
-                <span className="font-extrabold text-ink block text-sm">
+                <span className="font-semibold text-ink block text-sm">
                   {StorageService.getBankAccounts().length + StorageService.getEWallets().length} Akun
                 </span>
                 <span className="text-xs text-success font-medium">✓ Siap Dibagikan</span>
@@ -207,17 +207,17 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 type="button"
                 onClick={handleManualSyncNow}
                 disabled={isLoading}
-                className="w-full py-2.5 px-4 rounded-xl bg-brand-soft hover:bg-brand-soft active:bg-brand-soft text-brand-ink font-bold text-xs flex items-center justify-center gap-2 border border-brand-line transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-brand-soft hover:bg-brand-soft active:bg-brand-soft text-brand-ink font-semibold text-xs flex items-center justify-center gap-2 border border-brand-line transition-colors"
               >
                 {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                <span>Sinkronkan Sekarang dengan Cloud</span>
+                <span>Sinkronkan sekarang</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleGoogleLogout}
                 disabled={isLoading}
-                className="w-full py-2.5 px-4 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-danger font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-surface hover:bg-raised active:bg-raised-2 text-danger font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
                 <span>Keluar dari Akun Google</span>
@@ -249,12 +249,12 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 </svg>
               </div>
 
-              <h4 className="font-extrabold text-ink text-lg">
+              <h4 className="font-semibold text-ink text-lg">
                 Masuk dengan Akun Google
               </h4>
 
               <p className="text-xs text-ink-soft leading-relaxed px-2">
-                Simpan riwayat patungan, nomor rekening bank, QRIS, dan data kontak langsung aman di Google Firestore.
+                Supaya tagihanmu ada di semua perangkat.
               </p>
             </div>
 
@@ -263,7 +263,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={isLoading}
-                className="w-full py-3 px-4 rounded-full bg-brand hover:bg-card active:bg-card text-white font-bold text-sm hover:shadow-lg transition-all flex items-center justify-center gap-2.5"
+                className="w-full py-3 px-4 rounded-full bg-brand hover:bg-card active:bg-card text-white font-semibold text-sm hover:shadow-lg transition-all flex items-center justify-center gap-2.5"
               >
                 {isLoading ? (
                   <Loader2 className="w-5 h-5 animate-spin" />

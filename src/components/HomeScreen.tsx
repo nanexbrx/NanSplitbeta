@@ -320,7 +320,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             <div className="space-y-3">
               <h2 id="delete-bill-title" className="text-xl font-semibold text-ink">Hapus tagihan ini?</h2>
               <p className="text-base text-ink-soft break-words">
-                Tagihan <strong className="text-ink">"{sessionToDelete.name || 'Tanpa nama'}"</strong> akan dihapus permanen dari perangkat ini dan cloud.
+                Tagihan <strong className="text-ink">"{sessionToDelete.name || 'Tanpa nama'}"</strong> akan dihapus permanen di semua perangkatmu.
               </p>
               {sessionToDelete.paymentHub?.shareToken && (
                 <p className="text-sm text-warn bg-warn-soft rounded-2xl p-4">

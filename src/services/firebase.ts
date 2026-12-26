@@ -837,7 +837,7 @@ export const FirebaseService = {
   subscribeSessions(
     callback: (
       sessions: BillSession[],
-      metadata?: { fromCache: boolean; hasPendingWrites: boolean }
+      metadata?: { fromCache: boolean; hasPendingWrites: boolean; allCloudIds?: string[] }
     ) => void,
     filterUserId?: string,
     onError?: (errorMessage: string) => void
@@ -869,6 +869,8 @@ export const FirebaseService = {
           callback(list, {
             fromCache: snapshot.metadata?.fromCache ?? false,
             hasPendingWrites: snapshot.metadata?.hasPendingWrites ?? false,
+            // Every bill on the server, unless the query limit may have cut the list short
+            allCloudIds: snapshot.size < 100 ? snapshot.docs.map((d) => d.id) : undefined,
           });
         },
         (err) => {

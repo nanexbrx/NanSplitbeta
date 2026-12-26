@@ -40,7 +40,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               <Receipt className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-bold text-ink text-base">Bill Splitting History</h2>
+              <h2 className="font-semibold text-ink text-base">Riwayat tagihan</h2>
               <p className="text-xs text-muted">{sessions.length} saved sessions</p>
             </div>
           </div>
@@ -57,7 +57,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         {/* List */}
         <div className="overflow-y-auto space-y-2 flex-1 pr-1">
           {sessions.length === 0 ? (
-            <div className="p-8 text-center text-muted text-xs">No saved split bills yet.</div>
+            <div className="p-8 text-center text-muted text-xs">Belum ada tagihan.</div>
           ) : (
             sessions.map((session) => {
               const sessionTotal = sessionTotals.get(session.id) ?? 0;
@@ -73,11 +73,11 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-ink text-sm truncate group-hover:text-brand-ink transition-colors">
-                        {session.name || 'Untitled Split'}
+                      <span className="font-semibold text-ink text-sm truncate group-hover:text-brand-ink transition-colors">
+                        {session.name || 'Tanpa nama'}
                       </span>
                       {session.paymentHub?.isClosed && (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold px-1.5 py-0.5 rounded bg-warn-soft text-warn border border-warn-line">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold px-1.5 py-0.5 rounded bg-warn-soft text-warn border border-warn-line">
                           <Lock className="w-2.5 h-2.5" />
                           Ditutup
                         </span>
@@ -99,7 +99,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   </div>
 
                   <div className="text-right shrink-0 flex items-center gap-2">
-                    <div className="text-sm font-bold text-ink">
+                    <div className="text-sm font-semibold text-ink">
                       {formatCurrency(sessionTotal, session.currency)}
                     </div>
 
@@ -111,7 +111,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         setSessionToDelete(session);
                       }}
                       className="p-1.5 text-muted hover:text-danger hover:bg-danger-soft rounded-md transition-colors"
-                      title="Delete session"
+                      title="Hapus tagihan"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -130,13 +130,13 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                 <AlertTriangle className="w-4 h-4" />
               </div>
               <div className="space-y-1.5">
-                <h4 className="font-bold text-ink text-sm">Hapus Sesi?</h4>
+                <h4 className="font-semibold text-ink text-sm">Hapus tagihan ini?</h4>
                 <p className="text-xs text-muted mt-0.5">
-                  "{sessionToDelete.name || 'Untitled Split'}" akan dihapus permanen.
+                  "{sessionToDelete.name || 'Tanpa nama'}" akan dihapus permanen di semua perangkatmu.
                 </p>
                 {sessionToDelete.paymentHub?.shareToken && (
                   <p className="text-xs text-warn bg-warn-soft border border-warn-line rounded-lg p-2 leading-relaxed">
-                    Link Payment Hub yang terhubung juga akan dinonaktifkan permanen.
+                    Link tagihannya juga mati.
                   </p>
                 )}
                 {deleteError && (

@@ -294,6 +294,71 @@ await check('An edit made right after a hub sync is still uploaded', () => {
   assert.equal(sync.isHubSyncResult({ ...synced, name: 'Diubah', updatedAt: t + 500 }, t + 500), false);
 });
 
+const receiveAll = () => {
+  const gone: string[] = [];
+  StorageService.mergeCloudSnapshot(
+    [...cloud.values()].map((s) => ({ ...JSON.parse(JSON.stringify(s)), syncState: 'synced' })),
+    { allCloudIds: [...cloud.keys()], onDeletedElsewhere: (ids) => gone.push(...ids) }
+  );
+  return gone;
+};
+const has = (id: string) => StorageService.getSessions().some((s) => s.id === id);
+
+await check('A bill deleted on one device disappears from the other', () => {
+  cloud.clear();
+  const laptop = newDevice();
+  const phone = newDevice();
+  on(laptop, () => {
+    for (const id of ['d1', 'd2']) {
+      StorageService.saveSession(makeBill(id));
+      upload(id);
+    }
+    receiveAll();
+  });
+  on(phone, receiveAll);
+  on(phone, () => assert.equal(has('d1') && has('d2'), true));
+  cloud.delete('d1');
+  on(phone, () => assert.deepEqual(receiveAll(), ['d1']));
+  on(phone, () => assert.equal(has('d1'), false));
+  on(phone, () => assert.equal(has('d2'), true));
+  on(phone, () => assert.deepEqual(receiveAll(), [], 'it must not come back or be reported twice'));
+});
+
+await check('A missing bill is kept when it was never on the server or has unsent edits', () => {
+  cloud.clear();
+  const phone = newDevice();
+  on(phone, () => {
+    for (const id of ['k1', 'k2']) {
+      StorageService.saveSession(makeBill(id));
+      upload(id);
+    }
+    receiveAll();
+    StorageService.saveSession(makeBill('neverSent'));
+  });
+  on(phone, () => edit('k1', { name: 'Diubah offline' }));
+  cloud.delete('k1');
+  on(phone, () => assert.deepEqual(receiveAll(), []));
+  on(phone, () => assert.equal(has('k1') && has('k2') && has('neverSent'), true));
+});
+
+await check('An empty or cut-off server list never wipes the bills on a device', () => {
+  cloud.clear();
+  const phone = newDevice();
+  on(phone, () => {
+    for (const id of ['w1', 'w2']) {
+      StorageService.saveSession(makeBill(id));
+      upload(id);
+    }
+    receiveAll();
+  });
+  cloud.delete('w1');
+  on(phone, receive); // no full list given
+  on(phone, () => assert.equal(has('w1'), true));
+  cloud.clear();
+  on(phone, () => assert.deepEqual(receiveAll(), []));
+  on(phone, () => assert.equal(has('w1') && has('w2'), true));
+});
+
 Date.now = realNow;
 if (failures.length) {
   console.error(`${failures.length} check(s) failed`);

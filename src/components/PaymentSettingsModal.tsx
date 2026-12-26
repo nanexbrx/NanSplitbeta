@@ -343,11 +343,11 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
               <CreditCard className="w-5 h-5 text-brand-ink" />
             </div>
             <div>
-              <h2 className="font-extrabold text-ink text-lg sm:text-xl tracking-tight">
+              <h2 className="font-semibold text-ink text-lg sm:text-xl tracking-tight">
                 Rekening, E-Wallet & QRIS
               </h2>
               <p className="text-xs text-muted font-medium">
-                Tujuan pembayaran host yang tersimpan di Google Cloud
+                Tujuan transfer temanmu
               </p>
             </div>
           </div>
@@ -363,7 +363,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex p-1 bg-raised rounded-2xl gap-1 text-xs font-bold">
+        <div className="flex p-1 bg-raised rounded-2xl gap-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setActiveTab('banks')}
@@ -376,7 +376,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             <Landmark className="w-3.5 h-3.5" />
             <span>Rekening Bank</span>
             {bankAccounts.length > 0 && (
-              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-extrabold">
+              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-semibold">
                 {bankAccounts.length}
               </span>
             )}
@@ -394,7 +394,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
             <Smartphone className="w-3.5 h-3.5" />
             <span>E-Wallet</span>
             {eWallets.length > 0 && (
-              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-extrabold">
+              <span className="ml-1 text-xs bg-brand-soft text-brand-ink px-1.5 py-0.2 rounded-full font-semibold">
                 {eWallets.length}
               </span>
             )}
@@ -422,9 +422,9 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
           <div className="space-y-4">
             {/* Input Form Card */}
             <div className="p-4 rounded-2xl bg-raised space-y-3">
-              <div className="text-xs font-bold text-ink flex items-center gap-1.5">
+              <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
                 <Plus className="w-4 h-4 text-brand-ink" />
-                <span>Tambah Nomor Rekening Bank</span>
+                <span>Tambah rekening</span>
               </div>
 
               {/* Quick Select Buttons */}
@@ -434,7 +434,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     key={b}
                     type="button"
                     onClick={() => setBankName(b)}
-                    className={`text-xs font-bold py-1 px-2.5 rounded-lg border transition-all ${
+                    className={`text-xs font-semibold py-1 px-2.5 rounded-lg border transition-all ${
                       bankName === b
                         ? 'bg-brand text-white border-brand'
                         : 'bg-surface text-ink-soft'
@@ -447,7 +447,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Nama Bank
                   </label>
                   <input
@@ -460,7 +460,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Nomor Rekening
                   </label>
                   <input
@@ -473,7 +473,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Atas Nama (a.n.)
                   </label>
                   <input
@@ -497,23 +497,23 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddBank}
-                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center gap-1.5"
+                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-semibold rounded-full transition-colors flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Simpan ke Daftar Rekening</span>
+                  <span>Simpan</span>
                 </button>
               </div>
             </div>
 
             {/* List of Saved Bank Accounts */}
             <div className="space-y-2">
-              <div className="text-xs font-bold text-muted">
+              <div className="text-xs font-semibold text-muted">
                 Daftar Rekening Bank Tersimpan ({bankAccounts.length})
               </div>
 
               {bankAccounts.length === 0 ? (
                 <div className="p-4 rounded-2xl border border-dashed border-line text-center text-xs text-muted">
-                  Belum ada rekening bank. Tambahkan di atas agar teman dapat mentransfer via bank.
+                  Belum ada rekening.
                 </div>
               ) : (
                 bankAccounts.map((account) => (
@@ -522,13 +522,13 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     className="p-3 rounded-2xl bg-surface flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink font-extrabold text-xs flex items-center justify-center border border-brand-line shrink-0">
+                      <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand-ink font-semibold text-xs flex items-center justify-center border border-brand-line shrink-0">
                         {account.bankName.slice(0, 3).toUpperCase()}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-ink text-xs">{account.bankName}</span>
-                          <span className=" text-xs font-bold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
+                          <span className="font-semibold text-ink text-xs">{account.bankName}</span>
+                          <span className=" text-xs font-semibold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
                             {account.accountNumber}
                           </span>
                         </div>
@@ -568,7 +568,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
           <div className="space-y-4">
             {/* Input Form Card */}
             <div className="p-4 rounded-2xl bg-raised space-y-3">
-              <div className="text-xs font-bold text-ink flex items-center gap-1.5">
+              <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
                 <Plus className="w-4 h-4 text-brand-ink" />
                 <span>Tambah Akun E-Wallet</span>
               </div>
@@ -580,7 +580,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     key={w}
                     type="button"
                     onClick={() => setWalletType(w)}
-                    className={`text-xs font-bold py-1 px-2.5 rounded-lg border transition-all ${
+                    className={`text-xs font-semibold py-1 px-2.5 rounded-lg border transition-all ${
                       walletType === w
                         ? 'bg-brand text-white border-brand'
                         : 'bg-surface text-ink-soft'
@@ -593,7 +593,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Jenis E-Wallet
                   </label>
                   <input
@@ -606,7 +606,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Nomor HP / Akun
                   </label>
                   <input
@@ -619,7 +619,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-muted block mb-1">
+                  <label className="text-xs font-semibold text-muted block mb-1">
                     Atas Nama (a.n.)
                   </label>
                   <input
@@ -643,23 +643,23 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddWallet}
-                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center gap-1.5"
+                  className="py-2 px-4 bg-brand hover:bg-card text-white text-xs font-semibold rounded-full transition-colors flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Simpan ke Daftar E-Wallet</span>
+                  <span>Simpan</span>
                 </button>
               </div>
             </div>
 
             {/* List of Saved E-Wallets */}
             <div className="space-y-2">
-              <div className="text-xs font-bold text-muted">
+              <div className="text-xs font-semibold text-muted">
                 Daftar E-Wallet Tersimpan ({eWallets.length})
               </div>
 
               {eWallets.length === 0 ? (
                 <div className="p-4 rounded-2xl border border-dashed border-line text-center text-xs text-muted">
-                  Belum ada akun e-wallet. Tambahkan di atas agar teman dapat membayar via GoPay, OVO, atau DANA.
+                  Belum ada e-wallet.
                 </div>
               ) : (
                 eWallets.map((wallet) => (
@@ -668,13 +668,13 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     className="p-3 rounded-2xl bg-surface flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-success-soft text-success font-extrabold text-xs flex items-center justify-center border border-success-line shrink-0">
+                      <div className="w-8 h-8 rounded-xl bg-success-soft text-success font-semibold text-xs flex items-center justify-center border border-success-line shrink-0">
                         {wallet.walletType.slice(0, 3).toUpperCase()}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-ink text-xs">{wallet.walletType}</span>
-                          <span className=" text-xs font-bold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
+                          <span className="font-semibold text-ink text-xs">{wallet.walletType}</span>
+                          <span className=" text-xs font-semibold text-ink-soft bg-raised px-2 py-0.5 rounded-md">
                             {wallet.accountNumber}
                           </span>
                         </div>
@@ -713,12 +713,12 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         {activeTab === 'qris' && (
           <div className="space-y-4">
             <div className="p-3.5 rounded-2xl bg-brand-soft border border-brand-line text-xs text-ink-soft space-y-1.5">
-              <div className="font-bold text-brand-ink flex items-center gap-1.5">
+              <div className="font-semibold text-brand-ink flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-brand-ink" />
-                <span>QRIS Statis Host & Otomatis Dinamis Per Orang</span>
+                <span>QRIS</span>
               </div>
               <p className="text-xs text-ink-soft leading-relaxed">
-                Upload atau tempel QRIS statis toko/rekening Anda. NanSplit akan otomatis menghasilkan QRIS dinamis ber-nominal tepat untuk masing-masing teman di tagihan!
+                Unggah QRIS-mu. Nominal tiap teman terisi sendiri.
               </p>
             </div>
 
@@ -728,7 +728,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isDecodingQr}
-                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5"
+                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
               >
                 <Upload className="w-4 h-4 text-brand-ink" />
                 <span>{isDecodingQr ? 'Membaca...' : 'Upload Gambar QRIS'}</span>
@@ -738,7 +738,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={isDecodingQr}
-                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5"
+                className="py-2.5 px-3 bg-surface hover:bg-raised text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5"
               >
                 <Camera className="w-4 h-4 text-brand-ink" />
                 <span>Foto QRIS (Kamera)</span>
@@ -747,8 +747,8 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
             {/* Textarea for raw string */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-muted block">
-                Teks Payload EMVCo QRIS (Opsional Tempel Langsung)
+              <label className="text-xs font-semibold text-muted block">
+                Atau tempel kode QRIS
               </label>
               <textarea
                 value={qrisPayload}
@@ -771,18 +771,18 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
               <div className="p-4 rounded-2xl bg-surface flex items-center gap-4">
                 <div className="bg-white p-2 rounded-xl border border-line shrink-0">
                   <canvas ref={qrisCanvasRef} className="w-[100px] h-[100px] block" />
-                  <div className="text-xs font-bold text-center text-muted mt-1">
+                  <div className="text-xs font-semibold text-center text-muted mt-1">
                     Preview Statis
                   </div>
                 </div>
 
                 <div className="space-y-1.5 text-xs flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-extrabold text-ink text-sm truncate">
+                    <span className="font-semibold text-ink text-sm truncate">
                       {merchantInfo.merchantName}
                     </span>
                     {merchantInfo.crcValid && (
-                      <span className="text-xs font-bold text-success bg-success-soft px-2 py-0.5 rounded-full shrink-0">
+                      <span className="text-xs font-semibold text-success bg-success-soft px-2 py-0.5 rounded-full shrink-0">
                         CRC Valid
                       </span>
                     )}
@@ -800,7 +800,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleQrisTextChange('')}
-                      className="text-xs font-bold text-danger hover:text-danger flex items-center gap-1"
+                      className="text-xs font-semibold text-danger hover:text-danger flex items-center gap-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Hapus QRIS Ini</span>
@@ -824,14 +824,14 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
         <div className="pt-2 border-t border-line flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-1.5 text-xs text-muted">
             <Cloud className="w-4 h-4 text-brand-ink" />
-            <span>Tersinkron ke Google Cloud Firestore</span>
+            <span>Tersimpan online</span>
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 sm:flex-initial py-2.5 px-4 bg-raised hover:bg-raised-2 text-ink-soft text-xs font-bold rounded-xl transition-colors"
+              className="flex-1 sm:flex-initial py-2.5 px-4 bg-raised hover:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl transition-colors"
             >
               Tutup
             </button>
@@ -841,10 +841,10 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
               id="save-cloud-payment-btn"
               onClick={handleSaveToCloud}
               disabled={isSavingCloud}
-              className="flex-1 sm:flex-initial py-2.5 px-5 bg-brand hover:bg-card text-white text-xs font-bold rounded-full transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              className="flex-1 sm:flex-initial py-2.5 px-5 bg-brand hover:bg-card text-white text-xs font-semibold rounded-full transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Cloud className="w-4 h-4" />
-              <span>{isSavingCloud ? 'Menyimpan ke Cloud...' : 'Simpan ke Google Cloud'}</span>
+              <span>{isSavingCloud ? 'Menyimpan...' : 'Simpan'}</span>
             </button>
           </div>
         </div>

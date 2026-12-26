@@ -52,7 +52,8 @@ import {
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
 import { formatDateId } from '../utils/date';
-import { parseTLV, findTag } from '../services/qrisEngine';
+import { parseTLV, findTag, generateMemberPaymentQris } from '../services/qrisEngine';
+import { getShortfall } from '../utils/outstandingAmount';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
@@ -389,6 +390,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
   // Proof upload + automatic AI verification state (Member's own proof only)
   const [submittedProof, setSubmittedProof] = useState<TransferProofSubmission | null>(null);
+  const [ownProofs, setOwnProofs] = useState<TransferProofSubmission[]>([]);
+  const [payFullAnyway, setPayFullAnyway] = useState(false);
   const [verifyingProofAi, setVerifyingProofAi] = useState(false);
   const [previewingSubmittedProof, setPreviewingSubmittedProof] = useState(false);
 
@@ -522,6 +525,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   // Reset proof preview & breakdown pagination ONLY when switching member or shareToken
   useEffect(() => {
     setSubmittedProof(null);
+    setOwnProofs([]);
+    setPayFullAnyway(false);
     setVerifyingProofAi(false);
     setPreviewingSubmittedProof(false);
     setVisibleReceiptBreakdownCount(12);
@@ -536,8 +541,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       shareToken,
       selectedMemberId,
       submittedProof?.visitorUid,
-      (existing) => {
+      (existing, allProofs) => {
         if (!existing) return;
+        if (allProofs) setOwnProofs(allProofs);
         setSubmittedProof((prev) => {
           if (!prev) return existing;
           if (
@@ -759,8 +765,24 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     );
   }, [activeMemberQrisOptions, selectedMemberQrisId]);
 
-  const activeMemberQrisPayload =
+  // Transfer sebelumnya kurang: QR dan nominal yang disalin berisi sisanya, bukan tagihan penuh
+  const shortfall = useMemo(() => {
+    if (!memberDetail || memberDetail.isPayer || memberDetail.paymentStatus === 'manually_paid') return null;
+    const latest = submittedProof?.memberId === memberDetail.memberId ? submittedProof : null;
+    const proofs = ownProofs.filter(
+      (p) => p.memberId === memberDetail.memberId && p.proofId !== latest?.proofId
+    );
+    return getShortfall(memberDetail.finalTotal ?? 0, latest ? [latest, ...proofs] : proofs);
+  }, [memberDetail, submittedProof, ownProofs]);
+  const isPayingRest = Boolean(shortfall && !payFullAnyway);
+  const amountToPay = shortfall && !payFullAnyway ? shortfall.remaining : (memberDetail?.finalTotal ?? 0);
+
+  const fullAmountQrisPayload =
     selectedMemberQrisOption?.payload || (hub?.hasQris ? memberDetail?.qrisPayload : null) || null;
+  const activeMemberQrisPayload = useMemo(() => {
+    if (!fullAmountQrisPayload || !isPayingRest) return fullAmountQrisPayload;
+    return generateMemberPaymentQris(fullAmountQrisPayload, amountToPay).payload || null;
+  }, [fullAmountQrisPayload, isPayingRest, amountToPay]);
   const activeMemberQrisMerchantName =
     selectedMemberQrisOption?.merchantName ||
     selectedMemberQrisOption?.name ||
@@ -775,7 +797,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setQrisError(null);
     if (isVerifiedPayerMode || !hub?.hasQris) return;
     const payload = activeMemberQrisPayload;
-    const total = memberDetail?.finalTotal ?? 0;
+    const total = amountToPay;
     const isPayer = Boolean(memberDetail?.isPayer);
     if (!payload || total <= 0 || isPayer) return;
 
@@ -824,14 +846,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isVerifiedPayerMode, hub?.hasQris, activeMemberQrisPayload, memberDetail?.finalTotal, memberDetail?.isPayer]);
+  }, [isVerifiedPayerMode, hub?.hasQris, activeMemberQrisPayload, amountToPay, memberDetail?.isPayer]);
 
   // Pre-build framed QRIS PNG File in the background so iOS navigator.share({ files }) runs synchronously inside user gesture
   useEffect(() => {
     setQrisShareNotice(null);
     if (isVerifiedPayerMode || !hub?.hasQris) return;
     const payload = activeMemberQrisPayload;
-    const total = memberDetail?.finalTotal ?? 0;
+    const total = amountToPay;
     const isPayer = Boolean(memberDetail?.isPayer);
     if (!payload || total <= 0 || isPayer || !qrisVerified) {
       return;
@@ -885,7 +907,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     hub?.hasQris,
     activeMemberQrisPayload,
     activeMemberQrisMerchantName,
-    memberDetail?.finalTotal,
+    amountToPay,
     memberDetail?.memberName,
     memberDetail?.isPayer,
     hub?.currency,
@@ -922,7 +944,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     setQrisShareNotice(null);
 
     const memberName = memberDetail?.memberName || 'Anggota';
-    const total = memberDetail?.finalTotal ?? 0;
+    const total = amountToPay;
     const currency = hub?.currency || 'IDR';
     const fallbackMerchantName = activeMemberQrisMerchantName;
     const fileName = buildQrisShareFileName(memberName, total);
@@ -1586,7 +1608,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 !isSelectedMemberPaid &&
                 memberDetail.finalTotal > 0 &&
                 !isHubClosed &&
-                (!ownSubmittedProofForSelected || ownSubmittedProofForSelected.status === 'rejected')
+                (!ownSubmittedProofForSelected ||
+                  ownSubmittedProofForSelected.status === 'rejected' ||
+                  Boolean(shortfall))
             );
             const payNoticeNode = qrisShareNotice && (
                   <p
@@ -1777,13 +1801,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               </button>
                             </div>
 
-                            <div className="mt-6 text-sm text-on-card">Tagihanmu</div>
+                            <div className="mt-6 text-sm text-on-card">{isPayingRest ? 'Sisa tagihanmu' : 'Tagihanmu'}</div>
                             <div className="flex items-center justify-between gap-3">
                               <div className="text-[clamp(1.875rem,10.5vw,2.75rem)] leading-[1.2] font-semibold tracking-tight tabular-nums text-white">
-                                {formatCurrency(memberDetail.finalTotal ?? 0, hub.currency || 'IDR')}
+                                {formatCurrency(amountToPay, hub.currency || 'IDR')}
                               </div>
                               <CopyTextButton
-                                text={String(Math.round(memberDetail.finalTotal ?? 0))}
+                                text={String(Math.round(amountToPay))}
                                 compactIconOnly
                                 className="min-h-11 min-w-11 shrink-0 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors flex items-center justify-center cursor-pointer"
                                 title="Salin nominal pas"
@@ -1817,6 +1841,20 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                               : 'Belum bayar'}
                               </span>
                             </div>
+                            {shortfall && !isSelectedMemberPaid && (
+                              <div className="mt-4 pt-4 border-t border-white/15 text-sm text-on-card">
+                                <p>
+                                  {`Transfer yang terbaca ${formatCurrency(shortfall.paid, hub.currency || 'IDR')} dari ${formatCurrency(memberDetail.finalTotal ?? 0, hub.currency || 'IDR')}.`}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => setPayFullAnyway((v) => !v)}
+                                  className="mt-1 min-h-11 text-white font-medium underline underline-offset-4 cursor-pointer"
+                                >
+                                  {isPayingRest ? 'Salah baca? Pakai tagihan penuh' : 'Bayar sisanya saja'}
+                                </button>
+                              </div>
+                            )}
                           </>
                         )}
                       </section>
@@ -1927,7 +1965,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               </div>
                               <div className="text-center w-full">
                                 <div className="text-lg font-semibold tabular-nums text-ink">
-                                  {formatCurrency(memberDetail.finalTotal, hub.currency)}
+                                  {formatCurrency(amountToPay, hub.currency)}
                                 </div>
                                 {activeMemberQrisMerchantName && (
                                   <div className="text-xs text-muted truncate">

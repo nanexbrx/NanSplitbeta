@@ -7066,7 +7066,7 @@ export const PaymentHubService = {
     shareToken: string,
     memberId: string,
     visitorUidOverride: string | null | undefined,
-    onProof: (proof: TransferProofSubmission | null) => void
+    onProof: (proof: TransferProofSubmission | null, allProofs?: TransferProofSubmission[]) => void
   ): () => void {
     if (!ownerUid || !isValidShareTokenFormat(shareToken) || !memberId) {
       return () => {};
@@ -7138,7 +7138,7 @@ export const PaymentHubService = {
                 return;
               }
               list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-              onProof(list[0]);
+              onProof(list[0], list);
             },
             () => {}
           );

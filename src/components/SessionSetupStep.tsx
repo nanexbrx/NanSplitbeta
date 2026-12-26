@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, Suspense, lazy } from 'react';
-import { Sparkles, MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
+import { MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
 import { BillSession, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
@@ -29,10 +29,10 @@ interface SessionSetupStepProps {
 const POPULAR_EMOJIS = ['🍜', '🍕', '☕', '🍔', '🍣', '🥩', '🍻', '🍰', '🎉'];
 
 const CURRENCIES: { code: CurrencyCode; label: string; symbol: string }[] = [
-  { code: 'IDR', label: 'IDR (Indonesian Rupiah)', symbol: 'Rp' },
-  { code: 'USD', label: 'USD (US Dollar)', symbol: '$' },
-  { code: 'SGD', label: 'SGD (Singapore Dollar)', symbol: 'S$' },
-  { code: 'MYR', label: 'MYR (Malaysian Ringgit)', symbol: 'RM' },
+  { code: 'IDR', label: 'IDR (Rupiah)', symbol: 'Rp' },
+  { code: 'USD', label: 'USD (Dolar AS)', symbol: '$' },
+  { code: 'SGD', label: 'SGD (Dolar Singapura)', symbol: 'S$' },
+  { code: 'MYR', label: 'MYR (Ringgit Malaysia)', symbol: 'RM' },
   { code: 'EUR', label: 'EUR (Euro)', symbol: '€' },
 ];
 
@@ -134,28 +134,16 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
     <div className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-6">
       {/* Header */}
       <div>
-        <div className="text-xs font-bold text-brand-ink mb-1">
-          Step 1 of 4 • Session Details
-        </div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink">
-          Create Split Bill
-        </h1>
-        <p className="text-sm text-muted mt-1">
-          Name your session. Multiple receipts and participants will be linked to this split.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Tagihan baru</h1>
       </div>
 
-      <form onSubmit={handleSubmit} className="bg-surface p-6 rounded-xl space-y-5">
+      <form onSubmit={handleSubmit} className="bg-surface p-5 rounded-3xl space-y-5">
         {/* Session Name */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <label htmlFor="session-name-input" className="block text-xs font-bold text-ink-soft">
-              Session Name
+            <label htmlFor="session-name-input" className="block text-sm font-medium text-ink-soft">
+              Nama tagihan
             </label>
-            <span className="text-xs font-semibold text-brand-ink flex items-center gap-1">
-              <Sparkles className="w-3 h-3" />
-              Otomatis terisi dari foto struk
-            </span>
           </div>
           <div className="relative">
             <input
@@ -164,17 +152,16 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Kosongkan untuk otomatis dari nama resto di struk, atau ketik nama sesi..."
+              placeholder="Makan akhir tahun"
               className="w-full px-4 py-2.5 bg-surface border border-line rounded-lg text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all text-sm sm:text-base font-medium"
             />
           </div>
           <p className="text-xs text-muted leading-relaxed">
-            Jika dikosongkan, nama sesi otomatis diisi nama restoran / merchant saat foto struk diambil.
+            Boleh kosong. Nanti diisi nama tempat dari struk.
           </p>
 
           {/* Emoji Quick Picker */}
           <div className="flex items-center gap-1.5 flex-wrap pt-1">
-            <span className="text-xs text-muted font-medium mr-1">Quick icon:</span>
             {POPULAR_EMOJIS.map((emoji) => (
               <button
                 type="button"
@@ -190,8 +177,8 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
 
         {/* Location (Optional) */}
         <div className="space-y-1.5">
-          <label htmlFor="session-location-input" className="block text-xs font-bold text-ink-soft">
-            Location / Restaurant <span className="text-muted font-normal lowercase">(optional)</span>
+          <label htmlFor="session-location-input" className="block text-sm font-medium text-ink-soft">
+            Tempat <span className="text-muted font-normal lowercase">(opsional)</span>
           </label>
           <div className="relative">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted">
@@ -202,7 +189,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
               type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              placeholder="e.g. Ippudo Senayan City"
+              placeholder="Ippudo Senayan City"
               className="w-full pl-9 pr-4 py-2 bg-surface border border-line rounded-lg text-sm text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all"
             />
           </div>
@@ -213,9 +200,9 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           <div>
             <label
               htmlFor="session-date-input"
-              className="block text-xs font-bold text-ink-soft leading-4 mb-2"
+              className="block text-sm font-medium text-ink-soft leading-4 mb-2"
             >
-              Date
+              Tanggal
             </label>
             <div className="date-currency-field-wrap">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted">
@@ -234,9 +221,9 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           <div>
             <label
               htmlFor="session-currency-select"
-              className="block text-xs font-bold text-ink-soft leading-4 mb-2"
+              className="block text-sm font-medium text-ink-soft leading-4 mb-2"
             >
-              Currency
+              Mata uang
             </label>
             <div className="date-currency-field-wrap">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-muted">
@@ -263,14 +250,14 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
 
         {/* Per-Member Total-Bill Discount (when editing an existing session with members) */}
         {sessionMembers.length > 0 && (
-          <div className="p-4 bg-danger-soft border border-danger-line rounded-xl space-y-2.5">
+          <div className="p-4 bg-raised rounded-xl space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-ink-soft">
-                Diskon Total Semua Bill (Per Orang){' '}
+              <span className="text-xs font-semibold text-ink-soft">
+                Potongan per orang{' '}
                 <span className="text-muted font-normal lowercase">(opsional)</span>
               </span>
               {Object.values<number>(memberGlobalDiscounts).some((v) => Number(v) > 0) && (
-                <span className="text-xs font-bold text-danger">
+                <span className="text-xs font-semibold text-success">
                   -{formatCurrency(
                     Object.values<number>(memberGlobalDiscounts).reduce<number>((s, v) => s + (Number(v) || 0), 0),
                     currency
@@ -285,7 +272,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                   <div key={m.id} className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-ink truncate">{m.name}</span>
                     <div className="relative flex items-center shrink-0">
-                      <span className="absolute left-2.5 text-xs font-bold text-danger pointer-events-none">
+                      <span className="absolute left-2.5 text-xs text-muted pointer-events-none">
                         -{CURRENCIES.find((c) => c.code === currency)?.symbol || currency}
                       </span>
                       <input
@@ -310,7 +297,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                           });
                         }}
                         placeholder="0"
-                        className="w-32 pl-9 pr-2.5 py-1.5 bg-surface border border-line rounded-lg text-xs font-bold text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-danger-line focus:border-danger-line text-right"
+                        className="w-32 pl-9 pr-2.5 py-1.5 bg-surface border border-line rounded-lg text-xs font-semibold text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-danger-line focus:border-danger-line text-right"
                       />
                     </div>
                   </div>
@@ -318,7 +305,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
               })}
             </div>
             <p className="text-xs text-muted leading-relaxed">
-              Mengurangi total akhir masing-masing orang di semua struk (di luar diskon per struk).
+              Dikurangi dari total akhir orangnya.
             </p>
           </div>
         )}
@@ -328,16 +315,16 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-brand-ink" />
-              <span className="text-xs font-bold text-ink">
-                Rekening / E-Wallet Sesi Ini
+              <span className="text-xs font-semibold text-ink">
+                Tujuan transfer
               </span>
               {resolvedPayments.isCustomSelection ? (
-                <span className="text-xs font-bold text-brand-ink bg-brand-soft border border-brand-line px-2 py-0.5 rounded-md">
-                  Kustom ({resolvedPayments.bankAccounts.length + resolvedPayments.eWallets.length} Dipilih)
+                <span className="text-xs font-semibold text-brand-ink bg-brand-soft border border-brand-line px-2 py-0.5 rounded-md">
+                  {resolvedPayments.bankAccounts.length + resolvedPayments.eWallets.length} dipilih
                 </span>
               ) : (
                 <span className="text-xs font-semibold text-muted bg-surface px-2 py-0.5 rounded-md">
-                  Semua ({resolvedPayments.bankAccounts.length + resolvedPayments.eWallets.length} Akun)
+                  {resolvedPayments.bankAccounts.length + resolvedPayments.eWallets.length} rekening
                 </span>
               )}
             </div>
@@ -345,16 +332,12 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
             <button
               type="button"
               onClick={() => setShowPaymentModal(true)}
-              className="px-2.5 py-1 text-xs font-bold text-brand-ink hover:text-brand-ink bg-surface hover:border-brand-line rounded-lg transition-colors flex items-center gap-1"
+              className="px-2.5 py-1 text-xs font-semibold text-brand-ink hover:text-brand-ink bg-surface hover:border-brand-line rounded-lg transition-colors flex items-center gap-1"
             >
               <SlidersHorizontal className="w-3 h-3" />
-              <span>Pilih Metode</span>
+              <span>Pilih</span>
             </button>
           </div>
-
-          <p className="text-xs text-muted">
-            Tentukan rekening dan e-wallet mana saja yang akan dicantumkan pada tagihan sesi ini.
-          </p>
 
           <div className="flex items-center gap-1.5 flex-wrap pt-1">
             {resolvedPayments.hasQris ? (
@@ -366,10 +349,10 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                     ? 'bg-brand-soft border-brand-line text-brand-ink hover:bg-brand-soft'
                     : 'bg-raised text-muted line-through'
                 }`}
-                title={includeQris ? 'Klik untuk nonaktifkan QRIS di sesi ini' : 'Klik untuk aktifkan QRIS di sesi ini'}
+                title={includeQris ? 'Matikan QRIS di tagihan ini' : 'Nyalakan QRIS di tagihan ini'}
               >
                 <QrCode className="w-3 h-3 text-brand-ink" />
-                <span>QRIS: {includeQris ? 'Aktif' : 'Off'}</span>
+                <span>QRIS {includeQris ? 'nyala' : 'mati'}</span>
               </button>
             ) : (
               onOpenPaymentSettings && (
@@ -380,7 +363,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                   title="Upload QRIS"
                 >
                   <QrCode className="w-3 h-3 text-warn" />
-                  <span>+ Masukkan QRIS</span>
+                  <span>Tambah QRIS</span>
                 </button>
               )
             )}
@@ -406,8 +389,8 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
               </span>
             ))}
             {resolvedPayments.bankAccounts.length === 0 && resolvedPayments.eWallets.length === 0 && (
-              <span className="text-xs text-warn italic">
-                Belum ada rekening/e-wallet dipilih (atau belum tersimpan)
+              <span className="text-xs text-muted">
+                Belum ada rekening.
               </span>
             )}
           </div>
@@ -420,7 +403,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
             onClick={onCancel}
             className="px-4 py-2 text-sm font-medium text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors"
           >
-            Cancel
+            Batal
           </button>
 
           <button
@@ -428,7 +411,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
             type="submit"
             className="px-5 py-2.5 bg-brand hover:bg-card active:bg-card text-white font-medium text-sm rounded-full transition-all flex items-center gap-2"
           >
-            <span>Continue to Members</span>
+            <span>Lanjut</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
