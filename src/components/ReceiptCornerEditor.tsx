@@ -169,8 +169,8 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
                     cx={pt.x}
                     cy={pt.y}
                     r={visualRadius}
-                    fill={isDragging ? '#D61F2B' : '#FFFFFF'}
-                    stroke={validation.valid ? '#D61F2B' : '#E11D48'}
+                    fill={isDragging ? '#2C7A6E' : '#FFFFFF'}
+                    stroke={validation.valid ? '#2C7A6E' : '#E11D48'}
                     strokeWidth={strokeWidth * 1.15}
                     className="pointer-events-none"
                   />
@@ -178,7 +178,7 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
                     cx={pt.x}
                     cy={pt.y}
                     r={Math.max(3, Math.round(visualRadius * 0.35))}
-                    fill={isDragging ? '#FFFFFF' : '#D61F2B'}
+                    fill={isDragging ? '#FFFFFF' : '#2C7A6E'}
                     className="pointer-events-none"
                   />
                   <circle

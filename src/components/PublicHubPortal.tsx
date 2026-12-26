@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Receipt as ReceiptIcon, Link2, AlertCircle, ArrowRight } from 'lucide-react';
+import { Link2, AlertCircle, ArrowRight } from 'lucide-react';
+import { Logo } from './Logo';
 import { extractHubRouteParamsFromInput } from '../utils/hubRoute';
 
 interface PublicHubPortalProps {
@@ -30,9 +31,7 @@ export const PublicHubPortal: React.FC<PublicHubPortalProps> = ({ onOpenToken })
       <header className="bg-surface border-b">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 bg-brand rounded-lg flex items-center justify-center text-white">
-              <ReceiptIcon className="w-4 h-4" />
-            </div>
+            <Logo />
             <div className="flex items-center gap-1.5">
               <span className="font-bold text-sm tracking-tight text-ink">
                 NanSplit

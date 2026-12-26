@@ -3,12 +3,12 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
-  X,
   Loader2,
   AlertCircle,
 } from 'lucide-react';
 import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
+import { formatDateId } from '../utils/date';
 import { calculateSessionBill } from '../services/calculationEngine';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { BillCard } from './BillCard';
@@ -101,20 +101,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const { summaries, totalVolume } = useMemo(() => {
+  const summaries = useMemo(() => {
     const t0 = performance.now();
     const map = new Map<string, SessionBillSummary>();
-    let volume = 0;
     for (const s of sessions) {
-      const summary = getCachedSessionSummary(s);
-      map.set(s.id, summary);
-      volume += summary.grandTotal;
+      map.set(s.id, getCachedSessionSummary(s));
     }
     PerfProfiler.recordTiming('home_calc_all_sessions', performance.now() - t0, { count: sessions.length });
-    return { summaries: map, totalVolume: volume };
+    return map;
   }, [sessions]);
 
-  // Kartu merah: tagihan yang sedang dibuka, kalau tidak ada yang belum lunas, kalau tidak ada yang terbaru
+  // Kartu utama: tagihan yang sedang dibuka, kalau tidak ada yang belum lunas, kalau tidak ada yang terbaru
   const featured =
     activeSession ??
     sessions.find((s) => !s.paymentHub?.isClosed && (summaries.get(s.id)?.remaining ?? 0) > 0) ??
@@ -124,6 +121,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     ? summaries.get(featured.id) ?? getCachedSessionSummary(featured)
     : null;
   const otherSessions = sessions.filter((s) => s.id !== featured?.id);
+
+  const closeDelete = () => {
+    setSessionToDelete(null);
+    setDeleteError(null);
+  };
 
   const openDelete = (e: React.MouseEvent, session: BillSession) => {
     e.stopPropagation();
@@ -213,7 +215,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         <section className="bg-card text-white rounded-3xl p-6">
           <h1 className="text-2xl font-semibold">Belum ada tagihan</h1>
           <p className="mt-2 text-base text-on-card">
-            Foto struknya, pilih siapa pesan apa, lalu kirim tagihan ke teman-temanmu.
+            Foto struknya, pilih siapa pesan apa, lalu kirim tagihannya ke teman.
           </p>
         </section>
       )}
@@ -223,7 +225,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           <div className="flex items-baseline justify-between gap-3">
             <h2 className="text-xl font-semibold text-ink">Tagihan lain</h2>
             <span className="text-sm text-muted">
-              {sessions.length} tagihan, {formatCurrency(totalVolume, 'IDR')}
+              {otherSessions.length} tagihan
             </span>
           </div>
           <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
@@ -247,10 +249,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         ) : paid ? (
                           <span className="text-success">Lunas</span>
                         ) : (
-                          `${summary.paidCount} dari ${summary.memberCount} sudah bayar`
+                          `${summary.paidCount}/${summary.memberCount} bayar`
                         )}
                         {' · '}
-                        {session.date || new Date(session.createdAt).toLocaleDateString('id-ID')}
+                        {formatDateId(session.date) || new Date(session.createdAt).toLocaleDateString('id-ID')}
                       </span>
                     </span>
                     <span className="text-base text-ink whitespace-nowrap">
@@ -303,54 +305,43 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </div>
       </BottomBar>
 
-      {/* Delete Confirmation Modal (100% Reliable without window.confirm) */}
+      {/* Konfirmasi hapus */}
       {sessionToDelete && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-2xl max-w-sm w-full p-5 sm:p-6 shadow-xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-start justify-between">
-              <div className="w-10 h-10 rounded-xl bg-danger-soft text-danger flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => {
-                  setSessionToDelete(null);
-                  setDeleteError(null);
-                }}
-                className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors disabled:opacity-50"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-ink">Hapus tagihan ini?</h3>
-              <p className="text-xs text-muted leading-relaxed">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-bill-title"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !isDeleting) closeDelete();
+            }}
+            className="bg-surface rounded-3xl max-w-sm w-full p-6 space-y-5"
+          >
+            <div className="space-y-3">
+              <h2 id="delete-bill-title" className="text-xl font-semibold text-ink">Hapus tagihan ini?</h2>
+              <p className="text-base text-ink-soft break-words">
                 Tagihan <strong className="text-ink">"{sessionToDelete.name || 'Tanpa nama'}"</strong> akan dihapus permanen dari perangkat ini dan cloud.
               </p>
               {sessionToDelete.paymentHub?.shareToken && (
-                <p className="text-xs text-warn bg-warn-soft border border-warn-line rounded-lg p-2.5 leading-relaxed">
-                  Link Payment Hub-nya juga mati, jadi temanmu tidak bisa membukanya lagi.
+                <p className="text-sm text-warn bg-warn-soft rounded-2xl p-4">
+                  Link tagihannya juga mati, jadi temanmu tidak bisa membukanya lagi.
                 </p>
               )}
               {deleteError && (
-                <div className="p-2.5 bg-danger-soft border border-danger-line rounded-lg text-xs text-danger flex items-start gap-2">
+                <div role="alert" className="p-4 bg-danger-soft rounded-2xl text-sm text-danger flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
                   <span>{deleteError}</span>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center gap-2 pt-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={isDeleting}
-                onClick={() => {
-                  setSessionToDelete(null);
-                  setDeleteError(null);
-                }}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-line text-ink-soft text-xs font-semibold hover:bg-raised transition-colors disabled:opacity-50"
+                autoFocus
+                onClick={closeDelete}
+                className="flex-1 min-h-13 px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-base font-medium transition-colors disabled:opacity-50"
               >
                 Batal
               </button>
@@ -372,10 +363,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                     setIsDeleting(false);
                   }
                 }}
-                className="flex-1 py-2.5 px-4 rounded-full bg-danger-strong hover:bg-danger-strong active:bg-danger-strong text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                className="flex-1 min-h-13 px-4 rounded-full bg-danger-strong hover:bg-danger-line text-white text-base font-semibold transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
               >
-                {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{isDeleting ? 'Menghapus...' : 'Ya, Hapus'}</span>
+                {isDeleting && <Loader2 className="w-5 h-5 animate-spin" />}
+                <span>{isDeleting ? 'Menghapus...' : 'Hapus'}</span>
               </button>
             </div>
           </div>

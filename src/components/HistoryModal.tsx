@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { X, Calendar, Users, Trash2, Receipt, AlertTriangle, Lock, Loader2, AlertCircle } from 'lucide-react';
 import { BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
+import { formatDateId } from '../utils/date';
 import { calculateSessionBill } from '../services/calculationEngine';
 
 interface HistoryModalProps {
@@ -85,7 +86,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     <div className="flex items-center gap-2 text-xs text-muted mt-0.5">
                       <span className="flex items-center gap-1">
                         <Calendar className="w-3 h-3 text-muted" />
-                        {session.date || new Date(session.createdAt).toLocaleDateString()}
+                        {formatDateId(session.date) || new Date(session.createdAt).toLocaleDateString('id-ID')}
                       </span>
                       <span className="text-muted">•</span>
                       <span className="flex items-center gap-1">

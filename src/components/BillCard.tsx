@@ -16,7 +16,7 @@ interface BillCardProps {
   children?: React.ReactNode;
 }
 
-/** Kartu merah besar: sisa yang belum terkumpul dan siapa saja yang sudah bayar. */
+/** Kartu utama: sisa yang belum terkumpul dan siapa saja yang sudah bayar. */
 export const BillCard: React.FC<BillCardProps> = ({
   title,
   paidCount,
@@ -34,7 +34,7 @@ export const BillCard: React.FC<BillCardProps> = ({
     <section className="bg-card text-white rounded-3xl p-6">
       {(title || action) && (
         <div className="mb-5 flex items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold min-w-0 truncate">{title}</h2>
+          <h2 className="text-xl font-semibold min-w-0 line-clamp-2 break-words">{title}</h2>
           {action}
         </div>
       )}

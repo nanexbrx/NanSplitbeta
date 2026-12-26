@@ -5,16 +5,13 @@ import {
   CheckCircle2,
   Circle,
   ChevronDown,
-  Building,
-  Wallet,
   Link2,
   Lock,
   Loader2,
   AlertCircle,
-  Calendar,
-  Check,
   X,
   ChevronRight,
+  Pencil,
 } from 'lucide-react';
 import { BillSession, MemberConsolidatedBill, Receipt, TransferProofSubmission } from '../types';
 import {
@@ -24,6 +21,7 @@ import {
 } from '../services/calculationEngine';
 import { BillCard } from './BillCard';
 import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
+import { formatDateId } from '../utils/date';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
 import {
@@ -552,67 +550,63 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
         <h1 className="text-2xl font-semibold tracking-tight text-ink break-words">
           {session.name || 'Tagihan'}
         </h1>
-        <div className="text-sm text-muted flex items-center gap-1.5 flex-wrap">
-              {isEditingSessionDate ? (
-                <span className="inline-flex items-center gap-1 bg-surface border border-brand-line rounded-lg px-2 py-0.5">
-                  <Calendar className="w-3 h-3 text-brand-ink" />
-                  <input
-                    type="date"
-                    value={draftSessionDate}
-                    onChange={(e) => setDraftSessionDate(e.target.value)}
-                    className="text-sm font-semibold text-ink bg-transparent focus:outline-none"
-                    aria-label="Edit tanggal Bill"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextDate = draftSessionDate.trim();
-                      if (nextDate) {
-                        onUpdateSession({
-                          ...session,
-                          date: nextDate,
-                          updatedAt: Date.now(),
-                        });
-                      }
-                      setIsEditingSessionDate(false);
-                    }}
-                    className="p-0.5 text-success hover:bg-success-soft rounded"
-                    title="Simpan tanggal Bill"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraftSessionDate(session.date || '');
-                      setIsEditingSessionDate(false);
-                    }}
-                    className="p-0.5 text-muted hover:bg-raised-2 rounded"
-                    title="Batal"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftSessionDate(session.date || '');
-                    setIsEditingSessionDate(true);
-                  }}
-                  className="inline-flex items-center gap-1 hover:text-brand-ink transition-colors cursor-pointer"
-                  title="Ubah tanggal Bill/acara (digunakan untuk validasi kronologi bukti)"
-                >
-                  <Calendar className="w-3 h-3 text-muted" />
-                  <span className="underline decoration-dotted underline-offset-2">
-                    {session.date}
-                  </span>
-                </button>
-              )}
-          <span>
-            {session.location ? `· ${session.location} ` : ''}· {session.receipts.length} struk
-          </span>
-        </div>
+        {isEditingSessionDate ? (
+          <div className="mt-2 flex items-center gap-2 max-w-sm">
+            <input
+              type="date"
+              value={draftSessionDate}
+              onChange={(e) => setDraftSessionDate(e.target.value)}
+              className="flex-1 min-w-0 px-4 rounded-full bg-raised text-base text-ink"
+              aria-label="Tanggal tagihan"
+              autoFocus
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const nextDate = draftSessionDate.trim();
+                if (nextDate) {
+                  onUpdateSession({
+                    ...session,
+                    date: nextDate,
+                    updatedAt: Date.now(),
+                  });
+                }
+                setIsEditingSessionDate(false);
+              }}
+              className="px-4 rounded-full bg-brand hover:bg-card text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              Simpan
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftSessionDate(session.date || '');
+                setIsEditingSessionDate(false);
+              }}
+              className="shrink-0 rounded-full hover:bg-raised text-muted flex items-center justify-center transition-colors cursor-pointer"
+              aria-label="Batal ubah tanggal"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setDraftSessionDate(session.date || '');
+              setIsEditingSessionDate(true);
+            }}
+            className="flex items-center gap-2 text-left text-sm text-muted hover:text-ink transition-colors cursor-pointer"
+            aria-label={`Ubah tanggal, sekarang ${formatDateId(session.date)}`}
+          >
+            <span>
+              {[formatDateId(session.date), session.location, `${session.receipts.length} struk`]
+              .filter(Boolean)
+              .join(' · ')}
+            </span>
+            <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        )}
       </header>
 
       <div className="space-y-8 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-8 lg:items-start">
@@ -633,10 +627,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           >
             <label className="mt-5 flex items-center justify-between gap-3 text-sm text-on-card">
               <span className="shrink-0">Ditalangi</span>
+              <span className="relative min-w-0 max-w-[65%]">
               <select
                 value={session.payerMemberId || ''}
                 onChange={(e) => handleSetPayer(e.target.value)}
-                className="min-w-0 max-w-[65%] px-4 rounded-full bg-white/15 text-white text-base font-medium cursor-pointer [&>option]:bg-raised"
+                className="appearance-none w-full truncate pl-4 pr-11 rounded-full bg-white/15 hover:bg-white/20 text-white text-base font-medium cursor-pointer [&>option]:bg-raised"
               >
                 <option value="">Pilih orang</option>
                 {session.members.map((m) => (
@@ -645,6 +640,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                   </option>
                 ))}
               </select>
+              <ChevronDown className="absolute right-4 top-3 w-5 h-5 text-white pointer-events-none" aria-hidden="true" />
+              </span>
             </label>
           </BillCard>
 
@@ -657,7 +654,6 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               <AlertCircle className="w-5 h-5 shrink-0" />
               <span className="flex-1">
                 {formatCurrency(Math.abs(discrepancy) || unallocatedItemsTotal, session.currency)} belum dibagi
-                ke siapa pun
               </span>
               <span className="font-semibold">Bagi</span>
             </button>
@@ -734,7 +730,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       className="flex-1 min-w-0 min-h-18 py-3 pl-1.5 pr-2 text-left flex items-center gap-3 cursor-pointer"
                     >
                       <span className="flex-1 min-w-0">
-                        <span className="block text-base font-medium text-ink truncate">
+                        <span
+                          className={`block text-base font-medium text-ink ${isExpanded ? 'break-words' : 'truncate'}`}
+                        >
                           {member.memberName}
                         </span>
                         <span className={`block text-sm ${isPaid ? 'text-success' : 'text-muted'}`}>
@@ -762,7 +760,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                         <button
                           type="button"
                           onClick={() => setSelectedMemberForShare(member)}
-                          className="px-4 bg-brand hover:bg-card text-white text-sm font-semibold rounded-full transition-colors flex items-center gap-2 cursor-pointer"
+                          className={`px-4 text-sm rounded-full transition-colors flex items-center gap-2 cursor-pointer ${
+                            isPaid
+                              ? 'bg-raised hover:bg-raised-2 text-ink font-medium'
+                              : 'bg-brand hover:bg-card text-white font-semibold'
+                          }`}
                         >
                           <Share2 className="w-4 h-4" />
                           <span>Kirim tagihan</span>
@@ -866,18 +868,15 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                         )}
 
                         {b.discountShare > 0 && (
-                          <div className="flex justify-between items-center text-success bg-success-soft px-2 py-0.5 rounded text-sm">
-                            <span className="flex items-center gap-1">
-                              <span>Porsi Diskon Struk</span>
-                              <span className="text-sm text-success font-semibold">(Proporsional)</span>
-                            </span>
+                          <div className="flex justify-between items-center text-success">
+                            <span>Diskon struk</span>
                             <span className="font-bold">-{formatCurrency(b.discountShare, session.currency)}</span>
                           </div>
                         )}
 
                         {b.personalDiscount && b.personalDiscount > 0 ? (
-                          <div className="flex justify-between items-center text-danger bg-danger-soft px-2 py-0.5 rounded text-sm font-medium">
-                            <span>Diskon Pribadi ({member.memberName})</span>
+                          <div className="flex justify-between items-center text-success">
+                            <span>Diskon pribadi</span>
                             <span className="font-bold">-{formatCurrency(b.personalDiscount, session.currency)}</span>
                           </div>
                         ) : null}
@@ -888,16 +887,14 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     <div className="pt-2 border-t border-line space-y-1 text-sm">
                       {member.preGlobalTotal !== undefined && (
                         <div className="flex justify-between text-muted">
-                          <span>Subtotal Sebelum Diskon Total</span>
+                          <span>Sebelum diskon</span>
                           <span className="font-semibold">
                             {formatCurrency(member.preGlobalTotal, session.currency)}
                           </span>
                         </div>
                       )}
-                      <div className="flex justify-between items-center text-danger bg-danger-soft border border-danger-line px-2.5 py-1 rounded-lg">
-                        <span className="font-semibold">
-                          Diskon Total Semua Bill ({member.memberName})
-                        </span>
+                      <div className="flex justify-between items-center text-success">
+                        <span>Diskon seluruh tagihan</span>
                         <span className="font-bold">
                           -{formatCurrency(member.globalDiscountShare || 0, session.currency)}
                         </span>
@@ -937,25 +934,20 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     updatedAt: Date.now(),
                   })
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-sm font-bold transition-all border ${
+                className={`inline-flex items-center gap-2 rounded-full px-4 text-sm font-medium transition-colors cursor-pointer ${
                   sessionPaymentMethods.includeQris
-                    ? 'bg-brand-soft border-brand-line text-brand-ink hover:bg-brand-soft'
-                    : 'bg-raised text-muted hover:bg-raised-2 opacity-75'
+                    ? 'bg-brand-soft hover:bg-brand-line text-brand-ink'
+                    : 'bg-raised hover:bg-raised-2 text-muted'
                 }`}
-                title={
-                  sessionPaymentMethods.includeQris
-                    ? 'QRIS disertakan di struk (klik untuk nonaktifkan)'
-                    : 'QRIS tidak disertakan (klik untuk aktifkan)'
-                }
+                aria-pressed={sessionPaymentMethods.includeQris}
               >
-                <QrCode className="w-3.5 h-3.5" />
+                <QrCode className="w-4 h-4" />
                 <span>
-                  QRIS:{' '}
                   {sessionPaymentMethods.includeQris
                     ? sessionPaymentMethods.activeQrisAccounts.length > 1
-                      ? `${sessionPaymentMethods.activeQrisAccounts.length} QRIS Aktif`
-                      : sessionPaymentMethods.qrisName || 'Aktif'
-                    : 'Nonaktif'}
+                      ? `${sessionPaymentMethods.activeQrisAccounts.length} QRIS aktif`
+                      : sessionPaymentMethods.qrisName || 'QRIS aktif'
+                    : 'QRIS dimatikan'}
                 </span>
               </button>
 
@@ -975,8 +967,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                       });
                     }
                   }}
-                  className="bg-surface border border-brand-line text-brand-ink rounded-lg px-2 py-1 text-sm font-semibold focus:ring-1 focus:ring-brand cursor-pointer"
-                  title="Ganti akun QRIS untuk sesi ini"
+                  className="px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-sm font-medium cursor-pointer"
+                  aria-label="Pilih QRIS untuk tagihan ini"
                 >
                   {sessionPaymentMethods.allQrisAccounts.map((q) => (
                     <option key={q.id} value={q.id}>
@@ -991,35 +983,28 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               <button
                 type="button"
                 onClick={onOpenQrisSettings}
-                className="inline-flex items-center gap-1.5 bg-warn-soft border border-warn-line hover:bg-warn-soft text-warn rounded-lg px-2.5 py-1 text-sm font-bold transition-colors"
-                title="Masukkan / upload QRIS"
+                className="inline-flex items-center gap-2 px-4 rounded-full bg-raised hover:bg-raised-2 text-ink text-sm font-medium transition-colors cursor-pointer"
               >
-                <QrCode className="w-3.5 h-3.5 text-warn" />
+                <QrCode className="w-4 h-4" />
                 <span>Tambah QRIS</span>
               </button>
             )
           )}
 
           {sessionPaymentMethods.bankAccounts.map((b) => (
-            <span
-              key={b.id}
-              className="inline-flex items-center gap-1.5 bg-raised rounded-lg px-2.5 py-1 text-sm text-ink"
-            >
-              <Building className="w-3 h-3 text-brand-ink shrink-0" />
-              <span className="font-bold text-brand-ink">{b.bankName}</span>
-              <span className=" text-ink-soft text-sm">{b.accountNumber}</span>
-              <span className="text-sm text-muted">({b.accountHolder})</span>
+            <span key={b.id} className="w-full px-1 py-1.5 text-sm flex flex-wrap justify-between gap-x-3">
+              <span className="text-base text-ink">
+                {b.bankName} {b.accountNumber}
+              </span>
+              <span className="text-muted">a.n. {b.accountHolder}</span>
             </span>
           ))}
           {sessionPaymentMethods.eWallets.map((w) => (
-            <span
-              key={w.id}
-              className="inline-flex items-center gap-1.5 bg-raised rounded-lg px-2.5 py-1 text-sm text-ink"
-            >
-              <Wallet className="w-3 h-3 text-success shrink-0" />
-              <span className="font-bold text-success">{w.walletType}</span>
-              <span className=" text-ink-soft text-sm">{w.accountNumber}</span>
-              <span className="text-sm text-muted">({w.accountHolder})</span>
+            <span key={w.id} className="w-full px-1 py-1.5 text-sm flex flex-wrap justify-between gap-x-3">
+              <span className="text-base text-ink">
+                {w.walletType} {w.accountNumber}
+              </span>
+              <span className="text-muted">a.n. {w.accountHolder}</span>
             </span>
           ))}
               {sessionPaymentMethods.bankAccounts.length === 0 &&
@@ -1068,16 +1053,16 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                 <button
                   type="button"
                   onClick={() => handleOpenDiscountModal(undefined, 'all_bills')}
-                  className="text-sm font-bold text-on-card hover:text-on-card underline"
+                  className="px-2 text-sm font-medium text-brand-ink underline underline-offset-4 cursor-pointer"
                 >
                   Ubah
                 </button>
               </span>
-              <span className="font-semibold text-danger">
+              <span className="font-semibold text-success">
                 -{formatCurrency(globalDiscount, session.currency)}
               </span>
             </div>
-            <div className="flex items-center justify-between pt-1 border-t border-line text-white font-bold">
+            <div className="flex items-center justify-between pt-2 border-t border-line text-ink font-semibold">
               <span>Total diskon</span>
               <span className="text-success">
                 -{formatCurrency(totalDiscount, session.currency)}
@@ -1112,7 +1097,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               </button>
             </div>
           {lifecycleError && (
-            <div className="p-2.5 bg-danger-strong border border-danger-line rounded-lg text-sm text-danger flex items-start gap-2">
+            <div role="alert" className="p-4 bg-danger-soft rounded-2xl text-sm text-danger flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <span>{lifecycleError}</span>
             </div>
@@ -1122,11 +1107,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
           {receiptPhotosToInspect.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-xl font-semibold text-ink">Foto struk</h2>
-              <div className="space-y-2">
+              <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
             {receiptPhotosToInspect.map((rec) => (
               <div
                 key={rec.id}
-                className="flex items-center justify-between gap-3 bg-raised rounded-2xl px-4 py-3 flex-1 min-w-0"
+                className="flex items-center justify-between gap-3 pl-4 pr-2 py-2"
               >
                 <div className="min-w-0">
                   <div className="text-base text-ink truncate">
@@ -1139,9 +1124,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                 <button
                   type="button"
                   onClick={() => setViewingReceiptPhoto(rec)}
-                  className="px-4 bg-raised-2 hover:bg-line text-ink text-sm font-medium rounded-full shrink-0 cursor-pointer"
+                  className="px-4 bg-raised hover:bg-raised-2 text-ink text-sm font-medium rounded-full shrink-0 transition-colors cursor-pointer"
                 >
-                  <span>Lihat Struk</span>
+                  <span>Lihat</span>
                 </button>
               </div>
             ))}

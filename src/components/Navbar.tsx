@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   QrCode,
   History,
-  Receipt as ReceiptIcon,
   ArrowLeft,
   Cloud,
   LogOut,
@@ -10,7 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
 } from 'lucide-react';
-import { BillSession } from '../types';
+import { Logo } from './Logo';
 import type { User as FirebaseUser } from 'firebase/auth';
 
 const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
@@ -35,7 +34,6 @@ const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
 );
 
 interface NavbarProps {
-  activeSession: BillSession | null;
   currentView: string;
   cloudSyncStatus?: 'synced' | 'syncing' | 'offline';
   currentUser: FirebaseUser | null;
@@ -44,11 +42,9 @@ interface NavbarProps {
   onNavigateHome: () => void;
   onOpenHistory: () => void;
   onOpenQrisSettings: () => void;
-  onNewSplit: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
-  activeSession,
   currentView,
   cloudSyncStatus = 'synced',
   currentUser,
@@ -57,75 +53,60 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNavigateHome,
   onOpenHistory,
   onOpenQrisSettings,
-  onNewSplit,
 }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);
 
   return (
     <header className="sticky top-0 z-30 bg-base/90 backdrop-blur-xl">
-      <div className="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
         {/* Left: Logo & Back */}
         <div className="flex items-center gap-3">
           {currentView !== 'home' ? (
             <button
               id="nav-back-button"
               onClick={onNavigateHome}
-              className="p-2 -ml-1 justify-center text-muted hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-xs sm:text-sm font-medium"
-              title="Kembali ke beranda" aria-label="Kembali ke beranda"
+              className="p-2 -ml-1 justify-center text-muted hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-sm font-medium whitespace-nowrap"
+              aria-label="Kembali ke beranda"
             >
               <ArrowLeft className="w-5 h-5" />
               <span className="hidden sm:inline">Beranda</span>
             </button>
           ) : null}
 
-          <div
+          <button
+            type="button"
             onClick={onNavigateHome}
-            className="flex items-center gap-2.5 cursor-pointer select-none"
+            aria-label="NanSplit, ke beranda"
+            className="flex items-center gap-2.5 cursor-pointer select-none rounded-lg"
           >
-            <div className="w-8 h-8 bg-brand rounded-lg flex items-center justify-center text-white font-bold text-xs">
-              <ReceiptIcon className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-lg tracking-tight text-ink">
-                  NanSplit
-                </span>
-              </div>
-            </div>
-          </div>
+            <Logo />
+            <span className="font-semibold text-lg tracking-tight text-ink">NanSplit</span>
+          </button>
         </div>
-
-        {/* Center: Session breadcrumb if active */}
-        {activeSession && currentView !== 'home' ? (
-          <div className="hidden md:flex items-center gap-1.5 text-xs text-muted font-medium truncate max-w-[220px]">
-            <span>Tagihan</span>
-            <span className="opacity-40">/</span>
-            <span className="text-ink font-semibold truncate">
-              {activeSession.name || 'Tanpa nama'}
-            </span>
-          </div>
-        ) : null}
 
         {/* Right: Actions */}
         <div className="flex items-center gap-2">
           {/* Cloud Sync Badge */}
           <div
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-raised text-xs text-ink-soft"
-            title={
-              currentUser
-                ? `Tersinkronisasi ke Google Cloud (${currentUser.email})`
-                : 'Google Cloud Auto-Sync'
-            }
+            className="hidden md:inline-flex items-center gap-1.5 mr-2 text-ink-soft whitespace-nowrap"
           >
             <Cloud
               className={`w-3.5 h-3.5 ${
-                cloudSyncStatus === 'syncing'
-                  ? 'text-warn'
-                  : 'text-success'
+                !currentUser
+                  ? 'text-muted'
+                  : cloudSyncStatus === 'synced'
+                    ? 'text-success'
+                    : 'text-warn'
               }`}
             />
-            <span className="text-xs font-semibold text-ink-soft">
-              {cloudSyncStatus === 'syncing' ? 'Menyimpan...' : currentUser ? 'Tersimpan' : 'Di perangkat ini'}
+            <span className="text-sm text-muted">
+              {!currentUser
+                ? 'Di perangkat ini'
+                : cloudSyncStatus === 'syncing'
+                  ? 'Menyimpan...'
+                  : cloudSyncStatus === 'offline'
+                    ? 'Belum tersinkron'
+                    : 'Tersimpan'}
             </span>
           </div>
 
@@ -134,11 +115,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             aria-label="Rekening dan QRIS"
             onClick={onOpenQrisSettings}
-            className="p-2 justify-center text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-xs sm:text-sm font-medium"
-            title="Pengaturan Pembayaran & QRIS Host"
+            className="p-2 justify-center text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-sm font-medium whitespace-nowrap"
           >
             <QrCode className="w-5 h-5" />
-            <span className="hidden sm:inline">Pembayaran</span>
+            <span className="hidden sm:inline">Rekening</span>
           </button>
 
           <button
@@ -146,8 +126,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             aria-label="Riwayat tagihan"
             onClick={onOpenHistory}
-            className="p-2 justify-center text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-xs sm:text-sm font-medium"
-            title="Riwayat Split Bill"
+            className="p-2 justify-center text-ink-soft hover:text-ink hover:bg-raised-2 rounded-lg transition-colors flex items-center gap-1.5 text-sm font-medium whitespace-nowrap"
           >
             <History className="w-5 h-5" />
             <span className="hidden sm:inline">Riwayat</span>
@@ -155,11 +134,18 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Google Auth Button / User Profile */}
           {currentUser ? (
-            <div className="relative">
+            <div
+              className="relative"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setShowUserMenu(false);
+              }}
+            >
               <button
                 type="button"
                 onClick={() => setShowUserMenu(!showUserMenu)}
-                className="flex items-center gap-1.5 p-1 pl-1.5 pr-2 rounded-xl bg-raised hover:bg-raised-2 transition-all text-xs font-semibold text-ink-soft"
+                aria-label="Menu akun"
+                aria-expanded={showUserMenu}
+                className="flex items-center gap-1.5 p-1 pl-1.5 pr-2 rounded-full bg-raised hover:bg-raised-2 transition-colors text-sm font-medium text-ink-soft"
               >
                 {currentUser.photoURL ? (
                   <img
@@ -181,7 +167,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               {/* User Dropdown */}
               {showUserMenu && (
-                <div className="absolute right-0 mt-2 w-64 bg-surface rounded-2xl p-3 shadow-xl space-y-2 z-50">
+                <div className="absolute right-0 mt-2 w-64 bg-raised rounded-3xl p-4 space-y-3 z-50">
                   <div className="flex items-center gap-2.5 pb-2 border-b border-line">
                     {currentUser.photoURL ? (
                       <img
@@ -196,17 +182,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="font-bold text-ink text-xs truncate">
+                      <div className="font-medium text-ink text-base truncate">
                         {currentUser.displayName || 'Pengguna Google'}
                       </div>
-                      <div className="text-xs text-muted truncate">{currentUser.email}</div>
+                      <div className="text-sm text-muted truncate">{currentUser.email}</div>
                     </div>
                   </div>
 
-                  <div className="text-xs text-success bg-success-soft px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Data tersimpan di Google Cloud</span>
-                  </div>
+                  {cloudSyncStatus === 'synced' && (
+                    <div className="text-sm text-success flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Tersimpan di akun Google</span>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -214,10 +202,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setShowUserMenu(false);
                       onLogout();
                     }}
-                    className="w-full py-2 px-3 text-danger hover:bg-danger-soft text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors"
+                    className="w-full px-4 bg-raised-2 hover:bg-danger-soft text-danger text-sm font-medium rounded-full flex items-center gap-2 transition-colors"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span>Keluar dari Akun</span>
+                    <span>Keluar</span>
                   </button>
                 </div>
               )}
@@ -228,8 +216,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               aria-label="Login Google"
               type="button"
               onClick={onLoginGoogle}
-              className="flex items-center gap-2 py-1.5 px-3 bg-surface hover:bg-raised active:bg-raised-2 rounded-xl text-xs font-bold text-ink-soft transition-all"
-              title="Simpan data Anda dengan Login Google"
+              className="flex items-center justify-center gap-2 p-2 sm:px-4 sm:bg-raised hover:bg-raised-2 rounded-full text-sm font-medium text-ink-soft whitespace-nowrap transition-colors"
             >
               <GoogleIcon />
               <span className="hidden sm:inline">Login Google</span>

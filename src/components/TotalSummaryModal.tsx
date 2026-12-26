@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { X, Download, Share2, Loader2, Copy, Check, MessageCircle, ShieldCheck } from 'lucide-react';
 import { BillSession, MemberConsolidatedBill } from '../types';
 import { TotalSummaryExportCard } from './BillExportCards';
+import { ExportPreview } from './ExportPreview';
 import { shareOrDownloadPng, captureElementToPng, downloadFile } from '../services/imageExporter';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
@@ -209,15 +210,15 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
+            aria-label="Tutup"
+            className="shrink-0 rounded-full text-muted hover:text-ink hover:bg-raised flex items-center justify-center transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Scrollable Card Container */}
-        <div className="bg-raised p-3 rounded-2xl flex justify-center overflow-x-auto max-h-[480px] overflow-y-auto">
-          <div className="scale-90 sm:scale-95 origin-top transition-transform">
+        <ExportPreview cardWidth={560}>
             <TotalSummaryExportCard
               session={session}
               grandTotal={grandTotal}
@@ -229,8 +230,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
               currency={currency}
               cardRef={cardRef}
             />
-          </div>
-        </div>
+        </ExportPreview>
 
         {exportFeedback && (
           <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs text-center font-semibold animate-in fade-in">

@@ -4,6 +4,7 @@ import { MemberConsolidatedBill, BillSession } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { formatMemberQuantity } from '../services/calculationEngine';
 import { PersonalBillExportCard } from './BillExportCards';
+import { ExportPreview } from './ExportPreview';
 import { shareOrDownloadPng, downloadFile, captureElementToPng } from '../services/imageExporter';
 import { StorageService } from '../services/storage';
 
@@ -200,7 +201,8 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
+            aria-label="Tutup"
+            className="shrink-0 rounded-full text-muted hover:text-ink hover:bg-raised flex items-center justify-center transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -239,16 +241,14 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
         {activeTab === 'image' && (
           <div className="space-y-4">
             {/* Scrollable Card Container */}
-            <div className="bg-raised p-3 rounded-2xl flex justify-center overflow-x-auto max-h-[380px] overflow-y-auto">
-              <div className="scale-90 sm:scale-95 origin-top transition-transform">
+            <ExportPreview cardWidth={470}>
                 <PersonalBillExportCard
                   member={member}
                   session={session}
                   currency={currency}
                   cardRef={cardRef}
                 />
-              </div>
-            </div>
+        </ExportPreview>
 
             {exportFeedback && (
               <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs text-center font-semibold animate-in fade-in">

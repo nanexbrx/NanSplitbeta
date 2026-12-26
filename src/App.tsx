@@ -915,7 +915,6 @@ function OwnerSplitBillApp({
     <div className="min-h-screen bg-base text-ink flex flex-col font-sans selection:bg-brand selection:text-white">
       {/* Top Navigation */}
       <Navbar
-        activeSession={activeSession}
         currentView={currentView}
         cloudSyncStatus={cloudSyncStatus}
         currentUser={currentUser}
@@ -934,7 +933,6 @@ function OwnerSplitBillApp({
         onNavigateHome={() => setCurrentView('home')}
         onOpenHistory={() => setShowHistory(true)}
         onOpenQrisSettings={handleOpenQrisSettings}
-        onNewSplit={handleStartNewSplit}
       />
 
       {unsavedBill && (

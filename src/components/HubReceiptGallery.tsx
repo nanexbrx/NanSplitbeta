@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { PublicHubReceiptMeta } from '../types';
 import { PaymentHubService } from '../services/paymentHubService';
+import { formatDateId } from '../utils/date';
 import { formatCurrency } from '../utils/currency';
 
 interface HubReceiptThumbnailCardProps {
@@ -83,7 +84,7 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
   const cardAriaLabel = isRetryableError
     ? `Gagal memuat pratinjau ${title}. Ketuk untuk mencoba lagi.`
     : canOpen
-      ? `Buka foto penuh ${title}${receipt.date ? `, ${receipt.date}` : ''}, ${formattedTotal}`
+      ? `Buka foto penuh ${title}${receipt.date ? `, ${formatDateId(receipt.date)}` : ''}, ${formattedTotal}`
       : `${title}, foto struk tidak tersedia`;
 
   return (
@@ -157,7 +158,7 @@ const HubReceiptThumbnailCard: React.FC<HubReceiptThumbnailCardProps> = ({
         <div className="space-y-0.5 leading-tight">
           {receipt.date && (
             <div className="text-xs text-muted tabular-nums truncate">
-              {receipt.date}
+              {formatDateId(receipt.date)}
             </div>
           )}
           <div className="text-xs font-bold text-ink tabular-nums truncate">

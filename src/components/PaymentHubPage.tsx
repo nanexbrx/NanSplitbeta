@@ -6,7 +6,6 @@ import {
   Check,
   Crown,
   QrCode,
-  Receipt as ReceiptIcon,
   Upload,
   AlertCircle,
   Loader2,
@@ -28,6 +27,7 @@ import {
   Landmark,
   Wallet,
 } from 'lucide-react';
+import { Logo } from './Logo';
 import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { formatMemberQuantity } from '../services/calculationEngine';
 import {
@@ -46,6 +46,7 @@ import {
   type ResilientPublicHubHandle,
 } from '../services/paymentHubService';
 import { formatCurrency } from '../utils/currency';
+import { formatDateId } from '../utils/date';
 import { parseTLV, findTag } from '../services/qrisEngine';
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { AppErrorBoundary } from './AppErrorBoundary';
@@ -1096,7 +1097,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               aiJobState: 'pending_reanalysis',
               aiLastError:
                 err?.message ||
-                'Pemeriksaan AI sedang sibuk atau koneksi terputus. Bukti Anda tetap aman tersimpan.',
+                'Pemeriksaan AI sedang sibuk atau koneksi terputus. Buktimu tetap aman tersimpan.',
             }
           : prev
       );
@@ -1340,17 +1341,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           } mx-auto px-4 h-14 flex items-center justify-between gap-4`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className={`w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0 ${
-                isVerifiedPayerMode ? 'bg-raised-2' : 'bg-brand'
-              }`}
-            >
-              {isVerifiedPayerMode ? (
-                <Crown className="w-4 h-4 text-warn" />
-              ) : (
-                <ReceiptIcon className="w-4 h-4" />
-              )}
-            </div>
+            <Logo />
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-extrabold text-sm tracking-tight text-ink whitespace-nowrap shrink-0">
                 {isVerifiedPayerMode ? 'Payment Management' : 'Payment Hub'}
@@ -1434,7 +1425,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   <p className="text-danger leading-relaxed">
                     {payerAccess.reason ||
                       'Kunci Payer Link tidak valid atau sudah dicabut.'}{' '}
-                    Anda diarahkan ke tampilan Anggota.
+                    Kamu diarahkan ke tampilan anggota.
                   </p>
                 </div>
               </div>
@@ -1459,7 +1450,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
               <div className="space-y-0.5">
                 <div className="font-extrabold">Tautan Anggota</div>
                 <p className="text-warn leading-relaxed">
-                  Parameter URL tidak dapat mengaktifkan Mode Payer tanpa Payer Link resmi dari pemilik tagihan. Anda berada di tampilan Anggota.
+                  Parameter URL tidak dapat mengaktifkan Mode Payer tanpa Payer Link resmi dari pemilik tagihan. Kamu berada di tampilan anggota.
                 </p>
               </div>
             </div>
@@ -1610,7 +1601,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </h1>
                     <p className="text-sm text-muted">
                       <span>Tagihan Bersama</span>
-                      <span> · {hub.date}</span>
+                      <span> · {formatDateId(hub.date)}</span>
                       {hub.location && <span> · {hub.location}</span>}
                     </p>
                   </div>
@@ -1671,7 +1662,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <AppErrorBoundary
                       compact
                       title="Gagal menampilkan kartu tagihan pribadi"
-                      description="Terjadi kendala saat merender rincian tagihan Anda."
+                      description="Terjadi kendala saat menampilkan rincian tagihanmu."
                       resetKey={`${shareToken}:${selectedMemberId}:${memberDetail?.updatedAt ?? 0}`}
                       onResetAction={() => setDetailRetryNonce((n) => n + 1)}
                     >
@@ -1820,7 +1811,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               <QrCode className="w-4 h-4 shrink-0" />
                               <span className="truncate">
                                 {activeHubQrisOptions.length > 1
-                                  ? `QRIS Pembayaran (${activeHubQrisOptions.length} Tersedia)`
+                                  ? `${activeHubQrisOptions.length} pilihan QRIS`
                                   : 'QRIS Pembayaran'}
                               </span>
                             </span>
@@ -1855,7 +1846,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           {!memberDetail ? (
                             <div className="py-5 px-3 text-center space-y-2.5 w-full">
                               <p className="text-xs text-ink-soft leading-relaxed">
-                                Pilih nama Anda di <strong>Kartu Tagihan Pribadi</strong> di atas agar kode QRIS menampilkan nominal pas tagihan Anda secara otomatis.
+                                Pilih namamu di atas supaya nominal QRIS terisi otomatis.
                               </p>
                               <button
                                 type="button"
@@ -2009,7 +2000,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
                   {!selectedMemberId || !memberDetail || memberDetail.memberId !== selectedMemberId ? (
                     <div className="p-4 rounded-xl bg-raised flex items-center justify-between gap-3 flex-wrap text-xs text-ink-soft">
-                      <span>Pilih nama Anda pada kartu anggota di atas untuk mengunggah bukti transfer pribadi.</span>
+                      <span>Pilih namamu di atas untuk mengirim bukti.</span>
                       <button
                         type="button"
                         onClick={() => scrollToRef(personalCardRef)}
@@ -2233,7 +2224,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         className="w-full min-h-11 flex items-center justify-between text-xs sm:text-sm font-extrabold text-ink hover:text-brand-ink cursor-pointer"
                       >
                         <span>
-                          Rincian Pesanan Anda (
+                          Pesananmu (
                           {Array.isArray(memberDetail.receiptBreakdowns)
                             ? memberDetail.receiptBreakdowns.length
                             : 0}{' '}
@@ -2458,7 +2449,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
         <footer className="text-center text-xs text-muted pt-2 space-y-1">
           <div className="flex items-center justify-center gap-1">
             <Clock className="w-3 h-3" />
-            <span>Status pembayaran tersinkronisasi real-time di seluruh perangkat.</span>
+            <span>Status diperbarui otomatis</span>
           </div>
           {onExitToApp && (
             <button
@@ -2514,7 +2505,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                     {meta?.date && (
                       <p className="text-xs text-muted mt-0.5 tabular-nums">
-                        {meta.date} · {formatCurrency(meta.grandTotal ?? 0, hub.currency || 'IDR')}
+                        {formatDateId(meta.date)} · {formatCurrency(meta.grandTotal ?? 0, hub.currency || 'IDR')}
                       </p>
                     )}
                   </div>
