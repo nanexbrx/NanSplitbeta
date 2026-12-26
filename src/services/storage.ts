@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { ReceiptImageStore } from './receiptImageStore';
 import { PerfProfiler } from '../utils/perfInstrumentation';
+import { MAX_MEMBERS_PER_SESSION, MAX_RECEIPTS_PER_SESSION } from '../utils/billLimits';
 
 let firebaseModulePromise: Promise<typeof import('./firebase')> | null = null;
 function getFirebaseService() {
@@ -263,6 +264,19 @@ export function guardSessionAntiRegression(
   };
 }
 
+// Entries past the cloud cap are never uploaded, so their absence from the cloud copy is not a deletion
+function withEntriesBeyondCloudCap<T extends { id: string }>(
+  cloudList: T[] | undefined,
+  localList: T[] | undefined,
+  cap: number
+): T[] {
+  const cloud = Array.isArray(cloudList) ? cloudList : [];
+  const neverUploaded = (Array.isArray(localList) ? localList : []).slice(cap);
+  if (neverUploaded.length === 0) return cloud;
+  const cloudIds = new Set(cloud.map((x) => x.id));
+  return [...cloud, ...neverUploaded.filter((x) => !cloudIds.has(x.id))];
+}
+
 export function mergeCloudAndLocalSessions(
   localSessions: BillSession[],
   cloudSessions: BillSession[]
@@ -295,7 +309,12 @@ export function mergeCloudAndLocalSessions(
       sessionMap.set(
         cloud.id,
         guardSessionAntiRegression(
-          { ...cloud, syncState: 'synced' },
+          {
+            ...cloud,
+            receipts: withEntriesBeyondCloudCap(cloud.receipts, existing.receipts, MAX_RECEIPTS_PER_SESSION),
+            members: withEntriesBeyondCloudCap(cloud.members, existing.members, MAX_MEMBERS_PER_SESSION),
+            syncState: 'synced',
+          },
           existing,
           { preserveCreatedAt: canonicalCreatedAt }
         )
@@ -693,6 +712,41 @@ function updateSessionBackupsForIdentity(
   }
 }
 
+/**
+ * Local session data that no longer parses is moved aside untouched, and the bills are rebuilt
+ * from backups, so the next save cannot overwrite everything with an almost empty list.
+ */
+function recoverCorruptSessions(fullKey: string, raw: string, googleUid: string | null): BillSession[] {
+  const restored = Object.values(readSessionBackupsForIdentity(googleUid)).sort(
+    (a, b) => (b?.updatedAt || 0) - (a?.updatedAt || 0)
+  );
+  console.warn(`Data sesi lokal rusak. ${restored.length} tagihan dipulihkan dari cadangan.`);
+  const corruptKey = `${fullKey}_corrupt_${Date.now()}`;
+  try {
+    // Move instead of copy: two full copies may not fit in the storage quota
+    localStorage.removeItem(fullKey);
+    localStorage.setItem(corruptKey, raw);
+  } catch {
+    localStorage.setItem(fullKey, raw);
+    return restored;
+  }
+  try {
+    writeCachedJson(fullKey, restored);
+  } catch {
+    // Storage is full: the backups are still there and will be read again after the next save
+  }
+  return restored;
+}
+
+function parseSessionList(raw: string): BillSession[] | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function readSessionsForIdentity(googleUid: string | null): BillSession[] {
   const t0 = performance.now();
   PerfProfiler.incrementCounter('ls_read_sessions');
@@ -709,8 +763,8 @@ function readSessionsForIdentity(googleUid: string | null): BillSession[] {
       return cached.parsed as BillSession[];
     }
     const backups = readSessionBackupsForIdentity(googleUid);
-    const parsed = JSON.parse(data);
-    if (!Array.isArray(parsed)) return [];
+    const parsed = parseSessionList(data);
+    if (!parsed) return recoverCorruptSessions(fullKey, data, googleUid);
     const cleaned = offloadLegacyReceiptImages(filterOutDemos(parsed)).map((s) =>
       backups[s.id] ? guardSessionAntiRegression(s, backups[s.id]) : s
     );
@@ -735,7 +789,7 @@ function writeSessionsForIdentity(
   sessions: BillSession[],
   googleUid: string | null,
   options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
-): void {
+): boolean {
   const t0 = performance.now();
   PerfProfiler.incrementCounter('ls_write_sessions');
   try {
@@ -763,8 +817,10 @@ function writeSessionsForIdentity(
       googleUid,
       options?.deletedSessionId ? new Set([options.deletedSessionId]) : undefined
     );
+    return true;
   } catch (e) {
     console.error('Failed to persist sessions locally:', e);
+    return false;
   } finally {
     PerfProfiler.recordTiming('ls_write_sessions', performance.now() - t0);
   }
@@ -899,8 +955,8 @@ export const StorageService = {
   saveSessions(
     sessions: BillSession[],
     options?: { allowReceiptRemovalSessionId?: string; deletedSessionId?: string }
-  ): void {
-    writeSessionsForIdentity(sessions, activeGoogleUid, options);
+  ): boolean {
+    return writeSessionsForIdentity(sessions, activeGoogleUid, options);
   },
 
   mergeCloudSnapshot(cloudSessions: BillSession[]): BillSession[] {
@@ -1024,7 +1080,8 @@ export const StorageService = {
     } catch {}
   },
 
-  // Save or update a single session (local + Firebase Cloud Firestore if authenticated)
+  // Save or update a single session (local + Firebase Cloud Firestore if authenticated).
+  // Returns false when the bill could not be written to this browser's storage.
   saveSession(
     session: BillSession,
     options?: {
@@ -1032,7 +1089,7 @@ export const StorageService = {
       syncState?: BillSession['syncState'];
       allowReceiptRemoval?: boolean;
     }
-  ): void {
+  ): boolean {
     const sessions = [...this.getSessions()];
     const index = sessions.findIndex((s) => s.id === session.id);
     const existing = index !== -1 ? sessions[index] : readSessionBackupsForIdentity(activeGoogleUid)[session.id];
@@ -1054,7 +1111,7 @@ export const StorageService = {
     } else {
       sessions.unshift(updated);
     }
-    this.saveSessions(
+    const savedLocally = this.saveSessions(
       sessions,
       options?.allowReceiptRemoval ? { allowReceiptRemovalSessionId: updated.id } : undefined
     );
@@ -1072,6 +1129,7 @@ export const StorageService = {
           console.warn('Firebase background save notice:', err);
         });
     }
+    return savedLocally;
   },
 
   // Update a specific member's payment status locally after verified backend change

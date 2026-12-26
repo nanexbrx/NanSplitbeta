@@ -6,6 +6,7 @@ import { HomeScreen } from './components/HomeScreen';
 import { SessionSetupStep } from './components/SessionSetupStep';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { PerfProfiler } from './utils/perfInstrumentation';
+import { MAX_RECEIPTS_PER_SESSION } from './utils/billLimits';
 
 import {
   detectPublicHubRoute,
@@ -181,6 +182,8 @@ function OwnerSplitBillApp({
   const [currentView, setCurrentView] = useState<ViewMode>('home');
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('synced');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  // Latest version of a bill this browser failed to store (usually because storage is full)
+  const [unsavedBill, setUnsavedBill] = useState<BillSession | null>(null);
   const [authNeedsRelogin, setAuthNeedsRelogin] = useState<boolean>(false);
 
   // Currently editing receipt inside session
@@ -531,7 +534,7 @@ function OwnerSplitBillApp({
     );
     activeSessionRef.current = updatedSession;
     setActiveSession(updatedSession);
-    StorageService.saveSession(
+    const savedLocally = StorageService.saveSession(
       updatedSession,
       justSynced
         ? {
@@ -540,6 +543,9 @@ function OwnerSplitBillApp({
             allowReceiptRemoval: options?.allowReceiptRemoval,
           }
         : { allowReceiptRemoval: options?.allowReceiptRemoval }
+    );
+    setUnsavedBill((prev) =>
+      savedLocally ? (prev?.id === updatedSession.id ? null : prev) : updatedSession
     );
     setSessions(StorageService.getSessions());
     if (!justSynced && updatedSession.paymentHub?.shareToken) {
@@ -562,6 +568,12 @@ function OwnerSplitBillApp({
         })
         .catch(() => {});
     }
+  };
+
+  const handleRetryLocalSave = () => {
+    if (!unsavedBill || !StorageService.saveSession(unsavedBill)) return;
+    setUnsavedBill(null);
+    setSessions(StorageService.getSessions());
   };
 
   // Navigation handlers
@@ -646,6 +658,7 @@ function OwnerSplitBillApp({
     );
 
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    setUnsavedBill((prev) => (prev?.id === sessionId ? null : prev));
     if (activeSession?.id === sessionId) {
       setActiveSession(null);
       setCurrentView('home');
@@ -756,6 +769,9 @@ function OwnerSplitBillApp({
 
     if (existingIndex >= 0) {
       updatedReceipts = activeSession.receipts.map((r) => (r.id === receipt.id ? receipt : r));
+    } else if (activeSession.receipts.length >= MAX_RECEIPTS_PER_SESSION) {
+      setCurrentView('multi_receipts');
+      return;
     } else {
       updatedReceipts = [...activeSession.receipts, receipt];
     }
@@ -848,7 +864,9 @@ function OwnerSplitBillApp({
 
   const handleAddAnotherReceipt = () => {
     setActiveReceiptId(null);
-    setCurrentView('add_receipt');
+    // The overview explains the limit when the bill is full
+    const isFull = (activeSession?.receipts.length || 0) >= MAX_RECEIPTS_PER_SESSION;
+    setCurrentView(isFull ? 'multi_receipts' : 'add_receipt');
   };
 
   // Manage Host QRIS
@@ -907,6 +925,7 @@ function OwnerSplitBillApp({
           setCurrentUser(null);
           setAuthNeedsRelogin(false);
           setCloudSyncError(null);
+          setUnsavedBill(null);
           setActiveSession(null);
           setSessions(StorageService.getSessions());
           setCurrentView('home');
@@ -917,6 +936,26 @@ function OwnerSplitBillApp({
         onOpenQrisSettings={handleOpenQrisSettings}
         onNewSplit={handleStartNewSplit}
       />
+
+      {unsavedBill && (
+        <div role="alert" className="sticky top-16 z-20 bg-rose-50 border-b border-rose-200 px-4 py-3">
+          <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm text-rose-900">
+              <strong className="block">
+                {unsavedBill.name?.trim() || 'Tagihan ini'} belum tersimpan di browser
+              </strong>
+              Penyimpanan mungkin penuh. Jangan tutup halaman ini. Hapus tagihan lama di Riwayat, lalu coba lagi.
+            </div>
+            <button
+              type="button"
+              onClick={handleRetryLocalSave}
+              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg text-xs shrink-0"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main View Router */}
       <main className="flex-1">
@@ -986,7 +1025,7 @@ function OwnerSplitBillApp({
               )}
               onSaveReceipt={handleSaveReviewedReceipt}
               onUpdateReceipt={handleUpdateReceiptInSession}
-              onBack={() => setCurrentView('add_receipt')}
+              onBack={handleAddAnotherReceipt}
             />
           )}
 

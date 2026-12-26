@@ -21,6 +21,7 @@ import { BillSession, Member, SavedCircle, SavedPerson } from '../types';
 import { StorageService } from '../services/storage';
 import { PerfProfiler } from '../utils/perfInstrumentation';
 import { useSafeAutoFocus } from '../utils/safeAutoFocus';
+import { MAX_MEMBERS_PER_SESSION } from '../utils/billLimits';
 
 interface MembersStepProps {
   session: BillSession;
@@ -54,6 +55,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const [payerMemberId, setPayerMemberId] = useState<string | undefined>(
     session.payerMemberId || session.members?.[0]?.id
   );
+  const isFull = members.length >= MAX_MEMBERS_PER_SESSION;
   const [newMemberName, setNewMemberName] = useState('');
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
 
@@ -88,7 +90,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const handleAddMember = (nameToAdd?: string, preferredColor?: string) => {
     const rawName = nameToAdd || newMemberName;
     const name = rawName.trim();
-    if (!name) return;
+    if (!name || isFull) return;
 
     // Pick next color
     const colorIndex = members.length % MEMBER_COLORS.length;
@@ -193,6 +195,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   };
 
   const handleApplyCircle = (circle: SavedCircle) => {
+    if (circle.members.length > MAX_MEMBERS_PER_SESSION) return;
     const newMembers: Member[] = circle.members.map((cm, idx) => ({
       id: `mem_${Date.now()}_${idx}`,
       name: cm.name,
@@ -323,13 +326,21 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 id="add-member-btn"
                 type="button"
                 onClick={() => handleAddMember()}
-                disabled={!newMemberName.trim()}
+                disabled={!newMemberName.trim() || isFull}
                 className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white font-medium text-sm rounded-xl shadow-xs transition-all flex items-center gap-1.5 shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah</span>
               </button>
             </div>
+
+            {isFull && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                Maksimal {MAX_MEMBERS_PER_SESSION} orang per tagihan.
+                {members.length > MAX_MEMBERS_PER_SESSION &&
+                  ` Orang ke-${MAX_MEMBERS_PER_SESSION + 1} dan seterusnya hanya tersimpan di perangkat ini.`}
+              </p>
+            )}
 
             {/* Quick saved persons click-to-add */}
             {savedPersons.length > 0 && (
@@ -347,9 +358,9 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                       <button
                         type="button"
                         key={person.id}
-                        disabled={isAlreadyIn}
+                        disabled={isAlreadyIn || isFull}
                         onClick={() => handleAddMember(person.name, person.color)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1 ${
+                        className={`disabled:cursor-not-allowed px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1 ${
                           isAlreadyIn
                             ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-default'
                             : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
@@ -599,9 +610,12 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                     <button
                       type="button"
                       onClick={() => handleApplyCircle(circle)}
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-xs"
+                      disabled={circle.members.length > MAX_MEMBERS_PER_SESSION}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-semibold shadow-xs"
                     >
-                      Gunakan Circle Ini
+                      {circle.members.length > MAX_MEMBERS_PER_SESSION
+                        ? `Maksimal ${MAX_MEMBERS_PER_SESSION} orang`
+                        : 'Gunakan Circle Ini'}
                     </button>
                     <button
                       type="button"

@@ -3,6 +3,7 @@ import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle,
 import { BillSession, Receipt } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { calculateReceiptBill } from '../services/calculationEngine';
+import { MAX_RECEIPTS_PER_SESSION } from '../utils/billLimits';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -33,6 +34,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
   const [viewingReceiptForPhoto, setViewingReceiptForPhoto] = useState<Receipt | null>(null);
   const receipts = session.receipts || [];
   const members = session.members || [];
+  const isFull = receipts.length >= MAX_RECEIPTS_PER_SESSION;
 
   const { grandTotal, unassignedByReceipt } = useMemo(() => {
     let total = 0;
@@ -67,7 +69,8 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             id="multi-add-receipt-top-btn"
             type="button"
             onClick={onAddReceipt}
-            className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
+            disabled={isFull}
+            className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
             <span>Add Receipt</span>
@@ -98,6 +101,14 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
             {formatCurrency(Math.max(0, grandTotal - sessionTotalBillDiscount), session.currency)}
           </strong>
         </div>
+      )}
+
+      {isFull && (
+        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+          Maksimal {MAX_RECEIPTS_PER_SESSION} struk per tagihan. Buat tagihan baru untuk struk berikutnya.
+          {receipts.length > MAX_RECEIPTS_PER_SESSION &&
+            ` Struk ke-${MAX_RECEIPTS_PER_SESSION + 1} dan seterusnya hanya tersimpan di perangkat ini.`}
+        </p>
       )}
 
       {/* Receipts list */}
@@ -220,7 +231,8 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
         <button
           type="button"
           onClick={onAddReceipt}
-          className="w-full py-4 border border-dashed border-slate-300 hover:border-indigo-500 hover:bg-indigo-50/30 rounded-xl text-slate-600 hover:text-indigo-700 text-sm font-semibold transition-all flex items-center justify-center gap-2 bg-white shadow-xs"
+          disabled={isFull}
+          className="w-full py-4 disabled:opacity-50 disabled:cursor-not-allowed border border-dashed border-slate-300 hover:border-indigo-500 hover:bg-indigo-50/30 rounded-xl text-slate-600 hover:text-indigo-700 text-sm font-semibold transition-all flex items-center justify-center gap-2 bg-white shadow-xs"
         >
           <Plus className="w-4 h-4 text-indigo-600" />
           <span>Add Another Receipt to this Session</span>

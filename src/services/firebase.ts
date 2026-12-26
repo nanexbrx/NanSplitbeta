@@ -38,6 +38,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { BillSession, BankAccount, EWalletAccount } from '../types';
 import { PerfProfiler } from '../utils/perfInstrumentation';
+import { MAX_MEMBERS_PER_SESSION, MAX_RECEIPTS_PER_SESSION } from '../utils/billLimits';
 
 // Initialize Firebase App singleton (Owner / NanSplit primary IndexedDB persistence)
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -306,7 +307,7 @@ function cleanEWalletListForRules(raw: unknown): EWalletAccount[] | undefined {
 // Guarantee no Base64 data URIs, client-only transient fields, or rule-violating lengths/caps are written into Firestore
 export function sanitizeSessionForFirestore(session: BillSession, ownerUid: string): Record<string, any> {
   const { syncState: _ignoredSyncState, ...rest } = session;
-  const cleanReceipts = (Array.isArray(rest.receipts) ? rest.receipts : []).slice(0, 15).map((rec) => {
+  const cleanReceipts = (Array.isArray(rest.receipts) ? rest.receipts : []).slice(0, MAX_RECEIPTS_PER_SESSION).map((rec) => {
     const isBase64 = typeof rec.imageUrl === 'string' && rec.imageUrl.startsWith('data:');
     const { imageUrl, ...recRest } = rec;
     return {
@@ -347,7 +348,7 @@ export function sanitizeSessionForFirestore(session: BillSession, ownerUid: stri
   const payload: Record<string, any> = {
     id: boundString(String(rest.id || '').trim(), 100) || `sess_${safeNow}`,
     name: boundString(String(rest.name || ''), 200) || '',
-    members: (Array.isArray(rest.members) ? rest.members : []).slice(0, 20),
+    members: (Array.isArray(rest.members) ? rest.members : []).slice(0, MAX_MEMBERS_PER_SESSION),
     receipts: cleanReceipts,
     memberGlobalDiscounts: safeMemberGlobalDiscounts,
     globalDiscount: safeGlobalDiscount,
