@@ -311,7 +311,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-surface rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-8">
         {/* Hidden inputs for QR upload */}
         <input
@@ -814,7 +814,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
 
         {/* Feedback Message */}
         {cloudFeedback && (
-          <div className="p-3 rounded-2xl bg-success-soft border border-success-line text-success text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+          <div className="p-3 rounded-2xl bg-success-soft border border-success-line text-success text-xs font-semibold flex items-center gap-2 fade-in">
             <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
             <span>{cloudFeedback}</span>
           </div>

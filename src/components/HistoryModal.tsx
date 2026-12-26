@@ -31,7 +31,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   }, [sessions]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
       <div className="bg-surface rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-line shrink-0">

@@ -255,7 +255,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div
         className={`bg-surface rounded-2xl w-full p-5 sm:p-6 shadow-xl transition-all ${
           isFullScreen ? 'max-w-md' : 'max-w-sm'

@@ -255,7 +255,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
   return (
     <div
       id="member-discount-modal-overlay"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65"
+      className="dialog-scrim fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

@@ -54,6 +54,7 @@ import {
   triggerPngBlobDownload,
   type QrisShareFileResult,
 } from '../utils/qrisShare';
+import { Collapsible } from './MotionKit';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import { HubReceiptGallery } from './HubReceiptGallery';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
@@ -1787,7 +1788,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         isExpanded ? 'bg-brand-soft' : 'hover:bg-raised'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className={`flex items-center gap-3 min-w-0 grow ${m.isPayer ? 'basis-0' : 'basis-full sm:basis-0'}`}>
                         <div
                           className="w-9 h-9 rounded-xl text-white font-bold text-xs flex items-center justify-center shrink-0"
                           style={{ backgroundColor: m.color || '#8A5A5E' }}
@@ -1825,7 +1826,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 ml-auto">
                         {!m.isPayer && (
                           <button
                             type="button"
@@ -1861,7 +1862,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                     </div>
 
                     {/* D. Detail Pembayaran Anggota (Inline Expanded Drawer) */}
-                    {isExpanded && (
+                    <Collapsible open={isExpanded}>
                       <div className="p-4 sm:p-5 bg-raised border-t space-y-4">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="text-xs font-extrabold text-brand-ink">
@@ -2063,7 +2064,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           )}
                         </div>
                       </div>
-                    )}
+                    </Collapsible>
                   </div>
                 );
               })}

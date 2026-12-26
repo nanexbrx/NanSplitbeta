@@ -53,14 +53,14 @@ export const BillCard: React.FC<BillCardProps> = ({
               Array.from({ length: memberCount }, (_, i) => (
                 <span
                   key={i}
-                  className={`h-2 flex-1 rounded-full ${i < paidCount ? 'bg-white' : 'bg-white/30'}`}
+                  className={`h-2 flex-1 rounded-full transition-colors duration-300 ${i < paidCount ? 'bg-white' : 'bg-white/30'}`}
                 />
               ))
             ) : (
               <span className="h-2 flex-1 rounded-full bg-white/30 overflow-hidden">
                 <span
-                  className="block h-full rounded-full bg-white"
-                  style={{ width: `${fraction * 100}%` }}
+                  className="block h-full w-full rounded-full bg-white origin-left transition-transform duration-300 ease-out"
+                  style={{ transform: `scaleX(${fraction})` }}
                 />
               </span>
             )}

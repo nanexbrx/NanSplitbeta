@@ -259,7 +259,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
     (receipt.scanImageStatus === 'enhanced' && Boolean(primaryUrl));
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
       <div className="bg-surface rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
         <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
           <div className="min-w-0">

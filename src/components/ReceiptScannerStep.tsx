@@ -1369,7 +1369,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Pre-scan CamScanner Preview + Mode Switcher + 4-Corner Correction + Contextual Instruction */}
       {isPreScanStage && previewImage && !isScanning && !isPreparingScan && (
-        <div className="bg-surface border-2 border-brand rounded-2xl p-5 sm:p-6 space-y-5 animate-in fade-in duration-150">
+        <div className="bg-surface border-2 border-brand rounded-2xl p-5 sm:p-6 space-y-5 fade-in">
           {/* Header & Status Badges */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1794,8 +1794,8 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
       {/* Fallback Paste Text Modal */}
       {showPasteModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
+        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div>
               <h3 className="text-lg font-bold text-ink">Tempel Teks Struk / Chat WhatsApp</h3>
               <p className="text-xs text-muted mt-0.5">

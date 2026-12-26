@@ -307,7 +307,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
       {/* Konfirmasi hapus */}
       {sessionToDelete && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div
             role="alertdialog"
             aria-modal="true"

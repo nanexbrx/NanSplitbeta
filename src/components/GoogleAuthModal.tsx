@@ -101,8 +101,8 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-surface rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 my-auto animate-in fade-in zoom-in-95 duration-150">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-surface rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 my-auto">
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
           <div className="flex items-center gap-2.5">

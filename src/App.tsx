@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, Suspense, lazy } from 'react';
 import { BillSession, Member, Receipt, CurrencyCode, MerchantQrisInfo, SavedQrisAccount } from './types';
 import { isHubSyncResult, keepSubscribed } from './services/sessionSync';
 import { StorageService } from './services/storage';
 import { Navbar } from './components/Navbar';
 import { HomeScreen } from './components/HomeScreen';
+import { HubSkeleton } from './components/HubSkeleton';
 import { SessionSetupStep } from './components/SessionSetupStep';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { PerfProfiler } from './utils/perfInstrumentation';
@@ -28,22 +29,30 @@ const QrisSettingsModal = lazy(() => import('./components/QrisSettingsModal').th
 const HistoryModal = lazy(() => import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal })));
 const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal').then((m) => ({ default: m.GoogleAuthModal })));
 
+/** Semua layar app diunduh saat browser senggang, supaya pindah layar tidak menunggu. */
+function preloadScreens() {
+  void Promise.allSettled([
+    import('./components/ConsolidatedBillingStep'),
+    import('./components/MembersStep'),
+    import('./components/ReceiptScannerStep'),
+    import('./components/ReceiptReviewStep'),
+    import('./components/ItemAllocationStep'),
+    import('./components/MultiReceiptOverview'),
+  ]);
+}
+
 const StepLoadingFallback: React.FC = () => (
-  <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
-    <div className="w-8 h-8 border-3 border-brand border-t-transparent rounded-full animate-spin mx-auto" />
-    <p className="text-xs font-semibold text-muted">Memuat modul...</p>
+  <div className="max-w-xl mx-auto px-4 pt-6 space-y-6" role="status">
+    <span className="sr-only">Memuat...</span>
+    <div className="space-y-2.5">
+      <div className="skeleton h-7 w-3/5 rounded-lg" />
+      <div className="skeleton h-4 w-2/5 rounded-md" />
+    </div>
+    <div className="skeleton h-60 rounded-3xl" />
   </div>
 );
 
-const HubLoadingFallback: React.FC = () => (
-  <div className="min-h-screen bg-base flex items-center justify-center p-6">
-    <div className="bg-surface rounded-2xl p-8 max-w-sm w-full text-center space-y-3">
-      <div className="w-8 h-8 border-3 border-brand border-t-transparent rounded-full animate-spin mx-auto" />
-      <h2 className="font-bold text-ink text-base">Memuat Payment Hub...</h2>
-      <p className="text-xs text-muted">Menyiapkan ringkasan tagihan patungan tanpa perlu login.</p>
-    </div>
-  </div>
-);
+const HubLoadingFallback: React.FC = () => <HubSkeleton />;
 
 type ViewMode =
   | 'home'
@@ -203,6 +212,16 @@ function OwnerSplitBillApp({
 
   const currentViewRef = useRef<ViewMode>(currentView);
   currentViewRef.current = currentView;
+
+  // Layar baru selalu mulai dari atas
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [currentView]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(preloadScreens, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
   const activeSessionRef = useRef<BillSession | null>(activeSession);
   activeSessionRef.current = activeSession;
   const hostQrisPayloadRef = useRef<string>(hostQrisPayload);
@@ -957,6 +976,7 @@ function OwnerSplitBillApp({
 
       {/* Main View Router */}
       <main className="flex-1">
+        <div key={currentView} className="screen-enter">
         {currentView === 'home' && (
           <HomeScreen
             sessions={sessions}
@@ -1079,6 +1099,10 @@ function OwnerSplitBillApp({
             />
           )}
 
+        </Suspense>
+        </div>
+
+        <Suspense fallback={null}>
           {/* QRIS Host Configuration Modal */}
           {showQrisSettings && (
             <QrisSettingsModal

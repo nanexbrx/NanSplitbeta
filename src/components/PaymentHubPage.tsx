@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   CheckCircle2,
   Clock,
@@ -28,6 +29,10 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Logo } from './Logo';
+import { HubDialog } from './HubDialog';
+import { Collapsible, IconSwap, Morph } from './MotionKit';
+import { PaidMark } from './PaidMark';
+import { HubSkeleton } from './HubSkeleton';
 import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { formatMemberQuantity } from '../services/calculationEngine';
 import {
@@ -100,8 +105,10 @@ const CopyTextButton: React.FC<{
           'min-h-11 min-w-11 p-2 rounded-xl bg-raised hover:bg-raised-2 text-ink-soft transition-colors flex items-center justify-center cursor-pointer'
         }
         title={title || label}
+        aria-label={title || label}
       >
-        {copied ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
+        <IconSwap on={copied} off={<Copy className="w-4 h-4" />} active={<Check className="w-4 h-4 text-success" />} />
+        <span className="sr-only" role="status">{copied ? copiedLabel : ''}</span>
       </button>
     );
   }
@@ -116,7 +123,7 @@ const CopyTextButton: React.FC<{
       }
       title={title}
     >
-      {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
+      <IconSwap on={copied} off={<Copy className="w-3.5 h-3.5" />} active={<Check className="w-3.5 h-3.5 text-success" />} />
       <span>{copied ? copiedLabel : label}</span>
     </button>
   );
@@ -232,7 +239,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
           <img
             src={previewObjectUrl}
             alt="Preview bukti transfer"
-            className="w-16 h-20 object-cover rounded-xl border border-line"
+            className="fade-in w-16 h-20 object-cover rounded-xl border border-line"
           />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="text-xs font-bold text-ink truncate">
@@ -275,7 +282,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
       />
 
       {uploadError && (
-        <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs flex items-center justify-between gap-2 flex-wrap">
+        <div role="alert" className="shake p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs flex items-center justify-between gap-2 flex-wrap">
           <span className="break-words font-semibold">Upload gagal: {uploadError}</span>
           <button
             type="button"
@@ -886,8 +893,22 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   ]);
 
   const handleToggleMemberSelection = (memberId: string) => {
-    setSelectedMemberId((prev) => getNextSelectedMemberId(prev, memberId));
+    startTransition(() => {
+      setSelectedMemberId((prev) => getNextSelectedMemberId(prev, memberId));
+    });
   };
+
+  const handleClearMemberSelection = () => {
+    startTransition(() => setSelectedMemberId(null));
+  };
+
+  // Daftar nama bisa panjang. Begitu nama dipilih, kartu tagihannya harus langsung terlihat.
+  useLayoutEffect(() => {
+    const card = personalCardRef.current;
+    if (selectedMemberId && card && card.getBoundingClientRect().top < 0) {
+      card.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'start' });
+    }
+  }, [selectedMemberId]);
 
   const handleCopyHubLink = () => {
     const url = buildPublicHubUrl(shareToken);
@@ -1225,15 +1246,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   );
 
   if (hubStatus === 'loading') {
-    return (
-      <div className="min-h-screen bg-base flex items-center justify-center p-6">
-        <div className="bg-surface rounded-2xl p-8 max-w-sm w-full text-center space-y-3">
-          <Loader2 className="w-8 h-8 text-brand-ink animate-spin mx-auto" />
-          <h2 className="font-bold text-ink text-base">Memuat Payment Hub...</h2>
-          <p className="text-xs text-muted">Sebentar, tidak perlu login.</p>
-        </div>
-      </div>
-    );
+    return <HubSkeleton />;
   }
 
   if (hubStatus === 'invalid' || hubStatus === 'unavailable' || hubStatus === 'error' || !hub) {
@@ -1316,7 +1329,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   }
 
   const scrollToRef = (ref: React.RefObject<HTMLDivElement | null>) => {
-    ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    ref.current?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
   };
 
   const ownSubmittedProofForSelected =
@@ -1324,12 +1338,24 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       ? submittedProof
       : null;
 
-  const isSelectedMemberPaid = Boolean(
-    memberDetail &&
-      (memberDetail.isPayer ||
-        memberDetail.paymentStatus === 'manually_paid' ||
-        isProofAutoLunas)
-  );
+  const selectedMemberSummary =
+    safeMembersSummary.find((m) => m.memberId === selectedMemberId) || null;
+  const isDetailReady = Boolean(memberDetail && memberDetail.memberId === selectedMemberId);
+  // Belum ada data dan belum ada kesalahan berarti masih dimuat, termasuk sesaat sebelum permintaannya mulai
+  const isDetailPending = Boolean(selectedMemberId && !isDetailReady && (loadingDetail || !detailError));
+
+  // Selama rincian dimuat, pakai status dari daftar supaya bagian pembayaran tidak muncul lalu hilang
+  const isSelectedMemberPaid = memberDetail
+    ? Boolean(
+        memberDetail.isPayer ||
+          memberDetail.paymentStatus === 'manually_paid' ||
+          isProofAutoLunas
+      )
+    : Boolean(
+        selectedMemberSummary &&
+          (selectedMemberSummary.isPayer ||
+            selectedMemberSummary.paymentStatus === 'manually_paid')
+      );
 
   return (
     <div className="min-h-screen bg-base text-ink pb-16">
@@ -1368,17 +1394,16 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 : 'Salin Link Payment Hub'
             }
           >
-            {copiedHubLink ? (
-              <Check className="w-3.5 h-3.5 text-success" />
-            ) : (
-              <Share2 className="w-3.5 h-3.5 text-brand-ink" />
-            )}
+            <IconSwap
+              on={copiedHubLink}
+              off={<Share2 className="w-3.5 h-3.5 text-brand-ink" />}
+              active={<Check className="w-3.5 h-3.5 text-success" />}
+            />
             <span>
               {copiedHubLink
                 ? 'Link Tersalin'
-                : isVerifiedPayerMode
-                  ? 'Salin Link Anggota'
-                  : 'Salin Link'}
+                : 'Salin Link'}
+              {isVerifiedPayerMode && !copiedHubLink && <span className="hidden sm:inline"> Anggota</span>}
             </span>
           </button>
         </div>
@@ -1387,7 +1412,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       <main
         className={`${
           isVerifiedPayerMode ? 'max-w-5xl' : 'max-w-xl'
-        } mx-auto px-4 pt-5 pb-28 ${isVerifiedPayerMode ? 'space-y-5' : 'space-y-8'}`}
+        } fade-in mx-auto px-4 pt-5 pb-28 ${isVerifiedPayerMode ? 'space-y-5' : 'space-y-8'}`}
       >
         {connectionState === 'reconnecting' && (
           <div
@@ -1566,7 +1591,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             const payNoticeNode = qrisShareNotice && (
                   <p
                     role="status"
-                    className={`text-sm rounded-2xl px-4 py-3 ${
+                    className={`fade-in text-sm rounded-2xl px-4 py-3 ${
                       qrisShareNotice.tone === 'warning'
                         ? 'bg-warn-soft text-warn'
                         : 'bg-raised text-ink-soft'
@@ -1615,8 +1640,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 </section>
 
                 {/* 2. Kartu Anggota dan Nominal Tagihan */}
-                <div ref={personalCardRef}>
+                <div ref={personalCardRef} className="scroll-mt-20">
                   {!selectedMemberId ? (
+                    <Morph default="none" enter="rise-up" exit="fade-away">
                     <section className="space-y-4">
                       {/* Kartu Anggota &amp; Tagihan Pribadi */}
                       <div>
@@ -1630,8 +1656,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         {safeMembersSummary.map((m) => {
                           const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                           return (
+                            <Morph key={m.memberId} name={`tagihan-${m.memberId}`} default="none" share="card-morph">
                             <button
-                              key={m.memberId}
                               type="button"
                               onClick={() => handleToggleMemberSelection(m.memberId)}
                               className="w-full min-h-16 px-4 py-3 text-left hover:bg-raised transition-colors flex items-center gap-3 cursor-pointer"
@@ -1654,10 +1680,12 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               </span>
                               <ChevronRight className="w-5 h-5 text-muted shrink-0" />
                             </button>
+                            </Morph>
                           );
                         })}
                       </div>
                     </section>
+                    </Morph>
                   ) : (
                     <AppErrorBoundary
                       compact
@@ -1666,33 +1694,41 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       resetKey={`${shareToken}:${selectedMemberId}:${memberDetail?.updatedAt ?? 0}`}
                       onResetAction={() => setDetailRetryNonce((n) => n + 1)}
                     >
+                      <Morph name={`tagihan-${selectedMemberId}`} default="none" share="card-morph">
                       <section className="bg-card text-white rounded-3xl p-6">
-                        {loadingDetail && (!memberDetail || memberDetail.memberId !== selectedMemberId) ? (
-                          <div className="space-y-4">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm text-on-card">Kartu Tagihan Pribadi</span>
+                        {isDetailPending ? (
+                          <>
+                            <div className="flex items-center justify-between gap-3">
+                              <h2 className="text-xl font-semibold text-white min-w-0 truncate">
+                                {selectedMemberSummary?.name || 'Kartu Tagihan Pribadi'}
+                              </h2>
                               <button
                                 type="button"
-                                onClick={() => setSelectedMemberId(null)}
+                                onClick={handleClearMemberSelection}
                                 className="min-h-11 px-4 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center cursor-pointer whitespace-nowrap transition-colors"
                               >
                                 <span>Ganti Nama</span>
                               </button>
                             </div>
-                            <div className="py-8 text-center space-y-2">
-                              <Loader2 className="w-6 h-6 text-white animate-spin mx-auto" />
-                              <p className="text-sm text-on-card">
-                                Menyiapkan tagihan pribadi &amp; QRIS...
-                              </p>
+                            <div className="mt-6 text-sm text-on-card">Tagihanmu</div>
+                            <div className="min-h-11 flex items-center text-[clamp(1.875rem,10.5vw,2.75rem)] leading-[1.2] font-semibold tracking-tight tabular-nums text-white">
+                              {selectedMemberSummary ? (
+                                formatCurrency(selectedMemberSummary.finalTotal ?? 0, hub.currency || 'IDR')
+                              ) : (
+                                <span className="skeleton skeleton-on-card h-9 w-48 rounded-xl" />
+                              )}
                             </div>
-                          </div>
+                            <div className="mt-2 text-sm text-on-card" role="status">
+                              Menyiapkan rincian...
+                            </div>
+                          </>
                         ) : !memberDetail || memberDetail.memberId !== selectedMemberId ? (
                           <div className="space-y-3">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-sm text-on-card">Kartu Tagihan Pribadi</span>
                               <button
                                 type="button"
-                                onClick={() => setSelectedMemberId(null)}
+                                onClick={handleClearMemberSelection}
                                 className="min-h-11 px-4 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center cursor-pointer whitespace-nowrap transition-colors"
                               >
                                 <span>Ganti Nama</span>
@@ -1754,8 +1790,16 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               />
                             </div>
                             <div className="mt-2 flex items-center gap-2 text-sm text-on-card">
-                              {isSelectedMemberPaid && <CheckCircle2 className="w-5 h-5 text-white shrink-0" />}
-                              <span>
+                              <PaidMark
+                                key={memberDetail.memberId}
+                                paid={isSelectedMemberPaid}
+                                prepare={Boolean(ownSubmittedProofForSelected)}
+                              />
+                              <span
+                                key={`${isSelectedMemberPaid}-${isAiCurrentlyActive}-${ownSubmittedProofForSelected?.status ?? 'none'}`}
+                                role="status"
+                                className="rise-in"
+                              >
                                 {memberDetail.isPayer
                                   ? 'Kamu yang menalangi tagihan ini'
                                   : isSelectedMemberPaid
@@ -1776,15 +1820,17 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           </>
                         )}
                       </section>
+                      </Morph>
                     </AppErrorBoundary>
                   )}
                 </div>
 
                 {/* 3. Informasi dan QRIS Pembayaran */}
                 {selectedMemberId && !isSelectedMemberPaid && (
+                <Morph default="none" enter="rise-up" exit="fade-away">
                 <section
                   ref={destinationsSectionRef}
-                  className="space-y-4"
+                  className="space-y-4 scroll-mt-20"
                 >
                   <div>
                     <h2 className="text-xl font-semibold text-ink">
@@ -1843,7 +1889,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             </div>
                           )}
 
-                          {!memberDetail ? (
+                          {isDetailPending ? (
+                            <div className="w-full flex flex-col items-center space-y-3" aria-hidden="true">
+                              <div className="skeleton w-full max-w-[228px] aspect-square rounded-xl" />
+                              <div className="skeleton h-6 w-32 rounded-lg" />
+                              <div className="skeleton h-4 w-24 rounded-md" />
+                            </div>
+                          ) : !memberDetail ? (
                             <div className="py-5 px-3 text-center space-y-2.5 w-full">
                               <p className="text-xs text-ink-soft leading-relaxed">
                                 Pilih namamu di atas supaya nominal QRIS terisi otomatis.
@@ -1867,7 +1919,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             </div>
                           ) : activeMemberQrisPayload ? (
                             <>
-                              <div className="w-full max-w-[228px] aspect-square mx-auto bg-white p-2 rounded-xl border border-line overflow-hidden flex items-center justify-center">
+                              <div className="fade-in w-full max-w-[228px] aspect-square mx-auto bg-white p-2 rounded-xl border border-line overflow-hidden flex items-center justify-center">
                                 <canvas
                                   ref={qrisCanvasRef}
                                   className="block w-full h-full max-w-full max-h-full"
@@ -1981,13 +2033,15 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                   )}
                 </section>
+                </Morph>
                 )}
 
                 {/* 4. Upload Bukti Pembayaran (Separated Upload Status vs AI Verification Status + Member Proof Only) */}
                 {selectedMemberId && (
+                <Morph default="none" enter="rise-up" exit="fade-away">
                 <section
                   ref={uploadSectionRef}
-                  className="space-y-4"
+                  className="space-y-4 scroll-mt-20"
                 >
                   <div>
                     <h2 className="text-xl font-semibold text-ink">
@@ -1998,7 +2052,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </p>
                   </div>
 
-                  {!selectedMemberId || !memberDetail || memberDetail.memberId !== selectedMemberId ? (
+                  {isDetailPending ? (
+                    <div className="skeleton h-28 rounded-3xl" aria-hidden="true" />
+                  ) : !selectedMemberId || !memberDetail || memberDetail.memberId !== selectedMemberId ? (
                     <div className="p-4 rounded-xl bg-raised flex items-center justify-between gap-3 flex-wrap text-xs text-ink-soft">
                       <span>Pilih namamu di atas untuk mengirim bukti.</span>
                       <button
@@ -2174,6 +2230,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     </div>
                   )}
                 </section>
+                </Morph>
                 )}
 
                 {/* 5. Rincian Tagihan (Rincian Pesanan Anggota + Seluruh Struk Tagihan Asli) */}
@@ -2209,7 +2266,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       </span>
                       <span>
                         Diskon Total Bill:{' '}
-                        <strong className="tabular-nums text-danger">
+                        <strong className="tabular-nums text-success">
                           -{formatCurrency(hub.globalDiscount || 0, hub.currency || 'IDR')}
                         </strong>
                       </span>
@@ -2221,6 +2278,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowOrderBreakdown((v) => !v)}
+                        aria-expanded={showOrderBreakdown}
                         className="w-full min-h-11 flex items-center justify-between text-xs sm:text-sm font-extrabold text-ink hover:text-brand-ink cursor-pointer"
                       >
                         <span>
@@ -2237,7 +2295,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         />
                       </button>
 
-                      {showOrderBreakdown && (() => {
+                      <Collapsible open={showOrderBreakdown}>
+                      {(() => {
                         const safeBreakdowns = Array.isArray(memberDetail.receiptBreakdowns)
                           ? memberDetail.receiptBreakdowns
                           : [];
@@ -2407,6 +2466,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           </div>
                         );
                       })()}
+                      </Collapsible>
                     </div>
                   )}
 
@@ -2426,7 +2486,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
 
                 {showPayBar && (
-                  <BottomBar>
+                  <BottomBar slideIn>
                     {payQrisReady && payNoticeNode}
                     <div className={`flex gap-2 ${payQrisReady && qrisShareNotice ? 'mt-2' : ''}`}>
                       {payQrisReady && payQrisNode}
@@ -2476,6 +2536,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           handleClosePublicProofViewer();
         }}
       >
+        <AnimatePresence>
         {viewingReceiptId && (() => {
           const meta = safeReceiptsMeta.find((r) => r.receiptId === viewingReceiptId);
           const activeSrc = receiptImgDataUrl;
@@ -2490,8 +2551,13 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
           const receiptZoomPct = Math.round((RECEIPT_ZOOM_LEVELS[receiptZoomIdx] || 1) * 100);
           const receiptWidthClass = RECEIPT_ZOOM_CLASSES[receiptZoomIdx] || RECEIPT_ZOOM_CLASSES[0];
           return (
-            <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-              <div className="bg-surface rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+            <HubDialog key="struk" label={`Struk ${meta?.merchantName || meta?.name || ''}`} onClose={() => {
+                viewingReceiptRequestRef.current = null;
+                setViewingReceiptId(null);
+                setReceiptImgDataUrl(null);
+                setReceiptImgError(null);
+                setReceiptZoomIdx(0);
+              }}>
                 <div className="flex items-start justify-between gap-2 border-b border-line pb-2.5">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -2518,6 +2584,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       setReceiptImgError(null);
                       setReceiptZoomIdx(0);
                     }}
+                    aria-label="Tutup foto struk"
                     className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 shrink-0 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -2563,7 +2630,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 )}
 
                 {loadingReceiptImg ? (
-                  <div className="py-12 text-center space-y-2">
+                  <div className="h-[45vh] flex flex-col items-center justify-center gap-2 text-center">
                     <Loader2 className="w-6 h-6 text-ink-soft animate-spin mx-auto" />
                     <p className="text-xs text-muted">Memuat hasil scan struk...</p>
                   </div>
@@ -2576,19 +2643,17 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <img
                       src={activeSrc}
                       alt="Foto struk"
-                      className={`${receiptWidthClass} h-auto object-contain rounded-lg mx-auto block`}
+                      className={`${receiptWidthClass} fade-in h-auto object-contain rounded-lg mx-auto block`}
                     />
                   </div>
                 ) : null}
-              </div>
-            </div>
+            </HubDialog>
           );
         })()}
 
         {/* Uploaded Proof Preview Modal */}
         {previewingSubmittedProof && submittedProof?.imageDataUrl && (
-          <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-            <div className="bg-surface rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl max-h-[90vh] flex flex-col">
+          <HubDialog key="terkirim" label="Bukti Transfer Terkirim" onClose={() => setPreviewingSubmittedProof(false)}>
               <div className="flex items-center justify-between gap-2 border-b border-line pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <ImageIcon className="w-4 h-4 text-brand-ink shrink-0" />
@@ -2599,6 +2664,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewingSubmittedProof(false)}
+                  aria-label="Tutup foto bukti"
                   className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 shrink-0 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2611,8 +2677,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                   className="max-w-full h-auto object-contain rounded-lg"
                 />
               </div>
-            </div>
-          </div>
+          </HubDialog>
         )}
 
         {/* Shared Zoomable Proof Image Modal (100%-300%, Scroll-preserving) */}
@@ -2635,18 +2700,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 : 'Menunggu Verifikasi';
 
           return (
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={`Bukti Pembayaran ${viewingProofModal.memberName}`}
-              className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) {
-                  handleClosePublicProofViewer();
-                }
-              }}
-            >
-              <div className="bg-surface rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
+            <HubDialog key="bukti" label={`Bukti Pembayaran ${viewingProofModal.memberName}`} onClose={handleClosePublicProofViewer}>
                 <div className="flex items-start justify-between gap-2 border-b border-line pb-2.5">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -2708,7 +2762,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                 )}
 
                 {loadingProofViewer ? (
-                  <div className="py-12 text-center space-y-2">
+                  <div className="h-[45vh] flex flex-col items-center justify-center gap-2 text-center">
                     <Loader2 className="w-6 h-6 text-brand-ink animate-spin mx-auto" />
                     <p className="text-xs text-muted">Memuat foto bukti pembayaran...</p>
                   </div>
@@ -2735,14 +2789,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                     <img
                       src={proofViewerImageDataUrl}
                       alt={`Bukti pembayaran ${viewingProofModal.memberName}`}
-                      className={`${widthClass} h-auto object-contain rounded-lg mx-auto block`}
+                      className={`${widthClass} fade-in h-auto object-contain rounded-lg mx-auto block`}
                     />
                   </div>
                 ) : null}
-              </div>
-            </div>
+            </HubDialog>
           );
         })()}
+        </AnimatePresence>
       </AppErrorBoundary>
 
       {isVerifiedPayerMode && (

@@ -840,7 +840,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-surface rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-5 my-auto max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
@@ -2442,7 +2442,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
 
       {/* Private Proof Image Preview & Contrast Inspection Overlay */}
       {proofImagePreviewUrl && previewProofMeta && (
-        <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
+        <div className="dialog-scrim fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-lg w-full p-4 space-y-3 shadow-2xl max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-line pb-2">
               <div className="text-sm font-bold text-ink">

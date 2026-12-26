@@ -452,11 +452,11 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                   return (
                     <div
                       key={member.id}
-                      className={`bg-surface border rounded-xl p-3 flex items-center justify-between gap-3 transition-colors ${
+                      className={`bg-surface border rounded-xl p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1 transition-colors ${
                         isPayer ? 'border-warn-line ring-1 ring-warn-line bg-warn-soft' : 'border-line hover:border-line'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                      <div className="flex items-center gap-2.5 basis-full sm:basis-0 grow min-w-0">
                         {/* Avatar circle */}
                         <div
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0 relative"
@@ -475,7 +475,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                           type="text"
                           value={member.name}
                           onChange={(e) => handleUpdateName(member.id, e.target.value)}
-                          className="text-sm font-semibold text-ink bg-transparent border-none focus:outline-hidden focus:ring-1 focus:ring-brand rounded px-1 py-0.5 w-full"
+                          className="text-sm font-semibold text-ink bg-transparent border-none focus:outline-hidden focus:ring-1 focus:ring-brand rounded px-1 py-0.5 flex-1 min-w-0"
                         />
 
                         {isPayer && (
@@ -493,7 +493,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                       </div>
 
                       {/* Actions */}
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0 ml-auto">
                         {/* Crown toggle for Payer */}
                         <button
                           type="button"
@@ -734,7 +734,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Modal: Simpan Circle Baru */}
       {showSaveCircleModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4">
             <div>
               <h3 className="text-base font-bold text-ink">Simpan Sebagai Circle</h3>
@@ -778,7 +778,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Modal: Tambah Kontak Baru */}
       {showSavePersonModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4">
             <div>
               <h3 className="text-base font-bold text-ink">Tambah Kontak Baru</h3>
@@ -835,7 +835,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
       {/* Warning confirmation modal if removing member with items */}
       {memberToDelete && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-surface rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
             <div className="w-10 h-10 rounded-xl bg-danger-soft text-danger flex items-center justify-center">
               <AlertTriangle className="w-5 h-5" />

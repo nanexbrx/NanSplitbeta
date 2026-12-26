@@ -19,6 +19,7 @@ import {
   formatMemberQuantity,
   getReceiptEffectiveCharges,
 } from '../services/calculationEngine';
+import { Collapsible } from './MotionKit';
 import { BillCard } from './BillCard';
 import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { formatDateId } from '../utils/date';
@@ -754,7 +755,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     </button>
                   </div>
 
-                  {isExpanded && (
+                  <Collapsible open={isExpanded}>
                     <div className="px-4 pb-4 space-y-4">
                       <div className="flex flex-wrap gap-2">
                         <button
@@ -902,7 +903,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                     </div>
                   )}
                     </div>
-                  )}
+                  </Collapsible>
                 </div>
               );
             })}

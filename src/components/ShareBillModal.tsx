@@ -171,7 +171,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+    <div className="dialog-scrim fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-surface rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
         {/* Header */}
         <div className="flex items-start justify-between border-b border-line pb-3">
@@ -251,7 +251,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
         </ExportPreview>
 
             {exportFeedback && (
-              <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs text-center font-semibold animate-in fade-in">
+              <div className="p-2.5 rounded-xl bg-brand-soft border border-brand-line text-brand-ink text-xs text-center font-semibold fade-in">
                 {exportFeedback}
               </div>
             )}
