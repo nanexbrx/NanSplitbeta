@@ -446,7 +446,8 @@ export function generateProofId(): string {
 
 export function getConfiguredPublicHubOrigin(
   hostnameOverride?: string,
-  envOriginOverride?: string
+  envOriginOverride?: string,
+  envHubOnlyOverride?: string
 ): string | null {
   const configured =
     envOriginOverride ??
@@ -460,7 +461,13 @@ export function getConfiguredPublicHubOrigin(
   const host = (
     hostnameOverride ?? (typeof window !== 'undefined' ? window.location.hostname : '')
   ).trim();
-  if (isAiStudioPreviewHost(host)) {
+  const hubOnly =
+    envHubOnlyOverride ??
+    (typeof import.meta !== 'undefined'
+      ? (import.meta as any).env?.VITE_PUBLIC_HUB_ONLY
+      : undefined);
+  const isOwnerWebApp = String(hubOnly || '').trim().toLowerCase() === 'false';
+  if (isAiStudioPreviewHost(host) || isOwnerWebApp) {
     return DEFAULT_PUBLIC_HUB_ORIGIN;
   }
   return null;

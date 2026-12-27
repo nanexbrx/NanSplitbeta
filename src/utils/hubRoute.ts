@@ -20,9 +20,10 @@ export function isPublicHubOnlyDeployment(hostname?: string, envFlag?: string): 
     (typeof import.meta !== 'undefined'
       ? (import.meta as any).env?.VITE_PUBLIC_HUB_ONLY
       : undefined);
-  if (String(flag || '').trim().toLowerCase() === 'true') {
-    return true;
-  }
+  const mode = String(flag || '').trim().toLowerCase();
+  if (mode === 'true') return true;
+  // 'false' = proyek Vercel kedua yang berisi app utama
+  if (mode === 'false') return false;
   const host = (
     hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
   )

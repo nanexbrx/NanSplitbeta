@@ -702,6 +702,12 @@ async function runPaymentHubResilienceTests() {
   assert.equal(isPublicHubOnlyDeployment('custom-hub.example.com', 'true'), true);
   assert.equal(isPublicHubOnlyDeployment('ais-dev-abc123.asia-southeast1.run.app', ''), false);
   assert.equal(isPublicHubOnlyDeployment('localhost', ''), false);
+  // App utama di proyek Vercel kedua: bukan hub, tapi link teman tetap ke Payment Hub
+  assert.equal(isPublicHubOnlyDeployment('nansplit-app.vercel.app', 'false'), false);
+  assert.equal(
+    getConfiguredPublicHubOrigin('nansplit-app.vercel.app', '', 'false'),
+    'https://nansplitbeta.vercel.app'
+  );
 
   assert.equal(
     getConfiguredPublicHubOrigin('ais-dev-abc123.asia-southeast1.run.app', ''),

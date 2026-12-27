@@ -5,7 +5,21 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        // Payment Hub tidak dipasang sebagai app: link tagihan yang disimpan teman harus tetap membuka tagihannya
+        name: 'installable-owner-app-only',
+        transformIndexHtml: (html: string) => {
+          const mode = process.env.VITE_PUBLIC_HUB_ONLY;
+          if (mode === 'true') return html.replace(/^.*(rel="manifest"|web-app-).*\r?\n/gm, '');
+          // App utama di alamat .vercel.app: jangan putar animasi pembuka Payment Hub
+          if (mode === 'false') return html.replace(' || /\\.vercel\\.app$/.test(location.hostname)', '');
+          return html;
+        },
+      },
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
