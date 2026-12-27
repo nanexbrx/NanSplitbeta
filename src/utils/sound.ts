@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { afterMotion } from './afterMotion';
 
-export type SoundName = 'copy' | 'paid' | 'undo' | 'sent' | 'ready';
+export type SoundName = 'copy' | 'paid' | 'undo' | 'sent' | 'ready' | 'open';
 
 /** [nada Hz, mulai (detik), panjang (detik), keras 0-1] */
 const NOTES: Record<SoundName, Array<[number, number, number, number]>> = {
@@ -10,6 +10,8 @@ const NOTES: Record<SoundName, Array<[number, number, number, number]>> = {
   undo: [[587, 0, 0.14, 0.6], [440, 0.09, 0.2, 0.6]],
   sent: [[587, 0, 0.14, 0.7], [880, 0.1, 0.32, 0.8]],
   ready: [[784, 0, 0.18, 0.7], [1047, 0.11, 0.36, 0.7]],
+  // Animasi pembuka Payment Hub: terbuka selama layarnya terbelah
+  open: [[392, 0, 0.7, 0.55], [587, 0.07, 0.7, 0.5], [784, 0.15, 0.75, 0.5], [1175, 0.25, 0.9, 0.4]],
 };
 const VOLUME = 0.24;
 const KEY = 'nansplit_sound';
@@ -74,6 +76,13 @@ export function playSound(name: SoundName): void {
  * Browser baru mengizinkan suara setelah ada ketukan; ketukan hanya perlu membuka izinnya.
  */
 export function armSound(): void {
+  // Safari selalu menolak suara sebelum ada ketukan, jadi tidak perlu dicoba di sana
+  const page = window as Window & { __hubCurtainSound?: () => void };
+  if (enabled && document.querySelector('#hub-curtain:not([hidden])') && !/Apple/.test(navigator.vendor)) {
+    // Disiapkan selagi logo masih diam, supaya layarnya terbelah tanpa tersendat
+    getContext();
+    page.__hubCurtainSound = () => playSound('open');
+  }
   afterMotion(() => {
     if (enabled) getContext();
   }, 2500);
