@@ -1,6 +1,8 @@
 /**
  * Bunyi khas NanSplit, dibuat langsung oleh browser tanpa berkas audio.
- * Bahannya sama di semua suara: kertas (robek, gesek) dan dua nada khas, D lalu A.
+ * Ketukan: satu bahan (kayu empuk), di bawah 60 ms, hangat, pelan.
+ * Momen penting: mallet kayu dengan dua nada khas, D lalu A.
+ * Kertas robek hanya untuk animasi pembuka dan hapus.
  */
 export type SoundName =
   | 'open' | 'copy' | 'paid' | 'allPaid' | 'undo' | 'sent' | 'ready' | 'done' | 'link'
@@ -8,13 +10,14 @@ export type SoundName =
   | 'press' | 'nav' | 'back' | 'tap' | 'pick' | 'step' | 'on' | 'off'
   | 'slide' | 'swipe' | 'swipeBack' | 'sheetOpen' | 'sheetClose';
 
-const D4 = 293.66, A4 = 440, D5 = 587.33, FS5 = 739.99, A5 = 880, D6 = 1174.66, FS6 = 1479.98, A6 = 1760;
+const A3 = 220, D4 = 293.66, FS4 = 369.99, A4 = 440, B4 = 493.88, D5 = 587.33, FS5 = 739.99, A5 = 880, D6 = 1174.66;
 
 export interface Studio {
   audio: BaseAudioContext;
   dry: AudioNode;
   room: AudioNode;
   paper: AudioBuffer;
+  noise: AudioBuffer;
 }
 
 /** Kertas robek: serat putus satu per satu, makin rapat, di atas desis halus. */
@@ -39,6 +42,13 @@ const makePaper = (audio: BaseAudioContext): AudioBuffer => {
       data[i] = (Math.random() * 2 - 1) * (fibre + 0.16) * pull;
     }
   }
+  return buffer;
+};
+
+const makeNoise = (audio: BaseAudioContext): AudioBuffer => {
+  const buffer = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.6), audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
   return buffer;
 };
 
@@ -74,7 +84,7 @@ export function createStudio(audio: BaseAudioContext, volume: number): Studio {
   const wet = audio.createGain();
   wet.gain.value = 0.9;
   reverb.connect(wet).connect(out);
-  return { audio, dry: out, room: reverb, paper: makePaper(audio) };
+  return { audio, dry: out, room: reverb, paper: makePaper(audio), noise: makeNoise(audio) };
 }
 
 const send = (s: Studio, node: AudioNode, wet: number, pan = 0) => {
@@ -106,11 +116,58 @@ const oscillator = (s: Studio, type: OscillatorType, freq: number, from: number,
   return { osc, amp };
 };
 
-/** Lonceng kaca yang empuk: nada dasar plus dua nada atas yang cepat hilang */
-const bell = (s: Studio, freq: number, from: number, length: number, gain: number, wet = 0.3, pan = 0) => {
-  send(s, oscillator(s, 'sine', freq, from, length, gain, 0.005).amp, wet, pan);
-  send(s, oscillator(s, 'sine', freq * 2.003, from, length * 0.5, gain * 0.28, 0.003).amp, wet, pan);
-  send(s, oscillator(s, 'sine', freq * 4.02, from, Math.min(0.09, length * 0.3), gain * 0.16, 0.002).amp, wet, pan);
+/** Sentuhan awal yang membuat bunyi terasa seperti benda, bukan nada komputer */
+const contact = (s: Studio, from: number, freq: number, gain: number, decay = 0.006) => {
+  const source = s.audio.createBufferSource();
+  source.buffer = s.noise;
+  const band = s.audio.createBiquadFilter();
+  band.type = 'bandpass';
+  band.frequency.value = freq;
+  band.Q.value = 1.1;
+  const amp = s.audio.createGain();
+  amp.gain.setValueAtTime(gain, from);
+  amp.gain.exponentialRampToValueAtTime(0.0001, from + decay * 2.5);
+  source.connect(band).connect(amp).connect(s.dry);
+  source.start(from, Math.random() * 0.4);
+  source.stop(from + decay * 3);
+};
+
+/** Ketukan kayu empuk. Tinggi dan kerasnya sedikit berubah tiap kali supaya tidak terasa mesin. */
+const tok = (s: Studio, freq: number, from: number, gain: number, decay = 0.045) => {
+  const pitch = freq * (0.985 + Math.random() * 0.03);
+  const level = gain * (0.9 + Math.random() * 0.2);
+  const body = oscillator(s, 'sine', pitch, from, decay, level, 0.0015);
+  body.osc.frequency.setValueAtTime(pitch * 1.5, from);
+  body.osc.frequency.exponentialRampToValueAtTime(pitch, from + 0.009);
+  body.amp.connect(s.dry);
+  oscillator(s, 'sine', pitch * 2.71, from, decay * 0.45, level * 0.22, 0.001).amp.connect(s.dry);
+  contact(s, from, 2600, level * 0.55, 0.004);
+};
+
+/** Mallet kayu seperti marimba: nada bulat yang cepat reda */
+const mallet = (s: Studio, freq: number, from: number, length: number, gain: number, wet = 0.16, pan = 0) => {
+  send(s, oscillator(s, 'sine', freq, from, length, gain, 0.003).amp, wet, pan);
+  send(s, oscillator(s, 'sine', freq * 3.93, from, length * 0.22, gain * 0.16, 0.002).amp, wet * 0.5, pan);
+  contact(s, from, 1900, gain * 0.3, 0.006);
+};
+
+/** Udara lembut untuk gerakan, tanpa serat dan tanpa desis tinggi */
+const air = (s: Studio, from: number, length: number, gain: number, start: number, end: number) => {
+  const source = s.audio.createBufferSource();
+  source.buffer = s.noise;
+  const band = s.audio.createBiquadFilter();
+  band.type = 'bandpass';
+  band.Q.value = 0.7;
+  band.frequency.setValueAtTime(start, from);
+  band.frequency.exponentialRampToValueAtTime(end, from + length);
+  const amp = s.audio.createGain();
+  amp.gain.setValueAtTime(0, from);
+  amp.gain.linearRampToValueAtTime(gain, from + length * 0.4);
+  amp.gain.linearRampToValueAtTime(0, from + length);
+  source.connect(band).connect(amp);
+  send(s, amp, 0.05);
+  source.start(from, Math.random() * 0.2);
+  source.stop(from + length + 0.02);
 };
 
 /** Dentum dalam; nada atasnya membuatnya tetap terdengar di speaker HP */
@@ -175,120 +232,105 @@ const bloom = (s: Studio, notes: number[], from: number, length: number, gain: n
 };
 
 const SOUNDS: Record<SoundName, (s: Studio, t: number) => void> = {
-  // Mengikuti gerak layar terbelah (720 ms): robekan menguat sampai 0,33 detik, D-A jatuh saat terbuka penuh
+  // Animasi pembuka, waktunya sama dengan index.html:
+  // 0,30 dtk dua bagian N bertemu, 0,34 mulai robek, 1,06 terbuka penuh
   open: (s, t) => {
-    thump(s, t, 140, 62, 0.5, 0.5, 0.2);
-    paper(s, t, 0.72, 1.3, { panTo: -0.85, attack: 0.3, start: 1500, end: 7500 });
-    paper(s, t + 0.012, 0.74, 1.3, { panTo: 0.85, speed: 0.92, offset: 0.08, attack: 0.3, start: 1500, end: 7500 });
-    bloom(s, [D4 / 2, A4 / 2, D4, A4], t + 0.34, 1.9, 0.6);
-    bell(s, D5, t + 0.52, 0.9, 0.5, 0.5, -0.2);
-    bell(s, A5, t + 0.7, 1.6, 0.6, 0.6, 0.2);
-    thump(s, t + 0.7, 150, 73, 0.8, 0.95, 0.3);
+    air(s, t, 0.32, 0.3, 300, 1500);
+    thump(s, t + 0.3, 190, 82, 0.34, 0.95, 0.25);
+    tok(s, A3 * 1.5, t + 0.3, 0.6, 0.09);
+    const rip = t + 0.34;
+    paper(s, rip, 0.72, 1.25, { panTo: -0.85, attack: 0.26, low: 500, start: 1500, end: 6200, speed: 0.85, wet: 0.16 });
+    paper(s, rip + 0.012, 0.74, 1.25, { panTo: 0.85, attack: 0.26, low: 500, start: 1500, end: 6200, speed: 0.78, offset: 0.08, wet: 0.16 });
+    bloom(s, [D4 / 2, A3, D4, A4], t + 0.66, 1.9, 0.6);
+    thump(s, t + 1.04, 150, 73, 0.85, 1, 0.3);
+    mallet(s, D5, t + 1.04, 0.9, 0.42, 0.5, -0.2);
+    mallet(s, A5, t + 1.2, 1.5, 0.46, 0.6, 0.2);
   },
   copy: (s, t) => {
-    paper(s, t, 0.045, 0.4, { start: 3500, end: 5000, offset: 0.5, attack: 0.003, wet: 0.05 });
-    bell(s, A5, t + 0.012, 0.22, 0.32, 0.15);
+    tok(s, D5, t, 0.3, 0.05);
+    mallet(s, A5, t + 0.055, 0.16, 0.26, 0.08);
   },
   paid: (s, t) => {
-    thump(s, t, 160, 90, 0.2, 0.4);
-    bell(s, D5, t, 0.4, 0.45);
-    bell(s, A5, t + 0.1, 0.55, 0.5, 0.35);
-    bell(s, D6, t + 0.2, 0.9, 0.4, 0.45);
+    mallet(s, D5, t, 0.28, 0.44);
+    mallet(s, A5, t + 0.1, 0.6, 0.46, 0.25);
   },
   allPaid: (s, t) => {
-    thump(s, t, 150, 73, 0.45, 0.65);
-    bloom(s, [D4, A4, D5], t, 1.5, 0.42);
-    [D5, FS5, A5, D6].forEach((note, i) => bell(s, note, t + i * 0.09, 0.6, 0.42, 0.4, (i - 1.5) * 0.2));
-    bell(s, FS6, t + 0.42, 1.1, 0.26, 0.6, 0.3);
-    bell(s, A6, t + 0.52, 1.3, 0.2, 0.7, -0.3);
+    thump(s, t, 170, 98, 0.3, 0.35);
+    [D4, A4, D5, FS5].forEach((note, i) => mallet(s, note, t + i * 0.085, 0.4, 0.4, 0.25, (i - 1.5) * 0.2));
+    mallet(s, A5, t + 0.36, 1, 0.46, 0.4);
+    bloom(s, [D4, A4, D5], t + 0.1, 1.3, 0.22);
   },
   undo: (s, t) => {
-    bell(s, A4, t, 0.2, 0.42, 0.15);
-    bell(s, D4, t + 0.1, 0.32, 0.5, 0.15);
+    mallet(s, A4, t, 0.16, 0.36, 0.08);
+    mallet(s, D4, t + 0.09, 0.26, 0.42, 0.08);
   },
-  // Kertas meluncur pergi, lalu sampai
   sent: (s, t) => {
-    paper(s, t, 0.3, 0.6, { start: 1200, end: 7000, low: 700, panTo: 0.7, attack: 0.09 });
-    bell(s, D5, t + 0.16, 0.35, 0.4);
-    bell(s, A5, t + 0.27, 0.75, 0.46, 0.45);
+    air(s, t, 0.26, 0.34, 500, 2200);
+    mallet(s, D5, t + 0.15, 0.25, 0.38);
+    mallet(s, A5, t + 0.25, 0.6, 0.42, 0.3);
   },
   ready: (s, t) => {
-    bell(s, A5, t, 0.3, 0.4);
-    bell(s, D6, t + 0.11, 0.7, 0.4, 0.4);
+    mallet(s, FS5, t, 0.22, 0.38);
+    mallet(s, A5, t + 0.1, 0.5, 0.42, 0.22);
   },
   done: (s, t) => {
-    bell(s, FS5, t + 0.05, 0.25, 0.36);
-    bell(s, A5, t + 0.14, 0.5, 0.42, 0.35);
+    mallet(s, D5, t + 0.04, 0.18, 0.34);
+    mallet(s, FS5, t + 0.12, 0.36, 0.38, 0.2);
   },
   link: (s, t) => {
-    bell(s, D5, t, 0.25, 0.4, 0.3, -0.4);
-    bell(s, A5, t + 0.09, 0.3, 0.42, 0.35);
-    bell(s, D6, t + 0.18, 0.75, 0.38, 0.5, 0.4);
+    mallet(s, D5, t, 0.2, 0.36, 0.16, -0.3);
+    mallet(s, FS5, t + 0.08, 0.2, 0.36);
+    mallet(s, A5, t + 0.16, 0.55, 0.42, 0.3, 0.3);
   },
   proof: (s, t) => {
-    paper(s, t, 0.09, 0.4, { start: 2500, end: 5500, offset: 0.3, attack: 0.01 });
-    bell(s, D6, t + 0.05, 0.9, 0.42, 0.5);
+    mallet(s, A5, t, 0.35, 0.36, 0.25);
+    mallet(s, A5, t + 0.14, 0.6, 0.3, 0.35);
   },
-  rejected: (s, t) => thump(s, t, 230, 165, 0.32, 0.7),
+  rejected: (s, t) => {
+    mallet(s, FS4, t, 0.16, 0.42, 0.06);
+    mallet(s, D4, t + 0.11, 0.26, 0.46, 0.06);
+  },
   error: (s, t) => {
-    thump(s, t, 250, 220, 0.16, 0.6);
-    thump(s, t + 0.13, 200, 165, 0.32, 0.65);
+    mallet(s, D4, t, 0.13, 0.48, 0.04);
+    mallet(s, D4, t + 0.12, 0.22, 0.48, 0.04);
   },
-  // Sobekan kecil
+  // Sobekan kecil lalu jatuh
   delete: (s, t) => {
-    paper(s, t, 0.17, 0.85, { start: 2200, end: 5200, offset: 0.55, attack: 0.006 });
-    thump(s, t + 0.13, 180, 95, 0.16, 0.5, 0.05);
+    paper(s, t, 0.13, 0.5, { low: 500, start: 1800, end: 3800, speed: 0.8, offset: 0.55, attack: 0.012, wet: 0.04 });
+    tok(s, A3, t + 0.12, 0.6, 0.08);
   },
-  // Ketukan dan geseran: pendek dan ringan karena terdengar terus
-  press: (s, t) => {
-    paper(s, t, 0.024, 0.6, { start: 3200, end: 4600, offset: 0.6, attack: 0.002, wet: 0 });
-    thump(s, t, 330, 240, 0.055, 0.3, 0);
-  },
-  nav: (s, t) => {
-    paper(s, t, 0.03, 0.5, { start: 2600, end: 4800, offset: 0.35, attack: 0.003, wet: 0 });
-    bell(s, A4, t, 0.09, 0.3, 0.04);
-  },
-  back: (s, t) => {
-    paper(s, t, 0.03, 0.5, { start: 2600, end: 1800, offset: 0.3, attack: 0.003, wet: 0 });
-    thump(s, t, 260, 160, 0.075, 0.32, 0);
-  },
+  press: (s, t) => tok(s, 430, t, 0.32),
+  nav: (s, t) => tok(s, 520, t, 0.32),
+  back: (s, t) => tok(s, 330, t, 0.36, 0.05),
   tap: (s, t) => {
-    paper(s, t, 0.035, 0.7, { start: 2800, end: 4600, offset: 0.2, attack: 0.002, wet: 0 });
-    bell(s, D5, t, 0.14, 0.34, 0.08);
+    tok(s, A4, t, 0.36);
+    tok(s, D5, t + 0.055, 0.32, 0.06);
   },
-  pick: (s, t) => {
-    paper(s, t, 0.022, 0.5, { start: 4000, end: 5000, offset: 0.6, attack: 0.002, wet: 0 });
-    bell(s, D5, t, 0.08, 0.26, 0.03);
-  },
-  step: (s, t) => {
-    paper(s, t, 0.02, 0.45, { start: 3000, end: 4000, offset: 0.4, attack: 0.002, wet: 0 });
-    bell(s, A4, t, 0.07, 0.28, 0);
-  },
+  pick: (s, t) => tok(s, 600, t, 0.26, 0.035),
+  step: (s, t) => tok(s, B4, t, 0.24, 0.028),
+  // Dua klik seperti saklar sungguhan: naik saat nyala, turun saat mati
   on: (s, t) => {
-    bell(s, D5, t, 0.06, 0.26, 0.05);
-    bell(s, A5, t + 0.05, 0.12, 0.28, 0.08);
+    tok(s, 400, t, 0.26, 0.03);
+    tok(s, 560, t + 0.05, 0.32);
   },
   off: (s, t) => {
-    bell(s, A5, t, 0.06, 0.24, 0.05);
-    bell(s, D5, t + 0.05, 0.12, 0.28, 0.08);
+    tok(s, 520, t, 0.26, 0.03);
+    tok(s, 360, t + 0.05, 0.34);
   },
-  // Kartu bergeser satu langkah
   slide: (s, t) => {
-    paper(s, t, 0.09, 0.5, { low: 700, start: 1600, end: 4200, offset: 0.15, attack: 0.03, wet: 0.05 });
-    thump(s, t + 0.055, 300, 220, 0.05, 0.2, 0);
+    air(s, t, 0.1, 0.16, 700, 1300);
+    tok(s, 480, t + 0.05, 0.2, 0.03);
   },
-  // Baris ditarik untuk membuka tombol hapus, seperti kertas mulai robek
-  swipe: (s, t) => paper(s, t, 0.17, 0.75, { start: 1400, end: 5600, offset: 0.45, attack: 0.05, panTo: -0.5 }),
-  swipeBack: (s, t) => paper(s, t, 0.13, 0.5, { start: 4200, end: 1300, offset: 0.25, attack: 0.03, panTo: 0.4 }),
-  // Lembar naik dan turun
-  sheetOpen: (s, t) => {
-    paper(s, t, 0.26, 0.42, { low: 450, start: 700, end: 3800, speed: 0.8, attack: 0.1, wet: 0.2 });
-    bell(s, A4, t + 0.13, 0.2, 0.12, 0.3);
+  swipe: (s, t) => {
+    air(s, t, 0.15, 0.26, 600, 1700);
+    tok(s, 380, t + 0.09, 0.24, 0.035);
   },
-  sheetClose: (s, t) => {
-    paper(s, t, 0.2, 0.38, { low: 400, start: 3200, end: 600, speed: 0.8, offset: 0.3, attack: 0.03, wet: 0.15 });
-    thump(s, t + 0.12, 180, 120, 0.09, 0.22, 0.05);
+  swipeBack: (s, t) => {
+    air(s, t, 0.13, 0.2, 1500, 600);
+    tok(s, 320, t + 0.08, 0.22, 0.035);
   },
+  sheetOpen: (s, t) => air(s, t, 0.24, 0.17, 380, 1200),
+  sheetClose: (s, t) => air(s, t, 0.2, 0.15, 1100, 360),
 };
 
 export const renderSound = (studio: Studio, name: SoundName, at: number) => SOUNDS[name](studio, at);

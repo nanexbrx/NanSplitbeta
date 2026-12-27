@@ -1,3 +1,4 @@
+import { openHubCurtain } from './utils/hubCurtain';
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, Suspense } from 'react';
 import { BillSession, Member, Receipt, CurrencyCode } from './types';
 import { isHubSyncResult, keepSubscribed } from './services/sessionSync';
@@ -326,6 +327,8 @@ function OwnerSplitBillApp({
   }, []);
 
   // Load initial data instantly from local cache, then sync in background when idle
+  useEffect(openHubCurtain, []);
+
   useEffect(() => {
     // 1. Instant local render (0ms block)
     const cachedProfile = StorageService.getUserProfile();

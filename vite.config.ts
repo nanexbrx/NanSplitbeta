@@ -14,8 +14,6 @@ export default defineConfig(() => {
         transformIndexHtml: (html: string) => {
           const mode = process.env.VITE_PUBLIC_HUB_ONLY;
           if (mode === 'true') return html.replace(/^.*(rel="manifest"|web-app-).*\r?\n/gm, '');
-          // App utama di alamat .vercel.app: jangan putar animasi pembuka Payment Hub
-          if (mode === 'false') return html.replace(' || /\\.vercel\\.app$/.test(location.hostname)', '');
           return html;
         },
       },

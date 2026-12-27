@@ -34,6 +34,11 @@ const getContext = (): AudioContext | null => {
 
 let last = { name: '', at: 0 };
 
+const TAPS = new Set<SoundName>(['press', 'nav', 'back']);
+/** Suara gerakan yang boleh menemani ketukan */
+const QUIET = new Set<SoundName>(['sheetOpen', 'sheetClose', 'slide', 'swipe', 'swipeBack']);
+let tapLane: { lane: GainNode; until: number } | null = null;
+
 export function playSound(name: SoundName): void {
   if (!enabled) return;
   // Suara gerakan tidak boleh menahan gerakannya sendiri
@@ -46,7 +51,20 @@ export function playSound(name: SoundName): void {
     const audio = getContext();
     if (!audio) return;
     const start = () => {
-      if (studio) renderSound(studio, name, audio.currentTime + 0.01);
+      if (!studio) return;
+      const at = audio.currentTime + 0.008;
+      if (TAPS.has(name)) {
+        // Jalur sendiri supaya bisa dipadamkan kalau tombolnya ternyata punya suara penting
+        const lane = audio.createGain();
+        lane.connect(studio.dry);
+        tapLane = { lane, until: Date.now() + 90 };
+        renderSound({ ...studio, dry: lane }, name, at);
+        return;
+      }
+      if (tapLane && Date.now() < tapLane.until && !QUIET.has(name)) {
+        tapLane.lane.gain.setTargetAtTime(0, audio.currentTime, 0.004);
+      }
+      renderSound(studio, name, at);
     };
     if (audio.state === 'running') {
       start();
@@ -106,19 +124,51 @@ const playSwipe = (target: EventTarget | null) => {
   playSound(!isRow ? 'slide' : position > before ? 'swipe' : 'swipeBack');
 };
 
+type CurtainWindow = Window & { __curtainGate?: (go: () => void) => void; __curtainSound?: () => void };
+
+/**
+ * Animasi pembuka. Browser menolak suara sebelum layar disentuh, jadi kalau ditolak
+ * tirainya menunggu satu ketukan, paling lama 5 detik.
+ */
+const armCurtain = () => {
+  const curtain = document.querySelector<HTMLElement>('#hub-curtain:not([hidden])');
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!curtain || !enabled || still) return;
+  // Disiapkan selagi logonya masih diam, supaya layarnya terbelah tanpa tersendat
+  const audio = getContext();
+  if (!audio) return;
+  const page = window as CurtainWindow;
+  page.__curtainSound = () => {
+    if (audio.state === 'running') playSound('open');
+  };
+  page.__curtainGate = (go) => {
+    const hint = curtain.querySelector<HTMLButtonElement>('.hint');
+    if (audio.state === 'running' || !hint) return go();
+    curtain.removeAttribute('aria-hidden');
+    hint.hidden = false;
+    curtain.setAttribute('data-ask', '');
+    let gone = false;
+    const leave = () => {
+      if (gone) return;
+      gone = true;
+      hint.hidden = true;
+      curtain.removeAttribute('data-ask');
+      go();
+    };
+    curtain.addEventListener('click', () => {
+      window.setTimeout(leave, 400);
+      audio.resume().then(leave, leave);
+    }, { once: true });
+    window.setTimeout(leave, 5000);
+  };
+};
+
 /**
  * Menyiapkan audio menahan layar sebentar, jadi dikerjakan saat app diam, bukan saat ditekan.
  * Browser baru mengizinkan suara setelah ada ketukan; ketukan hanya perlu membuka izinnya.
  */
 export function armSound(): void {
-  // Safari selalu menolak suara sebelum ada ketukan, jadi tidak perlu dicoba di sana
-  const page = window as Window & { __hubCurtainSound?: () => void };
-  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (enabled && !still && document.querySelector('#hub-curtain:not([hidden])') && !/Apple/.test(navigator.vendor)) {
-    // Disiapkan selagi logo masih diam, supaya layarnya terbelah tanpa tersendat
-    getContext();
-    page.__hubCurtainSound = () => playSound('open');
-  }
+  armCurtain();
   afterMotion(() => {
     if (enabled) getContext();
   }, 900);
