@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   X,
@@ -754,6 +755,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       );
       latestSessionRef.current = updatedSession;
       latestOnUpdateSessionRef.current(updatedSession);
+      playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
       const okMsg =
         nextStatus === 'manually_paid'
           ? 'Pembayaran anggota dikonfirmasi Lunas!'
@@ -772,6 +774,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const handleCopyUrl = () => {
     if (!publicUrl) return;
     navigator.clipboard.writeText(publicUrl).catch(() => {});
+    playSound('copy');
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
   };
@@ -779,6 +782,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const handleCopyPayerUrl = () => {
     if (!payerUrl) return;
     navigator.clipboard.writeText(payerUrl).catch(() => {});
+    playSound('copy');
     setCopiedPayerLink(true);
     setTimeout(() => setCopiedPayerLink(false), 1800);
   };
@@ -803,7 +807,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     }
     try {
       await navigator.clipboard.writeText(payerUrl);
-      setCopiedPayerLink(true);
+      playSound('copy');
+    setCopiedPayerLink(true);
       setTimeout(() => setCopiedPayerLink(false), 1800);
       showFeedback('Payer Link berhasil disalin ke clipboard!');
     } catch {
@@ -832,7 +837,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
     }
     try {
       await navigator.clipboard.writeText(publicUrl);
-      setCopiedLink(true);
+      playSound('copy');
+    setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
       showFeedback('Link tersalin.');
     } catch {

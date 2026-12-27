@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -258,6 +259,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   const handleCopyPayload = () => {
     if (!payload) return;
     navigator.clipboard.writeText(payload).catch(() => {});
+    playSound('copy');
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

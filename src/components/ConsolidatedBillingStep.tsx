@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useState, useMemo, Suspense } from 'react';
 import {
   QrCode,
@@ -530,6 +531,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     const currentStatus = session.paymentStatuses?.[memberId] || 'unpaid';
     const nextStatus = currentStatus === 'manually_paid' ? 'unpaid' : 'manually_paid';
 
+    playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
     const updatedStatuses = {
       ...(session.paymentStatuses || {}),
       [memberId]: nextStatus,

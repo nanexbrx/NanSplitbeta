@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useRef, useState } from 'react';
 import { X, Download, Share2, Loader2, Copy, Check, MessageCircle, ShieldCheck } from 'lucide-react';
 import { BillSession, MemberConsolidatedBill } from '../types';
@@ -174,6 +175,7 @@ export const TotalSummaryModal: React.FC<TotalSummaryModalProps> = ({
   const handleCopySummaryText = () => {
     const text = generateFullSummaryText();
     navigator.clipboard.writeText(text);
+    playSound('copy');
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

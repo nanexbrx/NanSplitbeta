@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import { parsePastedItem } from '../utils/pastedItem';
 import React, { useState, useRef, useEffect } from 'react';
 import {
@@ -475,6 +476,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
     setOcrJobStatus('completed');
     setIsPreScanStage(false);
+    playSound('ready');
     onReceiptReady(newReceipt);
   };
 

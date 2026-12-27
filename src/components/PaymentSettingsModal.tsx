@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
@@ -260,6 +261,7 @@ export const PaymentSettingsModal: React.FC<PaymentSettingsModalProps> = ({
   // Copy helper
   const handleCopy = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
+    playSound('copy');
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };

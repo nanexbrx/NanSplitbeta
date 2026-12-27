@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -806,6 +807,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         status: nextStatus,
       });
       onHubUpdated(updatedHub);
+      playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
       showSuccess(
         nextStatus === 'manually_paid'
           ? 'Sudah ditandai lunas.'
@@ -843,6 +845,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           status: 'manually_paid',
         });
         onHubUpdated(updatedHub);
+        playSound('paid');
         showSuccess(`Bukti ${proof.memberName} disetujui & status tagihan ditandai LUNAS.`);
       } else {
         showSuccess(

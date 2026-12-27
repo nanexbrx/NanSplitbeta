@@ -1,3 +1,4 @@
+import { SoundSwitchRow } from './SoundToggle';
 import React from 'react';
 import { CloudOff, CloudUpload, CheckCircle2, LogOut, RefreshCw, Smartphone } from 'lucide-react';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -67,6 +68,7 @@ export const AccountScreen: React.FC<{
             </button>
           )}
         </div>
+        <SoundSwitchRow />
         {currentUser && (
           <button type="button" onClick={onLogout} className="w-full min-h-14 px-5 text-left flex items-center gap-3 text-base text-danger cursor-pointer">
             <LogOut className="w-5 h-5 shrink-0" aria-hidden="true" />

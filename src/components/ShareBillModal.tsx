@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useRef, useState } from 'react';
 import { X, Copy, Check, Share2, MessageCircle, Download, Image as ImageIcon, FileText, Loader2, Crown } from 'lucide-react';
 import { MemberConsolidatedBill, BillSession } from '../types';
@@ -105,6 +106,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
   const handleCopyText = () => {
     const text = generateShareText();
     navigator.clipboard.writeText(text);
+    playSound('copy');
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

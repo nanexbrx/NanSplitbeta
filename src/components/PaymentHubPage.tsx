@@ -1,3 +1,5 @@
+import { playSound } from '../utils/sound';
+import { SoundButton } from './SoundToggle';
 import React, { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -97,6 +99,7 @@ const CopyTextButton: React.FC<{
   const handleCopy = () => {
     if (!text) return;
     navigator.clipboard.writeText(text).catch(() => {});
+    playSound('copy');
     setCopied(true);
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => setCopied(false), 1800);
@@ -957,6 +960,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const handleCopyHubLink = () => {
     const url = buildPublicHubUrl(shareToken);
     navigator.clipboard.writeText(url).catch(() => {});
+    playSound('copy');
     setCopiedHubLink(true);
     setTimeout(() => setCopiedHubLink(false), 1800);
   };
@@ -1172,6 +1176,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   };
 
   const handleProofSubmittedFromComposer = (proof: TransferProofSubmission) => {
+    playSound('sent');
     setAddingProof(false);
     setSubmittedProof(proof);
     setPublicProofRefs((prev) => ({
@@ -2564,6 +2569,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             <Clock className="w-3 h-3" />
             <span>Status diperbarui otomatis</span>
           </div>
+          <SoundButton />
           {onExitToApp && (
             <button
               type="button"

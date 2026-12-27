@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useState, useEffect } from 'react';
 import {
   X,
@@ -222,6 +223,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
   const handleCopyPreview = () => {
     if (!previewFormattedText) return;
     navigator.clipboard.writeText(previewFormattedText);
+    playSound('copy');
     setCopiedText(true);
     setTimeout(() => setCopiedText(false), 2000);
   };
