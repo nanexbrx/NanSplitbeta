@@ -321,6 +321,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
           <div className="space-y-2">
             <button
               type="button"
+              data-sound="tap"
               onClick={handleShareQris}
               disabled={sharingQris}
               className="w-full h-12 px-4 bg-brand hover:bg-card disabled:opacity-60 text-white text-sm font-semibold rounded-full flex items-center justify-center gap-2"

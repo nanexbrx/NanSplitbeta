@@ -1,4 +1,4 @@
-import { playSound } from '../utils/sound';
+import { playSound, useErrorSound } from '../utils/sound';
 import { parsePastedItem } from '../utils/pastedItem';
 import React, { useState, useRef, useEffect } from 'react';
 import {
@@ -79,6 +79,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   const [isRenderingPreview, setIsRenderingPreview] = useState(false);
   const [scanStepMessage, setScanStepMessage] = useState('Menganalisis struk...');
   const [scanError, setScanError] = useState<string | null>(null);
+  useErrorSound(scanError);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [scanDraft, setScanDraft] = useState<ReceiptScanDraft | null>(null);
   const [scanProcessResult, setScanProcessResult] = useState<ReceiptScanProcessResult | null>(null);

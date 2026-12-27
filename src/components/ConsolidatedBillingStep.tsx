@@ -1,4 +1,5 @@
-import { playSound } from '../utils/sound';
+import { isBillSettled } from '../utils/billSummary';
+import { createProofChime, playSound } from '../utils/sound';
 import React, { useState, useMemo, Suspense } from 'react';
 import {
   QrCode,
@@ -221,12 +222,14 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
       }
     };
 
+    const chime = createProofChime();
     const unsub = PaymentHubService.subscribeOwnerProofs(
       ownerAuthUid,
       activeShareToken,
       (proofList) => {
         if (!active) return;
         latestProofsSnapshot = proofList;
+        chime(proofList);
         setHubProofs(proofList);
         runQueueForProofs(proofList);
       }
@@ -531,17 +534,18 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     const currentStatus = session.paymentStatuses?.[memberId] || 'unpaid';
     const nextStatus = currentStatus === 'manually_paid' ? 'unpaid' : 'manually_paid';
 
-    playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
     const updatedStatuses = {
       ...(session.paymentStatuses || {}),
       [memberId]: nextStatus,
     };
 
-    onUpdateSession({
+    const updatedSession: BillSession = {
       ...session,
       paymentStatuses: updatedStatuses,
       updatedAt: Date.now(),
-    });
+    };
+    onUpdateSession(updatedSession);
+    playSound(nextStatus !== 'manually_paid' ? 'undo' : isBillSettled(updatedSession) ? 'allPaid' : 'paid');
   };
 
   const handleSetPayer = (memberId: string) => {

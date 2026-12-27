@@ -1,3 +1,4 @@
+import { playSound, useErrorSound } from '../utils/sound';
 import React, { useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import type { BillSession } from '../types';
@@ -10,12 +11,14 @@ export const DeleteBillSheet: React.FC<{
 }> = ({ session, onDelete, onClose }) => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useErrorSound(error);
 
   const confirm = async () => {
     setIsDeleting(true);
     setError(null);
     try {
       await onDelete(session.id);
+      playSound('delete');
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Tagihan belum terhapus. Coba lagi.');

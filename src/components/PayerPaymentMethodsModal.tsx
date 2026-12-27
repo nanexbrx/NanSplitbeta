@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
@@ -379,6 +380,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
   const handleRemoveCustomPayerQris = (id: string) => {
     if (!id.startsWith('payer_')) return;
+    playSound('delete');
     setQrisCatalog((prev) => prev.filter((q) => q.id !== id));
     setEnabledQrisIds((prev) => {
       const next = new Set(prev);
@@ -446,6 +448,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
   const handleRemoveCustomBank = (id: string) => {
     if (!id.startsWith('payer_')) return;
+    playSound('delete');
     if (editingBankId === id) setEditingBankId(null);
     setBankCatalog((prev) => prev.filter((b) => b.id !== id));
     setEnabledBankIds((prev) => {
@@ -514,6 +517,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
   const handleRemoveCustomWallet = (id: string) => {
     if (!id.startsWith('payer_')) return;
+    playSound('delete');
     if (editingWalletId === id) setEditingWalletId(null);
     setWalletCatalog((prev) => prev.filter((w) => w.id !== id));
     setEnabledWalletIds((prev) => {

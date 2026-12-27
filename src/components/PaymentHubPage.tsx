@@ -1,4 +1,4 @@
-import { playSound } from '../utils/sound';
+import { createProofChime, playSound, useErrorSound } from '../utils/sound';
 import { SoundButton } from './SoundToggle';
 import React, { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -164,6 +164,7 @@ const ProofUploadComposer: React.FC<ProofUploadComposerProps> = React.memo(({
   const [senderNote, setSenderNote] = useState('');
   const [uploadingProof, setUploadingProof] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  useErrorSound(uploadError);
 
   useEffect(() => {
     pendingRetrySlotRef.current = null;
@@ -363,6 +364,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [memberDetail, setMemberDetail] = useState<PublicMemberPaymentDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  useErrorSound(detailError);
   const [detailRetryNonce, setDetailRetryNonce] = useState(0);
 
   const [copiedHubLink, setCopiedHubLink] = useState(false);
@@ -685,6 +687,21 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
     hub && hubStatus === 'active' && payerKey && payerAccess.status === 'authorized'
   );
 
+  // Bunyi untuk teman saat statusnya berubah selagi halaman terbuka
+  const ownStatus = hub?.membersSummary?.find((m) => m.memberId === selectedMemberId)?.paymentStatus;
+  const ownProof = submittedProof ? `${submittedProof.proofId}:${submittedProof.status || ''}` : '';
+  const seenStatus = useRef<{ member: string; status?: string; proof: string } | null>(null);
+  useEffect(() => {
+    // Data simpanan yang belum diperbarui tidak dihitung sebagai perubahan
+    if (!selectedMemberId || payerKey || connectionState !== 'live') return;
+    const seen = seenStatus.current;
+    if (seen?.member === selectedMemberId) {
+      if (ownStatus === 'manually_paid' && seen.status && seen.status !== ownStatus) playSound('paid');
+      else if (ownProof.endsWith(':rejected') && seen.proof === ownProof.replace(':rejected', ':pending_review')) playSound('rejected');
+    }
+    seenStatus.current = { member: selectedMemberId, status: ownStatus, proof: ownProof };
+  }, [selectedMemberId, payerKey, connectionState, ownStatus, ownProof]);
+
   // Subscribe to all proofs & load full Payer methods config only after verified Payer access
   useEffect(() => {
     if (!isVerifiedPayerMode || !hub?.ownerUid) {
@@ -706,12 +723,14 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
       }
     });
 
+    const chime = createProofChime();
     const unsubProofs = PaymentHubService.subscribePayerProofs(
       hub.ownerUid,
       shareToken,
       (list) => {
         if (cancelled) return;
         setPayerProofs(list);
+        chime(list);
         setLoadingPayerProofs(false);
         setPayerProofsError(null);
       },
@@ -1665,6 +1684,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
             const payQrisNode = (
               <button
                 type="button"
+                data-sound="tap"
                 onClick={handleDownloadQrisPng}
                 disabled={sharingQris}
                 className={barPrimaryClass}

@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { Plus, Receipt as ReceiptIcon, Edit3, Trash2, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, FileText } from 'lucide-react';
 import { BillSession, Receipt } from '../types';
@@ -197,6 +198,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
                       type="button"
                       onClick={() => {
                         onDeleteReceipt(receipt.id);
+                        playSound('delete');
                         setReceiptPendingDelete(null);
                       }}
                       className="px-2 py-0.5 bg-danger-strong hover:bg-danger-strong text-white text-xs font-semibold rounded transition-colors"

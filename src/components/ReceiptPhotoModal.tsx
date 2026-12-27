@@ -1,3 +1,4 @@
+import { useErrorSound } from '../utils/sound';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X,
@@ -54,6 +55,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
   const [uploadingReplacement, setUploadingReplacement] = useState(false);
   const [sourceOrigin, setSourceOrigin] = useState<'local' | 'owner_cloud' | 'hub_cloud' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useErrorSound(errorMsg);
   const [loadingOriginal, setLoadingOriginal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 

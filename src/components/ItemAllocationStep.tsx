@@ -1,4 +1,5 @@
-import React, { useState, Suspense, lazy, useRef } from 'react';
+import { playSound } from '../utils/sound';
+import React, { useEffect, useState, Suspense, lazy, useRef } from 'react';
 import {
   Check,
   AlertTriangle,
@@ -131,6 +132,13 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
   const assignedCount = items.filter((item) => getItemTotalPortions(item) > 0).length;
   const totalCount = items.length;
   const isFullyAssigned = totalCount > 0 && assignedCount === totalCount;
+  // Bunyi sekali saat pesanan terakhir selesai dibagi, bukan saat layar dibuka
+  const isDone = isFullyAssigned && invalidCustomItems.length === 0;
+  const wasDone = useRef({ id: receipt.id, isDone });
+  useEffect(() => {
+    if (isDone && !wasDone.current.isDone && wasDone.current.id === receipt.id) playSound('done');
+    wasDone.current = { id: receipt.id, isDone };
+  }, [isDone, receipt.id]);
   const progressPercent = totalCount > 0 ? Math.round((assignedCount / totalCount) * 100) : 0;
 
   const clearDraftsForItem = (itemId: string) => {
@@ -673,6 +681,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       <button
                         type="button"
                         key={member.id}
+                        data-sound="pick"
                         onClick={() => handleToggleMember(item.id, member.id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                           isSelected
@@ -780,6 +789,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                           <div className="flex items-center gap-1 w-full sm:w-auto shrink-0">
                             <button
                               type="button"
+                              data-sound="step"
                               onClick={() => handleSetPortion(item.id, a.memberId, 1, { lock: true })}
                               className="px-3 mr-auto sm:mr-0 h-7 rounded-md bg-raised hover:bg-brand-soft text-ink-soft hover:text-brand-ink text-xs font-semibold transition-colors"
                               title="Set 1 porsi penuh dan kunci"
@@ -788,6 +798,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                             </button>
                             <button
                               type="button"
+                              data-sound="step"
                               onClick={() => handleAdjustPortion(item.id, a.memberId, -0.5)}
                               disabled={a.portions <= 0 && !(k in portionDrafts)}
                               aria-label={`Kurangi 0.5 porsi ${m.name}`}
@@ -813,6 +824,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                             />
                             <button
                               type="button"
+                              data-sound="step"
                               onClick={() => handleAdjustPortion(item.id, a.memberId, 0.5)}
                               aria-label={`Tambah 0.5 porsi ${m.name}`}
                               className="w-7 h-7 rounded-md bg-surface text-ink-soft flex items-center justify-center font-semibold hover:bg-raised-2"

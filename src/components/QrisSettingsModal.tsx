@@ -1,3 +1,4 @@
+import { playSound, useErrorSound } from '../utils/sound';
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Check, ChevronRight, ImageUp, Loader2, Plus, QrCode, RefreshCw, Trash2 } from 'lucide-react';
 import { inspectMerchantQris } from '../services/qrisEngine';
@@ -92,6 +93,7 @@ const QrisForm: React.FC<{
 }> = ({ item, initial, others, onDraft, onSave, onDelete }) => {
   const [draft, setDraft] = useState(initial);
   const [error, setError] = useState<string | null>(null);
+  useErrorSound(error);
   const [isReading, setIsReading] = useState(false);
   const [showPaste, setShowPaste] = useState(false);
   const galleryRef = useRef<HTMLInputElement>(null);
@@ -274,6 +276,7 @@ const AccountForm: React.FC<{
   const [draft, setDraft] = useState(initial);
   const [custom, setCustom] = useState(Boolean(initial.provider) && !options.includes(initial.provider));
   const [error, setError] = useState<string | null>(null);
+  useErrorSound(error);
   const isBank = kind === 'bank';
 
   const change = (patch: Partial<AccountDraft>) => {
@@ -501,6 +504,7 @@ export const QrisSettingsModal: React.FC<QrisSettingsModalProps> = ({ variant, o
       else if (target.kind === 'bank') StorageService.saveBankAccounts(StorageService.getBankAccounts().filter((b) => b.id !== id));
       else StorageService.saveEWallets(StorageService.getEWallets().filter((w) => w.id !== id));
     });
+    playSound('delete');
     finish();
   };
 

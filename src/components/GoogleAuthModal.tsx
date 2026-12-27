@@ -1,3 +1,4 @@
+import { useErrorSound } from '../utils/sound';
 import React, { useState } from 'react';
 import { X, Cloud, LogIn, LogOut, CheckCircle2, AlertCircle, Loader2, ShieldCheck, RefreshCw, ExternalLink } from 'lucide-react';
 import { FirebaseService } from '../services/firebase';
@@ -21,6 +22,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
 }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useErrorSound(errorMsg);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
   if (!isOpen) return null;

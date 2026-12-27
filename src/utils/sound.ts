@@ -1,22 +1,12 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { afterMotion } from './afterMotion';
+import { createStudio, renderSound, type SoundName, type Studio } from './soundDesign';
 
-export type SoundName = 'copy' | 'paid' | 'undo' | 'sent' | 'ready' | 'open';
-
-/** [nada Hz, mulai (detik), panjang (detik), keras 0-1] */
-const NOTES: Record<SoundName, Array<[number, number, number, number]>> = {
-  copy: [[880, 0, 0.09, 0.5]],
-  paid: [[659, 0, 0.22, 0.8], [880, 0.09, 0.26, 0.9], [1319, 0.18, 0.5, 0.8]],
-  undo: [[587, 0, 0.14, 0.6], [440, 0.09, 0.2, 0.6]],
-  sent: [[587, 0, 0.14, 0.7], [880, 0.1, 0.32, 0.8]],
-  ready: [[784, 0, 0.18, 0.7], [1047, 0.11, 0.36, 0.7]],
-  // Animasi pembuka Payment Hub: terbuka selama layarnya terbelah
-  open: [[392, 0, 0.7, 0.55], [587, 0.07, 0.7, 0.5], [784, 0.15, 0.75, 0.5], [1175, 0.25, 0.9, 0.4]],
-};
-const VOLUME = 0.24;
+const VOLUME = 0.5;
 const KEY = 'nansplit_sound';
 
 let ctx: AudioContext | null = null;
+let studio: Studio | null = null;
 const listeners = new Set<() => void>();
 let enabled = (() => {
   try {
@@ -38,6 +28,7 @@ const getContext = (): AudioContext | null => {
     } catch {}
   }
   ctx = new Ctor();
+  studio = createStudio(ctx, VOLUME);
   return ctx;
 };
 
@@ -47,19 +38,7 @@ export function playSound(name: SoundName): void {
     const audio = getContext();
     if (!audio) return;
     const start = () => {
-      for (const [freq, at, length, gain] of NOTES[name]) {
-        const from = audio.currentTime + 0.01 + at;
-        const osc = audio.createOscillator();
-        const amp = audio.createGain();
-        osc.type = 'triangle';
-        osc.frequency.value = freq;
-        amp.gain.setValueAtTime(0.0001, from);
-        amp.gain.exponentialRampToValueAtTime(gain * VOLUME, from + 0.008);
-        amp.gain.exponentialRampToValueAtTime(0.0001, from + length);
-        osc.connect(amp).connect(audio.destination);
-        osc.start(from);
-        osc.stop(from + length + 0.02);
-      }
+      if (studio) renderSound(studio, name, audio.currentTime + 0.01);
     };
     if (audio.state === 'running') {
       start();
@@ -71,6 +50,20 @@ export function playSound(name: SoundName): void {
   } catch {}
 }
 
+const TAPS = new Set<string>(['pick', 'step', 'tap']);
+
+/** Bunyi ketukan: tombol dengan data-sound, dan semua saklar. */
+const playTap = (target: EventTarget | null) => {
+  // Audio belum siap: lewatkan, jangan sampai tombolnya tertahan
+  if (!enabled || !ctx || !(target instanceof Element)) return;
+  const button = target.closest('[data-sound], [role="switch"]');
+  if (!button) return;
+  const name = button.getAttribute('data-sound');
+  if (name === 'none') return;
+  if (name && TAPS.has(name)) playSound(name as SoundName);
+  else playSound(button.getAttribute('aria-checked') === 'true' ? 'off' : 'on');
+};
+
 /**
  * Menyiapkan audio menahan layar sebentar, jadi dikerjakan saat app diam, bukan saat ditekan.
  * Browser baru mengizinkan suara setelah ada ketukan; ketukan hanya perlu membuka izinnya.
@@ -78,7 +71,8 @@ export function playSound(name: SoundName): void {
 export function armSound(): void {
   // Safari selalu menolak suara sebelum ada ketukan, jadi tidak perlu dicoba di sana
   const page = window as Window & { __hubCurtainSound?: () => void };
-  if (enabled && document.querySelector('#hub-curtain:not([hidden])') && !/Apple/.test(navigator.vendor)) {
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (enabled && !still && document.querySelector('#hub-curtain:not([hidden])') && !/Apple/.test(navigator.vendor)) {
     // Disiapkan selagi logo masih diam, supaya layarnya terbelah tanpa tersendat
     getContext();
     page.__hubCurtainSound = () => playSound('open');
@@ -88,11 +82,15 @@ export function armSound(): void {
   }, 2500);
   document.addEventListener(
     'click',
-    () => {
+    (event) => {
       if (enabled && ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+      playTap(event.target);
     },
     true
   );
+  window.addEventListener('offline', () => {
+    if (ctx && document.visibilityState === 'visible') playSound('error');
+  });
 }
 
 export function setSoundEnabled(next: boolean): void {
@@ -113,4 +111,26 @@ export function useSoundEnabled(): boolean {
     () => enabled,
     () => true
   );
+}
+
+/** Bunyi sekali tiap pesan gagal muncul. Pesan yang sudah ada saat layar dibuka tidak dibunyikan. */
+export function useErrorSound(message: string | null | undefined): void {
+  const previous = useRef(message);
+  useEffect(() => {
+    if (message && message !== previous.current) playSound('error');
+    previous.current = message;
+  }, [message]);
+}
+
+/** Bunyi saat ada bukti baru. Daftar pertama yang dimuat hanya jadi patokan. */
+export function createProofChime(): (proofs: Array<{ proofId: string; submittedAt?: number }>) => void {
+  const openedAt = Date.now();
+  let known: Set<string> | null = null;
+  return (proofs) => {
+    const before = known;
+    known = new Set([...(before || []), ...proofs.map((p) => p.proofId)]);
+    if (before && proofs.some((p) => !before.has(p.proofId) && (p.submittedAt || 0) > openedAt - 60_000)) {
+      playSound('proof');
+    }
+  };
 }

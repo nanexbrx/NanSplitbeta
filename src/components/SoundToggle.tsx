@@ -9,6 +9,7 @@ export const SoundSwitchRow: React.FC = () => {
     <button
       type="button"
       role="switch"
+      data-sound="none"
       aria-checked={on}
       onClick={() => setSoundEnabled(!on)}
       className="w-full min-h-14 px-5 text-left flex items-center gap-3 text-base text-ink cursor-pointer"

@@ -1,4 +1,5 @@
-import { playSound } from '../utils/sound';
+import { isBillSettled } from '../utils/billSummary';
+import { playSound, useErrorSound } from '../utils/sound';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   X,
@@ -189,6 +190,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [publishStage, setPublishStage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useErrorSound(errorMsg);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -518,6 +520,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         onWarning: (warn) => setWarningMsg(warn),
       });
       onUpdateSession(updated);
+      if (!session.paymentHub?.isActive) playSound('link');
       setThumbRefreshNonce((n) => n + 1);
       showFeedback('Link Payment Hub berhasil dibuat & disinkronkan!');
       void loadReceiptSyncInspection();
@@ -668,6 +671,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
         decision === 'approved'
           ? 'Bukti ditandai valid. Silakan klik Konfirmasi Lunas jika dana sudah masuk.'
           : 'Bukti ditolak.';
+      if (decision === 'rejected') playSound('rejected');
       showFeedback(okMsg);
       setCardFeedback(proof.proofId, 'success', okMsg);
     } catch (err: any) {
@@ -755,7 +759,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
       );
       latestSessionRef.current = updatedSession;
       latestOnUpdateSessionRef.current(updatedSession);
-      playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
+      playSound(nextStatus !== 'manually_paid' ? 'undo' : isBillSettled(updatedSession) ? 'allPaid' : 'paid');
       const okMsg =
         nextStatus === 'manually_paid'
           ? 'Pembayaran anggota dikonfirmasi Lunas!'

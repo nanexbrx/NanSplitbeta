@@ -69,6 +69,7 @@ export function BottomNav<K extends string>({ label, items, active, onSelect, ac
             <button
               id={action.id}
               type="button"
+              data-sound="tap"
               onClick={action.onClick}
               disabled={action.disabled}
               aria-label={action.label}

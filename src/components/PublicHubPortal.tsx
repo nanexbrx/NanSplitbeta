@@ -1,3 +1,4 @@
+import { useErrorSound } from '../utils/sound';
 import React, { useEffect, useState } from 'react';
 import { Link2, AlertCircle, ArrowRight } from 'lucide-react';
 import { Logo } from './Logo';
@@ -11,6 +12,7 @@ interface PublicHubPortalProps {
 export const PublicHubPortal: React.FC<PublicHubPortalProps> = ({ onOpenToken }) => {
   const [rawInput, setRawInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  useErrorSound(errorMsg);
 
   useEffect(openHubCurtain, []);
 

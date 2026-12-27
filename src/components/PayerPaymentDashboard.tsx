@@ -1,4 +1,4 @@
-import { playSound } from '../utils/sound';
+import { playSound, useErrorSound } from '../utils/sound';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -214,6 +214,9 @@ const INDICATOR_CATEGORY_LABELS: Record<ProofIndicatorCategory, string> = {
   incomplete_evidence: 'Bukti Tidak Lengkap',
 };
 
+const paidSound = (hub: PublicPaymentHubSummary) =>
+  (hub.membersSummary || []).every((m) => m.isPayer || m.paymentStatus === 'manually_paid') ? 'allPaid' : 'paid';
+
 type PayerWorkspaceTab = 'members' | 'proofs' | 'manage';
 type MemberFilterTab = 'all' | 'paid' | 'pending' | 'unpaid';
 
@@ -294,6 +297,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  useErrorSound(actionError);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
   const [expandedReportIds, setExpandedReportIds] = useState<Record<string, boolean>>({});
@@ -807,7 +811,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         status: nextStatus,
       });
       onHubUpdated(updatedHub);
-      playSound(nextStatus === 'manually_paid' ? 'paid' : 'undo');
+      playSound(nextStatus === 'manually_paid' ? paidSound(updatedHub) : 'undo');
       showSuccess(
         nextStatus === 'manually_paid'
           ? 'Sudah ditandai lunas.'
@@ -845,9 +849,10 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           status: 'manually_paid',
         });
         onHubUpdated(updatedHub);
-        playSound('paid');
+        playSound(paidSound(updatedHub));
         showSuccess(`Bukti ${proof.memberName} disetujui & status tagihan ditandai LUNAS.`);
       } else {
+        if (decision === 'rejected') playSound('rejected');
         showSuccess(
           decision === 'approved'
             ? `Bukti ${proof.memberName} ditandai valid.`

@@ -11,6 +11,12 @@ export interface BillSummary {
 
 const cache = new WeakMap<BillSession, { sig: string; summary: BillSummary }>();
 
+/** Semua orang sudah lunas */
+export const isBillSettled = (s: BillSession): boolean => {
+  const { paidCount, memberCount } = getBillSummary(s);
+  return memberCount > 1 && paidCount === memberCount;
+};
+
 export function getBillSummary(s: BillSession): BillSummary {
   const sig = `${s.updatedAt || 0}:${s.receipts?.length || 0}:${s.members?.length || 0}`;
   const cached = cache.get(s);
