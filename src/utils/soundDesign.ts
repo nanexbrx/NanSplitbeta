@@ -4,7 +4,9 @@
  */
 export type SoundName =
   | 'open' | 'copy' | 'paid' | 'allPaid' | 'undo' | 'sent' | 'ready' | 'done' | 'link'
-  | 'proof' | 'rejected' | 'error' | 'delete' | 'pick' | 'step' | 'on' | 'off' | 'tap';
+  | 'proof' | 'rejected' | 'error' | 'delete'
+  | 'press' | 'nav' | 'back' | 'tap' | 'pick' | 'step' | 'on' | 'off'
+  | 'slide' | 'swipe' | 'swipeBack' | 'sheetOpen' | 'sheetClose';
 
 const D4 = 293.66, A4 = 440, D5 = 587.33, FS5 = 739.99, A5 = 880, D6 = 1174.66, FS6 = 1479.98, A6 = 1760;
 
@@ -237,20 +239,55 @@ const SOUNDS: Record<SoundName, (s: Studio, t: number) => void> = {
     paper(s, t, 0.17, 0.85, { start: 2200, end: 5200, offset: 0.55, attack: 0.006 });
     thump(s, t + 0.13, 180, 95, 0.16, 0.5, 0.05);
   },
-  // Ketukan yang sering: sangat pendek dan pelan
+  // Ketukan dan geseran: pendek dan ringan karena terdengar terus
+  press: (s, t) => {
+    paper(s, t, 0.024, 0.6, { start: 3200, end: 4600, offset: 0.6, attack: 0.002, wet: 0 });
+    thump(s, t, 330, 240, 0.055, 0.3, 0);
+  },
+  nav: (s, t) => {
+    paper(s, t, 0.03, 0.5, { start: 2600, end: 4800, offset: 0.35, attack: 0.003, wet: 0 });
+    bell(s, A4, t, 0.09, 0.3, 0.04);
+  },
+  back: (s, t) => {
+    paper(s, t, 0.03, 0.5, { start: 2600, end: 1800, offset: 0.3, attack: 0.003, wet: 0 });
+    thump(s, t, 260, 160, 0.075, 0.32, 0);
+  },
+  tap: (s, t) => {
+    paper(s, t, 0.035, 0.7, { start: 2800, end: 4600, offset: 0.2, attack: 0.002, wet: 0 });
+    bell(s, D5, t, 0.14, 0.34, 0.08);
+  },
   pick: (s, t) => {
-    paper(s, t, 0.022, 0.3, { start: 4000, end: 5000, offset: 0.6, attack: 0.002, wet: 0 });
-    bell(s, D5, t, 0.06, 0.1, 0);
+    paper(s, t, 0.022, 0.5, { start: 4000, end: 5000, offset: 0.6, attack: 0.002, wet: 0 });
+    bell(s, D5, t, 0.08, 0.26, 0.03);
   },
   step: (s, t) => {
-    paper(s, t, 0.018, 0.26, { start: 3000, end: 4000, offset: 0.4, attack: 0.002, wet: 0 });
-    bell(s, A4, t, 0.05, 0.11, 0);
+    paper(s, t, 0.02, 0.45, { start: 3000, end: 4000, offset: 0.4, attack: 0.002, wet: 0 });
+    bell(s, A4, t, 0.07, 0.28, 0);
   },
-  on: (s, t) => bell(s, A5, t, 0.08, 0.15, 0.05),
-  off: (s, t) => bell(s, D5, t, 0.08, 0.17, 0.05),
-  tap: (s, t) => {
-    paper(s, t, 0.03, 0.35, { start: 2800, end: 4200, offset: 0.2, attack: 0.002, wet: 0 });
-    thump(s, t, 220, 150, 0.07, 0.22, 0);
+  on: (s, t) => {
+    bell(s, D5, t, 0.06, 0.26, 0.05);
+    bell(s, A5, t + 0.05, 0.12, 0.28, 0.08);
+  },
+  off: (s, t) => {
+    bell(s, A5, t, 0.06, 0.24, 0.05);
+    bell(s, D5, t + 0.05, 0.12, 0.28, 0.08);
+  },
+  // Kartu bergeser satu langkah
+  slide: (s, t) => {
+    paper(s, t, 0.09, 0.5, { low: 700, start: 1600, end: 4200, offset: 0.15, attack: 0.03, wet: 0.05 });
+    thump(s, t + 0.055, 300, 220, 0.05, 0.2, 0);
+  },
+  // Baris ditarik untuk membuka tombol hapus, seperti kertas mulai robek
+  swipe: (s, t) => paper(s, t, 0.17, 0.75, { start: 1400, end: 5600, offset: 0.45, attack: 0.05, panTo: -0.5 }),
+  swipeBack: (s, t) => paper(s, t, 0.13, 0.5, { start: 4200, end: 1300, offset: 0.25, attack: 0.03, panTo: 0.4 }),
+  // Lembar naik dan turun
+  sheetOpen: (s, t) => {
+    paper(s, t, 0.26, 0.42, { low: 450, start: 700, end: 3800, speed: 0.8, attack: 0.1, wet: 0.2 });
+    bell(s, A4, t + 0.13, 0.2, 0.12, 0.3);
+  },
+  sheetClose: (s, t) => {
+    paper(s, t, 0.2, 0.38, { low: 400, start: 3200, end: 600, speed: 0.8, offset: 0.3, attack: 0.03, wet: 0.15 });
+    thump(s, t + 0.12, 180, 120, 0.09, 0.22, 0.05);
   },
 };
 

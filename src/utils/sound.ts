@@ -32,8 +32,16 @@ const getContext = (): AudioContext | null => {
   return ctx;
 };
 
+let last = { name: '', at: 0 };
+
 export function playSound(name: SoundName): void {
   if (!enabled) return;
+  // Suara gerakan tidak boleh menahan gerakannya sendiri
+  if (!ctx && (name === 'slide' || name === 'sheetOpen' || name === 'sheetClose')) return;
+  // Satu ketukan pada label bisa terkirim dua kali
+  const now = Date.now();
+  if (last.name === name && now - last.at < 50) return;
+  last = { name, at: now };
   try {
     const audio = getContext();
     if (!audio) return;
@@ -50,19 +58,52 @@ export function playSound(name: SoundName): void {
   } catch {}
 }
 
-const TAPS = new Set<string>(['pick', 'step', 'tap']);
+const PRESSABLE =
+  'button, a[href], select, summary, label, input[type="checkbox"], input[type="radio"], [role="button"], [role="tab"], [role="switch"]';
 
-/** Bunyi ketukan: tombol dengan data-sound, dan semua saklar. */
-const playTap = (target: EventTarget | null) => {
+/** Bunyi yang cocok untuk tombol ini. data-sound dipakai kalau tombolnya minta bunyi khusus. */
+const soundFor = (button: Element): SoundName | null => {
+  const asked = button.closest('[data-sound]')?.getAttribute('data-sound');
+  if (asked === 'none' || button.getAttribute('aria-disabled') === 'true') return null;
+  if (asked === 'pick' || asked === 'step' || asked === 'tap') return asked;
+  if (button.getAttribute('role') === 'switch') return button.getAttribute('aria-checked') === 'true' ? 'off' : 'on';
+  if (button.getAttribute('role') === 'tab' || button.closest('.bottom-nav')) return 'nav';
+  const name = (button.getAttribute('aria-label') || button.textContent || '').trim();
+  return /^(Tutup|Kembali|Batal)\b/.test(name) ? 'back' : 'press';
+};
+
+const playPress = (target: EventTarget | null) => {
   if (!enabled || !(target instanceof Element)) return;
-  const button = target.closest('[data-sound], [role="switch"]');
-  if (!button) return;
-  const name = button.getAttribute('data-sound');
-  if (name === 'none') return;
-  const sound = name && TAPS.has(name) ? (name as SoundName) : button.getAttribute('aria-checked') === 'true' ? 'off' : 'on';
+  const button = target.closest(PRESSABLE);
+  const sound = button && soundFor(button);
+  if (!sound) return;
   if (ctx) playSound(sound);
   // Audio belum siap: siapkan setelah layar menanggapi ketukan, supaya tombolnya tidak tertahan
   else requestAnimationFrame(() => setTimeout(() => playSound(sound), 0));
+};
+
+let touchedAt = 0;
+const rowPosition = new WeakMap<Element, number>();
+
+/** Bunyi saat kartu atau baris berpindah posisi karena digeser jari, bukan oleh app. */
+const playSwipe = (target: EventTarget | null) => {
+  if (!enabled || !ctx || !(target instanceof Element)) return;
+  const isRow = target.classList.contains('swipe-row');
+  if (!isRow && !target.classList.contains('snap-row')) return;
+  const end = target.scrollWidth - target.clientWidth;
+  if (end <= 0) return;
+  const card = target.firstElementChild?.clientWidth || end;
+  // Kartu terakhir berhenti di tepi, sering kali sebelum bergeser selebar satu kartu
+  const position = isRow
+    ? Math.round(target.scrollLeft / end)
+    : target.scrollLeft >= end - 4
+      ? target.childElementCount - 1
+      : Math.round(target.scrollLeft / card);
+  const before = rowPosition.get(target) || 0;
+  if (position === before) return;
+  rowPosition.set(target, position);
+  if (Date.now() - touchedAt > 1500) return;
+  playSound(!isRow ? 'slide' : position > before ? 'swipe' : 'swipeBack');
 };
 
 /**
@@ -86,11 +127,18 @@ export function armSound(): void {
   };
   // touchend datang sebelum click, jadi di iPhone suaranya sudah siap saat tombolnya bekerja
   document.addEventListener('touchend', unlock, { capture: true, passive: true });
+  const markTouch = () => {
+    touchedAt = Date.now();
+  };
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'wheel', 'mousedown']) {
+    document.addEventListener(type, markTouch, { capture: true, passive: true });
+  }
+  document.addEventListener('scroll', (event) => playSwipe(event.target), { capture: true, passive: true });
   document.addEventListener(
     'click',
     (event) => {
       unlock();
-      playTap(event.target);
+      playPress(event.target);
     },
     true
   );

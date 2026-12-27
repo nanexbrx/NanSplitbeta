@@ -1,3 +1,4 @@
+import { playSound } from '../utils/sound';
 import React, { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Maximize2, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
 import type { ReceiptQuad, Point2D } from '../services/receiptScannerEnhancer';
@@ -69,6 +70,7 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDraggingCorner(corner);
+    playSound('pick');
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -82,6 +84,7 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (draggingCorner) playSound('step');
     if (draggingCorner) {
       setDraggingCorner(null);
     }

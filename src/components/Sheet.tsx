@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { animate } from 'motion/mini';
 import { spring } from 'motion';
+import { playSound } from '../utils/sound';
 
 interface SheetProps {
   /** Nama dialog untuk pembaca layar */
@@ -80,6 +81,7 @@ export const Sheet: React.FC<SheetProps> = ({
     const opener = document.activeElement as HTMLElement | null;
     openSheets.push(root);
     refreshInert();
+    playSound('sheetOpen');
     if (!root.contains(document.activeElement)) panel.focus({ preventScroll: true });
 
     const handleKey = (e: KeyboardEvent) => {
@@ -110,6 +112,7 @@ export const Sheet: React.FC<SheetProps> = ({
     };
     const springBack = (velocity: number) => {
       const from = offset;
+      if (from > 24) playSound('slide');
       setOffset(0);
       if (from && !calm()) {
         settle = animate(
@@ -199,6 +202,7 @@ export const Sheet: React.FC<SheetProps> = ({
         // StrictMode memasang ulang elemen yang sama, itu bukan menutup
         if (root.isConnected) return;
         playExit(root, scrolls);
+        playSound('sheetClose');
         if (opener?.isConnected) opener.focus({ preventScroll: true });
       });
     };

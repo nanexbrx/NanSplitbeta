@@ -28,6 +28,7 @@ export const SoundButton: React.FC = () => {
     <button
       type="button"
       aria-pressed={on}
+      data-sound="none"
       onClick={() => setSoundEnabled(!on)}
       className="inline-flex items-center justify-center gap-1.5 px-3 text-sm text-muted cursor-pointer"
     >
