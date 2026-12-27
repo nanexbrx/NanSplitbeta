@@ -29,6 +29,7 @@ import {
 } from '../services/calculationEngine';
 import { formatCurrency } from '../utils/currency';
 import { StepBar } from './StepBar';
+import { SearchList } from './SearchList';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -402,6 +403,10 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
     }));
   };
 
+  /** Menu dicari dari namanya atau dari orang yang memesannya */
+  const itemSearchText = (item: ReceiptItem) =>
+    [item.name, ...(item.allocations || []).map((a) => members.find((m) => m.id === a.memberId)?.name)].join(' ');
+
   const guardBeforeNavigate = (proceed: () => void) => {
     if (invalidCustomItems.length > 0) {
       const first = invalidCustomItems[0];
@@ -506,8 +511,10 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
       </div>
 
       {/* ITEMS LIST */}
+      <SearchList<ReceiptItem> items={items} idOf={(item) => item.id} textOf={itemSearchText} label="Cari menu atau nama" pinned={(item) => invalidCustomItems.some((x) => x.item.id === item.id)}>
+      {(shown) => (
       <div className="space-y-3">
-        {items.map((item, index) => {
+        {shown.map((item) => {
           const itemQty = getItemQuantity(item);
           const { allocs: effectiveAllocs, hasBadText, badMemberName } = getEffectiveAllocations(item);
           const rawAllocs = item.allocations || [];
@@ -561,7 +568,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-muted">#{index + 1}</span>
+                    <span className="text-xs font-semibold text-muted">#{items.indexOf(item) + 1}</span>
                     <h3 className="font-semibold text-ink text-base leading-snug truncate">
                       {item.name}
                     </h3>
@@ -867,6 +874,8 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
           );
         })}
       </div>
+      )}
+      </SearchList>
 
       {/* Bottom Sticky Actions */}
       <StepBar

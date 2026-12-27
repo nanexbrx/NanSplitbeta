@@ -7,11 +7,12 @@ import {
   Receipt as ReceiptIcon,
   Layers,
 } from 'lucide-react';
-import { BillSession } from '../types';
+import { BillSession, Member } from '../types';
 import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { calculateReceiptBill, calculateSessionBill } from '../services/calculationEngine';
 import { Sheet } from './Sheet';
+import { SearchList } from './SearchList';
 
 type DiscountModalScope = 'all_bills' | 'per_receipt';
 
@@ -375,7 +376,8 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
             )
           )}
 
-          {members.map((member) => {
+          <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name} className="space-y-3">
+          {(shown) => shown.map((member) => {
             const memberDiscount = activeDraftMap[member.id] || 0;
             const sessionMember = sessionCalc.members.find((m) => m.memberId === member.id);
             const memberBreakdown = receiptCalc?.breakdowns.get(member.id);
@@ -515,6 +517,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
               </div>
             );
           })}
+          </SearchList>
         </div>
 
         {/* Footer with Summary and Actions */}

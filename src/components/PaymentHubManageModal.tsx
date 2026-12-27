@@ -59,6 +59,7 @@ import { createEnhancedProofInspectionDataUrl } from '../services/receiptScanner
 import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 import { Sheet } from './Sheet';
+import { SearchList } from './SearchList';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -1569,8 +1570,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   Belum ada bukti yang dikirim.
                 </div>
               ) : (
+                <SearchList<(typeof proofs)[number]> items={proofs} idOf={(p) => p.proofId} textOf={(p) => p.memberName}>
+                {(shown, searching) => (
                 <div className="space-y-3">
-                  {proofs.slice(0, visibleProofCount).map((proof) => {
+                  {(searching ? shown : proofs.slice(0, visibleProofCount)).map((proof) => {
                     const memberRow = memberBills.find((m) => m.memberId === proof.memberId);
                     const memberPaid = memberRow?.paymentStatus === 'manually_paid' || memberRow?.isPayer;
                     const expectedAmount = memberRow?.finalTotal || 0;
@@ -2349,7 +2352,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       </div>
                     );
                   })}
-                  {proofs.length > visibleProofCount && (
+                  {!searching && proofs.length > visibleProofCount && (
                     <button
                       type="button"
                       onClick={() => setVisibleProofCount((c) => c + 15)}
@@ -2359,6 +2362,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                     </button>
                   )}
                 </div>
+                )}
+                </SearchList>
               )}
             </div>
 
@@ -2367,8 +2372,10 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               <h4 className="text-xs font-semibold text-ink-soft">
                 Tandai lunas
               </h4>
+              <SearchList<(typeof memberBills)[number]> items={memberBills} idOf={(m) => m.memberId} textOf={(m) => m.memberName}>
+              {(shown) => (
               <div className="divide-y divide-line border border-line rounded-2xl overflow-hidden">
-                {memberBills.map((m) => {
+                {shown.map((m) => {
                   const isPaid = m.paymentStatus === 'manually_paid' || m.isPayer;
                   return (
                     <div
@@ -2423,6 +2430,8 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                   );
                 })}
               </div>
+              )}
+              </SearchList>
             </div>
           </>
         )}

@@ -64,6 +64,7 @@ import { formatDateId } from '../utils/date';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import { HubReceiptGallery } from './HubReceiptGallery';
 import { PaymentMethodLogo } from './PaymentMethodLogo';
+import { SearchList } from './SearchList';
 
 export interface PayerSelectableQrisItem {
   id: string;
@@ -1612,13 +1613,19 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             </div>
           </div>
 
-          {filteredMembers.length === 0 ? (
+          <SearchList<(typeof filteredMembers)[number]>
+            items={filteredMembers}
+            idOf={(m) => m.memberId}
+            textOf={(m) => m.name}
+            total={membersSummary.length}
+          >
+          {(shown) => filteredMembers.length === 0 ? (
             <div className="p-6 rounded-2xl bg-raised text-xs text-muted text-center">
               Tidak ada nama di sini.
             </div>
           ) : (
             <div className="divide-y divide-line border border-line rounded-2xl overflow-hidden">
-              {filteredMembers.map((m) => {
+              {shown.map((m) => {
                 const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                 const memberProofs = proofsByMember.get(m.memberId) || [];
                 const latestProof = memberProofs[0] || null;
@@ -1962,6 +1969,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               })}
             </div>
           )}
+          </SearchList>
         </section>
       )}
 

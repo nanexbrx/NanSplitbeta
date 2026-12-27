@@ -4,6 +4,8 @@ import type { BillSession } from '../types';
 import { getBillSummary } from '../utils/billSummary';
 import { BillRow } from './BillRow';
 import { DeleteBillSheet } from './DeleteBillSheet';
+import { NoResults, SearchField } from './SearchList';
+import { SEARCH_FROM, billMatchHint, billSearchText, useSearch } from '../utils/search';
 
 const monthOf = (s: BillSession) => {
   const date = new Date(`${s.date}T00:00:00`);
@@ -23,13 +25,17 @@ export const HistoryScreen: React.FC<{
     const x = getBillSummary(s);
     return Boolean(s.paymentHub?.isClosed) || (x.memberCount > 0 && x.paidCount >= x.memberCount);
   };
-  const shown = sessions.filter((s) => filter === 'all' || isDone(s) === (filter === 'done'));
+  const { query, setQuery, searching, shown: found } = useSearch(sessions, (s) => s.id, billSearchText);
+  const shown = found.filter((s) => filter === 'all' || isDone(s) === (filter === 'done'));
   const months = new Map<string, BillSession[]>();
   for (const s of shown) months.set(monthOf(s), [...(months.get(monthOf(s)) ?? []), s]);
 
   return (
     <div className="max-w-xl mx-auto px-4 pt-3 pb-nav space-y-6">
       <h1 className="text-2xl font-semibold tracking-tight text-ink">Riwayat</h1>
+      {sessions.length >= SEARCH_FROM && (
+        <SearchField value={query} onChange={setQuery} label="Cari tagihan, orang, atau menu" count={shown.length} />
+      )}
       <div role="group" aria-label="Saring tagihan" className="flex gap-2">
         {([['all', 'Semua'], ['open', 'Belum lunas'], ['done', 'Selesai']] as const).map(([key, label]) => (
           <button
@@ -45,7 +51,9 @@ export const HistoryScreen: React.FC<{
           </button>
         ))}
       </div>
-      {shown.length === 0 ? (
+      {searching && shown.length === 0 ? (
+        <NoResults />
+      ) : shown.length === 0 ? (
         <div className="py-16 text-center space-y-3">
           <Receipt className="w-10 h-10 mx-auto text-muted" strokeWidth={1.5} aria-hidden="true" />
           <p className="text-base text-muted">{sessions.length === 0 ? 'Belum ada tagihan.' : 'Tidak ada tagihan di sini.'}</p>
@@ -57,7 +65,7 @@ export const HistoryScreen: React.FC<{
               <h2 className="text-sm font-medium text-muted">{month}</h2>
               <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
                 {list.map((s) => (
-                  <BillRow key={s.id} session={s} summary={getBillSummary(s)} onOpen={() => onOpen(s)} onDelete={() => setToDelete(s)} />
+                  <BillRow key={s.id} session={s} summary={getBillSummary(s)} onOpen={() => onOpen(s)} onDelete={() => setToDelete(s)} hint={searching ? billMatchHint(s, query) : undefined} />
                 ))}
               </div>
             </section>

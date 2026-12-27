@@ -22,6 +22,7 @@ import {
 } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { StepBar } from './StepBar';
+import { SearchList } from './SearchList';
 
 const ReceiptPhotoModal = lazy(() =>
   import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
@@ -733,8 +734,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
             </button>
           </div>
 
+          <SearchList<ReceiptItem> items={items} idOf={(item) => item.id} textOf={(item) => item.name} label="Cari menu">
+          {(shown) => (
           <div className="space-y-2">
-            {items.map((item, index) => {
+            {shown.map((item) => {
               const itemDiscounts = getItemDiscountEntries(item);
               const hasItemDiscounts = itemDiscounts.length > 0;
               const itemGross = getItemGrossTotal(item);
@@ -759,7 +762,7 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-muted">#{index + 1}</span>
+                        <span className="text-xs font-semibold text-muted">#{items.indexOf(item) + 1}</span>
                         <input
                           type="text"
                           value={item.name}
@@ -1019,6 +1022,8 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
               );
             })}
           </div>
+          )}
+          </SearchList>
 
           <button
             type="button"
@@ -1286,8 +1291,10 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       </button>
                     )}
                   </div>
+                  <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name}>
+                  {(shown) => (
                   <div className="space-y-1.5">
-                    {members.map((m) => {
+                    {shown.map((m) => {
                       const mVal = memberDiscounts[m.id] || 0;
                       return (
                         <div
@@ -1331,6 +1338,8 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
                       );
                     })}
                   </div>
+                  )}
+                  </SearchList>
                 </div>
               )}
             </div>

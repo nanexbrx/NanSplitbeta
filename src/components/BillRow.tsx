@@ -11,7 +11,9 @@ export const BillRow: React.FC<{
   summary: BillSummary;
   onOpen: () => void;
   onDelete: () => void;
-}> = ({ session, summary, onOpen, onDelete }) => {
+  /** Orang atau menu yang cocok dengan pencarian */
+  hint?: string;
+}> = ({ session, summary, onOpen, onDelete, hint }) => {
   const name = session.name || 'Tanpa nama';
   const paid = summary.memberCount > 0 && summary.paidCount >= summary.memberCount;
   const progress = summary.memberCount > 0 ? summary.paidCount / summary.memberCount : 0;
@@ -39,7 +41,9 @@ export const BillRow: React.FC<{
           <span className="flex-1 min-w-0">
             <span className="block text-base font-medium text-ink truncate">{name}</span>
             <span className="block text-sm text-muted truncate">
-              {session.paymentHub?.isClosed ? (
+              {hint ? (
+                <span className="text-brand-ink">{hint}</span>
+              ) : session.paymentHub?.isClosed ? (
                 'Ditutup'
               ) : paid ? (
                 <span className="text-success">Lunas</span>

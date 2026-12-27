@@ -73,6 +73,7 @@ import {
   triggerPngBlobDownload,
   type QrisShareFileResult,
 } from '../utils/qrisShare';
+import { SearchList } from './SearchList';
 
 type HubTab = 'bill' | 'receipts' | 'accounts' | 'proof';
 
@@ -1738,8 +1739,10 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                         </p>
                       </div>
 
+                      <SearchList<(typeof safeMembersSummary)[number]> items={safeMembersSummary} idOf={(m) => m.memberId} textOf={(m) => m.name} label="Cari namamu">
+                      {(shown) => (
                       <div className="rounded-3xl bg-surface border border-line divide-y divide-line overflow-hidden">
-                        {safeMembersSummary.map((m) => {
+                        {shown.map((m) => {
                           const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                           return (
                             <Morph key={m.memberId} name={`tagihan-${m.memberId}`} default="none" share="card-morph">
@@ -1777,6 +1780,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           );
                         })}
                       </div>
+                      )}
+                      </SearchList>
                     </section>
                     </Morph>
                   ) : (

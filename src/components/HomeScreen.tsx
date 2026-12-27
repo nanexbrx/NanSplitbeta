@@ -9,6 +9,8 @@ import { DeleteBillSheet } from './DeleteBillSheet';
 import { GoogleIcon } from './GoogleIcon';
 import { SnapRow } from './SnapRow';
 import { PerfProfiler } from '../utils/perfInstrumentation';
+import { NoResults, SearchField } from './SearchList';
+import { SEARCH_FROM, billMatchHint, billSearchText, useSearch } from '../utils/search';
 
 interface HomeScreenProps {
   sessions: BillSession[];
@@ -61,6 +63,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     return [...draft, ...unfinished].sort((a, b) => isActive(b) - isActive(a)).slice(0, 8);
   }, [sessions, summaries, activeSession]);
   const recent = sessions.filter((s) => !openBills.some((o) => o.id === s.id)).slice(0, 5);
+  const { query, setQuery, searching, shown: found } = useSearch(sessions, (s) => s.id, billSearchText);
   const isFirstLoad = sessions.length === 0 && cloudSyncStatus === 'syncing' && Boolean(currentUser);
 
   return (
@@ -106,7 +109,28 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </div>
       )}
 
-      {isFirstLoad ? (
+      {sessions.length >= SEARCH_FROM && (
+        <SearchField value={query} onChange={setQuery} label="Cari tagihan, orang, atau menu" count={found.length} />
+      )}
+
+      {searching ? (
+        found.length === 0 ? (
+          <NoResults />
+        ) : (
+          <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
+            {found.map((s) => (
+              <BillRow
+                key={s.id}
+                session={s}
+                summary={summaries.get(s.id)!}
+                onOpen={() => onResumeSession(s)}
+                onDelete={() => setSessionToDelete(s)}
+                hint={billMatchHint(s, query)}
+              />
+            ))}
+          </div>
+        )
+      ) : isFirstLoad ? (
         <div className="space-y-6" role="status">
           <span className="sr-only">Memuat tagihanmu...</span>
           <div className="skeleton h-56 rounded-3xl" />
@@ -155,7 +179,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      {recent.length > 0 && (
+      {!searching && recent.length > 0 && (
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-lg font-semibold text-ink">Terakhir</h2>
@@ -182,7 +206,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      {!currentUser && onLoginGoogle && (
+      {!searching && !currentUser && onLoginGoogle && (
         <section className="bg-surface border border-line rounded-3xl p-5 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-ink">Simpan ke akun Google</h2>

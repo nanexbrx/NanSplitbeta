@@ -21,6 +21,8 @@ import { useSafeAutoFocus } from '../utils/safeAutoFocus';
 import { MAX_MEMBERS_PER_SESSION } from '../utils/billLimits';
 import { Sheet } from './Sheet';
 import { StepBar } from './StepBar';
+import { SearchList } from './SearchList';
+import { matchesSearch } from '../utils/search';
 
 interface MembersStepProps {
   session: BillSession;
@@ -260,7 +262,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
 
   const payer = members.find((m) => m.id === payerMemberId) || null;
   const isIn = (name: string) => members.some((m) => m.name.toLowerCase() === name.toLowerCase());
-  const suggestions = savedPersons.filter((p) => !isIn(p.name));
+  const suggestions = savedPersons.filter((p) => !isIn(p.name) && matchesSearch(p.name, newMemberName));
   const editingIndex = members.findIndex((m) => m.id === editingMember?.id);
 
   const avatar = (name: string, color: string | undefined, size = 'w-9 h-9 text-sm') => (
@@ -358,8 +360,10 @@ export const MembersStep: React.FC<MembersStepProps> = ({
               </button>
             )}
           </div>
+          <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name}>
+          {(shown) => (
           <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
-            {members.map((member) => {
+            {shown.map((member) => {
               const itemCount = checkMemberHasAllocations(member.id);
               return (
                 <button
@@ -385,6 +389,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
               );
             })}
           </div>
+          )}
+          </SearchList>
 
           <button
             type="button"
@@ -410,8 +416,10 @@ export const MembersStep: React.FC<MembersStepProps> = ({
       {picker === 'payer' && (
         <Sheet label="Yang menalangi" width="max-w-sm" onClose={() => setPicker(null)}>
           <h2 className="text-xl font-semibold text-ink">Siapa yang menalangi?</h2>
+          <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name}>
+          {(shown) => (
           <div className="-mx-2">
-            {members.map((m) => (
+            {shown.map((m) => (
               <button
                 key={m.id}
                 type="button"
@@ -428,6 +436,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
               </button>
             ))}
           </div>
+          )}
+          </SearchList>
         </Sheet>
       )}
 
@@ -520,8 +530,10 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           {savedCircles.length === 0 ? (
             <p className="py-6 text-center text-base text-muted">Belum ada circle tersimpan.</p>
           ) : (
+            <SearchList<(typeof savedCircles)[number]> items={savedCircles} idOf={(c) => c.id} textOf={(c) => [c.name, ...c.members.map((m) => m.name)].join(' ')} label="Cari circle atau nama">
+            {(shown) => (
             <div className="rounded-3xl bg-base divide-y divide-line overflow-hidden">
-              {savedCircles.map((circle) => {
+              {shown.map((circle) => {
                 const tooMany = circle.members.filter((m) => !isIn(m.name)).length + members.length > MAX_MEMBERS_PER_SESSION;
                 return (
                   <div key={circle.id} className="flex items-center">
@@ -553,6 +565,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 );
               })}
             </div>
+            )}
+            </SearchList>
           )}
         </Sheet>
       )}
@@ -569,8 +583,10 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           {savedPersons.length === 0 ? (
             <p className="py-6 text-center text-base text-muted">Belum ada kontak tersimpan.</p>
           ) : (
+            <SearchList<SavedPerson> items={savedPersons} idOf={(p) => p.id} textOf={(p) => `${p.name} ${p.phoneNumber ?? ''} ${(p.phoneNumber ?? '').replace(/\D/g, '')}`} label="Cari kontak">
+            {(shown) => (
             <div className="rounded-3xl bg-base divide-y divide-line overflow-hidden">
-              {savedPersons.map((person) => {
+              {shown.map((person) => {
                 const added = isIn(person.name);
                 return (
                   <div key={person.id} className="flex items-center">
@@ -599,6 +615,8 @@ export const MembersStep: React.FC<MembersStepProps> = ({
                 );
               })}
             </div>
+            )}
+            </SearchList>
           )}
         </Sheet>
       )}

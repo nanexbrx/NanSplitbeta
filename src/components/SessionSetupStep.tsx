@@ -1,11 +1,12 @@
 import React, { useState, useMemo, useRef, useEffect, Suspense, lazy } from 'react';
 import { MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
-import { BillSession, CurrencyCode } from '../types';
+import { BillSession, Member, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { PerfProfiler } from '../utils/perfInstrumentation';
 import { useSafeAutoFocus } from '../utils/safeAutoFocus';
 import { StepBar } from './StepBar';
+import { SearchList } from './SearchList';
 
 const SessionPaymentMethodsModal = lazy(() =>
   import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
@@ -266,8 +267,10 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                 </span>
               )}
             </div>
+            <SearchList<Member> items={sessionMembers} idOf={(m) => m.id} textOf={(m) => m.name}>
+            {(shown) => (
             <div className="space-y-2">
-              {sessionMembers.map((m) => {
+              {shown.map((m) => {
                 const val = memberGlobalDiscounts[m.id] || 0;
                 return (
                   <div key={m.id} className="flex items-center justify-between gap-2">
@@ -305,6 +308,8 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
                 );
               })}
             </div>
+            )}
+            </SearchList>
             <p className="text-xs text-muted leading-relaxed">
               Dikurangi dari total akhir orangnya.
             </p>

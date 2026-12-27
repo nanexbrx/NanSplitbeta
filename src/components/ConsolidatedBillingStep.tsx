@@ -37,6 +37,7 @@ import {
   resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
+import { SearchList } from './SearchList';
 
 const QrisModal = lazyReady(() => import('./QrisModal').then((m) => m.QrisModal));
 const ShareBillModal = lazyReady(() => import('./ShareBillModal').then((m) => m.ShareBillModal));
@@ -471,6 +472,10 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
   // Diambil dari hitungan terbaru, jadi kode QRIS ikut muncul setelah QRIS baru dinyalakan
   const selectedMemberForQris = qrisMemberId ? memberBills.find((m) => m.memberId === qrisMemberId) : undefined;
 
+  /** Orang dicari dari namanya atau dari pesanannya */
+  const memberSearchText = (m: (typeof memberBills)[number]) =>
+    [m.memberName, ...m.receiptBreakdowns.flatMap((b) => b.items.map((i) => i.itemName))].join(' ');
+
   const visibleMemberBills = useMemo(
     () => (memberBills.length > visibleMemberCount ? memberBills.slice(0, visibleMemberCount) : memberBills),
     [memberBills, visibleMemberCount]
@@ -712,8 +717,11 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
 
         <section className="space-y-3 lg:row-span-2">
           <h2 className="text-xl font-semibold text-ink">Tagihan tiap orang</h2>
+          <SearchList<(typeof memberBills)[number]> items={memberBills} idOf={(m) => m.memberId} textOf={memberSearchText} label="Cari nama atau menu">
+          {(shown, searching) => (
+          <>
           <div className="bg-surface rounded-3xl overflow-hidden divide-y divide-line">
-            {visibleMemberBills.map((member) => {
+            {(searching ? shown : visibleMemberBills).map((member) => {
               const isPayer = member.isPayer || session.payerMemberId === member.memberId;
               const isPaid = member.paymentStatus === 'manually_paid' || isPayer;
               const isExpanded = !!expandedMembers[member.memberId];
@@ -925,7 +933,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               );
             })}
           </div>
-          {memberBills.length > visibleMemberCount && (
+          {!searching && memberBills.length > visibleMemberCount && (
             <button
               type="button"
               onClick={() => setVisibleMemberCount((c) => c + 20)}
@@ -934,6 +942,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
               Tampilkan {memberBills.length - visibleMemberCount} orang lagi
             </button>
           )}
+          </>
+          )}
+          </SearchList>
         </section>
 
         <div className="space-y-8">
