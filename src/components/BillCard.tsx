@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { Member } from '../types';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 
 const MAX_SEGMENTS = 12;
@@ -89,7 +90,7 @@ export const BillCard: React.FC<BillCardProps> = ({
                   <span
                     key={m.id}
                     className="w-8 h-8 rounded-full ring-2 ring-card text-white text-xs font-semibold flex items-center justify-center"
-                    style={{ backgroundColor: m.color || '#5b6a66' }}
+                    style={{ backgroundColor: avatarColor(m.color) }}
                   >
                     {m.name.charAt(0).toUpperCase()}
                   </span>

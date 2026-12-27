@@ -247,7 +247,7 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
                     strokeWidth={viewSpan * 0.02}
                   />
                 </svg>
-                <div className="bg-black/70 text-xs font-bold text-ink-soft text-center py-0.5 px-1">
+                <div className="bg-black/70 text-xs font-semibold text-white text-center py-0.5 px-1">
                   {cornerName}
                 </div>
               </div>

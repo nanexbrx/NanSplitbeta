@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { X, Copy, Check, Share2, MessageCircle, Download, Image as ImageIcon, FileText, Loader2, Crown } from 'lucide-react';
 import { MemberConsolidatedBill, BillSession } from '../types';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 import { formatMemberQuantity } from '../services/calculationEngine';
 import { PersonalBillExportCard } from './BillExportCards';
@@ -178,7 +179,7 @@ export const ShareBillModal: React.FC<ShareBillModalProps> = ({
           <div className="flex items-center gap-2.5">
             <div
               className="w-10 h-10 rounded-xl flex items-center justify-center text-white text-sm font-bold shrink-0"
-              style={{ backgroundColor: member.color || '#8A5A5E' }}
+              style={{ backgroundColor: avatarColor(member.color) }}
             >
               {member.memberName.charAt(0).toUpperCase()}
             </div>

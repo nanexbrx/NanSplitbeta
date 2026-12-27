@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { avatarColor } from '../utils/avatarColor';
 import {
   AlertTriangle,
   ArrowDown,
@@ -265,7 +266,7 @@ export const MembersStep: React.FC<MembersStepProps> = ({
   const avatar = (name: string, color: string | undefined, size = 'w-9 h-9 text-sm') => (
     <span
       className={`${size} rounded-full flex items-center justify-center text-white font-semibold shrink-0`}
-      style={{ backgroundColor: color || '#5b6a66' }}
+      style={{ backgroundColor: avatarColor(color) }}
       aria-hidden="true"
     >
       {name.charAt(0).toUpperCase()}

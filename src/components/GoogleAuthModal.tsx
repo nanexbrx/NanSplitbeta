@@ -119,7 +119,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button aria-label="Tutup"
             type="button"
             onClick={onClose}
             className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 transition-colors"
@@ -278,7 +278,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                   href={window.location.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-muted hover:text-brand-ink font-medium flex items-center gap-1"
+                  className="min-h-11 text-muted hover:text-brand-ink font-medium flex items-center gap-1"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Buka di Tab Baru

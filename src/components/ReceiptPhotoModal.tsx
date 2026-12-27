@@ -250,10 +250,10 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
 
   const scanModeLabel =
     receipt.scanMode === 'document'
-      ? 'Document'
+      ? 'Dokumen'
       : receipt.scanMode === 'original_color'
-        ? 'Original'
-        : 'Enhanced Color';
+        ? 'Asli'
+        : 'Jernih';
 
   const hasOriginalOption =
     Boolean(originalUrl && primaryUrl && originalUrl !== primaryUrl) ||
@@ -281,7 +281,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
               )}
             </div>
             <p className="text-xs text-muted mt-0.5">
-              {receipt.date} • Foto asli tetap tersimpan aman sebagai cadangan
+              {receipt.date}
             </p>
           </div>
           <button
@@ -309,7 +309,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
                   }`}
                 >
                   <ScanLine className="w-3.5 h-3.5" />
-                  <span>Hasil Scan (Utama)</span>
+                  <span>Hasil Scan</span>
                 </button>
                 <button
                   type="button"

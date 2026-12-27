@@ -50,6 +50,8 @@ import {
   type PublicHubConnectionState,
   type ResilientPublicHubHandle,
 } from '../services/paymentHubService';
+import { motionDone } from '../utils/afterMotion';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 import { formatDateId } from '../utils/date';
 import { parseTLV, findTag, generateMemberPaymentQris } from '../services/qrisEngine';
@@ -393,6 +395,12 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   const [showOrderBreakdown, setShowOrderBreakdown] = useState(true);
 
   // Proof upload + automatic AI verification state (Member's own proof only)
+  // Bukti lama tetap tampil; formulir unggah dibuka di bawahnya
+  const [addingProof, setAddingProof] = useState(false);
+  const proofFormRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (addingProof) proofFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [addingProof]);
   const [submittedProof, setSubmittedProof] = useState<TransferProofSubmission | null>(null);
   const [ownProofs, setOwnProofs] = useState<TransferProofSubmission[]>([]);
   const [payFullAnyway, setPayFullAnyway] = useState(false);
@@ -529,6 +537,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   // Reset proof preview & breakdown pagination ONLY when switching member or shareToken
   useEffect(() => {
     setSubmittedProof(null);
+    setAddingProof(false);
     setOwnProofs([]);
     setPayFullAnyway(false);
     setVerifyingProofAi(false);
@@ -877,7 +886,8 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
     let cancelled = false;
     const fileName = buildQrisShareFileName(memberName, total);
-    const promise = import('../utils/qrisCardGenerator')
+    const promise = motionDone()
+      .then(() => import('../utils/qrisCardGenerator'))
       .then(({ createFramedQrisPngBlob }) =>
         createFramedQrisPngBlob({
           payload,
@@ -1162,6 +1172,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
   };
 
   const handleProofSubmittedFromComposer = (proof: TransferProofSubmission) => {
+    setAddingProof(false);
     setSubmittedProof(proof);
     setPublicProofRefs((prev) => ({
       ...prev,
@@ -1715,7 +1726,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               <span
                                 aria-hidden="true"
                                 className="w-10 h-10 shrink-0 rounded-full text-white font-semibold flex items-center justify-center"
-                                style={{ backgroundColor: m.color || '#5b6a66' }}
+                                style={{ backgroundColor: avatarColor(m.color) }}
                               >
                                 {m.name.charAt(0).toUpperCase()}
                               </span>
@@ -2408,13 +2419,11 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             {!isHubClosed && ownSubmittedProofForSelected.status !== 'rejected' && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setSubmittedProof(null);
-                                  setVerifyingProofAi(false);
-                                }}
+                                aria-expanded={addingProof}
+                                onClick={() => setAddingProof((v) => !v)}
                                 className="text-xs font-bold text-brand-ink hover:underline cursor-pointer"
                               >
-                                Unggah bukti tambahan
+                                {addingProof ? 'Batal' : 'Unggah bukti tambahan'}
                               </button>
                             )}
                           </div>
@@ -2506,16 +2515,19 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             <strong>Upload Bukti Ditutup:</strong> Sesi pembayaran telah ditutup. Hubungi Payer secara langsung jika perlu konfirmasi.
                           </span>
                         </div>
-                      ) : (!ownSubmittedProofForSelected ||
+                      ) : (addingProof ||
+                          !ownSubmittedProofForSelected ||
                           ownSubmittedProofForSelected.status === 'rejected') ? (
-                        <ProofUploadComposer
-                          shareToken={shareToken}
-                          ownerUid={hub.ownerUid}
-                          sessionId={hub.sessionId}
-                          memberId={selectedMemberId}
-                          memberName={memberDetail.memberName}
-                          onProofSubmitted={handleProofSubmittedFromComposer}
-                        />
+                        <div ref={proofFormRef}>
+                          <ProofUploadComposer
+                            shareToken={shareToken}
+                            ownerUid={hub.ownerUid}
+                            sessionId={hub.sessionId}
+                            memberId={selectedMemberId}
+                            memberName={memberDetail.memberName}
+                            onProofSubmitted={handleProofSubmittedFromComposer}
+                          />
+                        </div>
                       ) : null}
                     </div>
                   )}

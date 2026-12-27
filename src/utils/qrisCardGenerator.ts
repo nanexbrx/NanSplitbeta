@@ -1,5 +1,6 @@
 import { QRIS_LOGO_DATA_URI } from '../assets/qrisLogoDataUri';
 import { findTag, parseTLV } from '../services/qrisEngine';
+import { yieldToScreen } from './afterMotion';
 import { formatCurrency } from './currency';
 
 export interface QrisCardMetadata {
@@ -298,6 +299,7 @@ export async function createFramedQrisPngBlob(params: {
   ctx.stroke();
 
   const { default: QRCode } = await import('qrcode');
+  await yieldToScreen();
   const qrCanvas = document.createElement('canvas');
   await QRCode.toCanvas(qrCanvas, payload, {
     width: qrBoxSize,
@@ -308,6 +310,7 @@ export async function createFramedQrisPngBlob(params: {
       light: '#FFFFFF',
     },
   });
+  await yieldToScreen();
   ctx.drawImage(qrCanvas, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize);
 
   // Footer Summary Card: Tagihan Member + Nominal (or Session + QRIS Label for Payer Link)
@@ -347,6 +350,7 @@ export async function createFramedQrisPngBlob(params: {
     '#3730A3'
   );
 
+  await yieldToScreen();
   let blob = await new Promise<Blob | null>((resolve) => {
     try {
       canvas.toBlob((b) => resolve(b), 'image/png');

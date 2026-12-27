@@ -449,7 +449,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                 <span>{invalidCustomItems.length} porsi perlu diperbaiki</span>
               ) : (
                 <span>
-                  {assignedCount} of {totalCount} assigned
+                  {assignedCount} dari {totalCount} terbagi
                 </span>
               )}
             </span>
@@ -747,17 +747,17 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                       return (
                         <div
                           key={a.memberId}
-                          className={`flex items-center justify-between gap-2 text-xs font-semibold text-ink-soft bg-surface border rounded-lg px-2.5 py-2 ${
+                          className={`flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-ink-soft bg-surface border rounded-xl px-2.5 py-2 ${
                             isRowBad ? 'border-danger-line' : 'border-line'
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0 basis-full sm:basis-0 sm:flex-1">
                             <button
                               type="button"
                               onClick={() => handleToggleLock(item.id, a.memberId)}
                               aria-label={isLocked ? `Buka kunci porsi ${m.name}` : `Kunci porsi ${m.name}`}
                               title={isLocked ? 'Terkunci saat Bagi Sisa Rata' : 'Klik untuk mengunci porsi'}
-                              className={`p-1 rounded-md border transition-colors shrink-0 ${
+                              className={`p-1 rounded-md border transition-colors shrink-0 inline-flex items-center justify-center ${
                                 isLocked
                                   ? 'bg-warn-soft text-warn border-warn-line'
                                   : 'bg-raised text-muted hover:text-ink-soft'
@@ -777,11 +777,11 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center gap-1 w-full sm:w-auto shrink-0">
                             <button
                               type="button"
                               onClick={() => handleSetPortion(item.id, a.memberId, 1, { lock: true })}
-                              className="px-1.5 h-7 rounded-md bg-raised hover:bg-brand-soft text-ink-soft hover:text-brand-ink text-xs font-semibold transition-colors"
+                              className="px-3 mr-auto sm:mr-0 h-7 rounded-md bg-raised hover:bg-brand-soft text-ink-soft hover:text-brand-ink text-xs font-semibold transition-colors"
                               title="Set 1 porsi penuh dan kunci"
                             >
                               1 porsi

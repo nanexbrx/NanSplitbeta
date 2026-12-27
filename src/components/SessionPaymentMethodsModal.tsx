@@ -261,7 +261,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
             </div>
           </div>
 
-          <button
+          <button aria-label="Tutup"
             type="button"
             onClick={onClose}
             className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
@@ -310,19 +310,12 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               <button
                 type="button"
                 onClick={() => setIncludeQris(!includeQris)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                  includeQris ? 'bg-brand' : 'bg-raised-2'
-                }`}
-                role="switch"
+                className="shrink-0 h-11 flex items-center cursor-pointer"
+                role="switch" aria-label="Sertakan QRIS"
                 aria-checked={includeQris}
                 title={includeQris ? 'Nonaktifkan QRIS di sesi ini' : 'Aktifkan QRIS di sesi ini'}
               >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface ring-0 transition duration-200 ease-in-out ${
-                    includeQris ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
+                <span className="switch" data-on={includeQris} aria-hidden="true" />
               </button>
             </div>
 
@@ -357,7 +350,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                           className={`p-2.5 rounded-xl border text-xs cursor-pointer flex items-center justify-between gap-2.5 transition-all select-none ${
                             isSelected
                               ? 'bg-brand-soft border-brand ring-1 ring-brand'
-                              : 'bg-surface hover:bg-raised opacity-75 hover:opacity-100'
+                              : 'bg-surface hover:bg-raised'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -439,7 +432,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                   <button
                     type="button"
                     onClick={onOpenPaymentSettings}
-                    className="text-xs font-semibold text-warn bg-warn-soft hover:bg-warn-strong px-3 py-1.5 rounded-lg transition-colors shrink-0 flex items-center gap-1"
+                    className="text-xs font-semibold text-warn bg-warn-soft hover:bg-warn-line px-3 py-1.5 rounded-lg transition-colors shrink-0 flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Masukkan QRIS</span>
@@ -512,7 +505,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                       className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 select-none ${
                         isChecked
                           ? 'border-brand bg-brand-soft ring-1 ring-brand'
-                          : ' bg-surface opacity-70 hover:opacity-100'
+                          : ' bg-surface'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -584,7 +577,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
                       className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 select-none ${
                         isChecked
                           ? 'border-success-line bg-success-soft ring-1 ring-success-line'
-                          : ' bg-surface opacity-70 hover:opacity-100'
+                          : ' bg-surface'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -668,7 +661,7 @@ export const SessionPaymentMethodsModal: React.FC<SessionPaymentMethodsModalProp
               )}
             </div>
 
-            <div className=" text-xs text-ink leading-relaxed break-words bg-black/70 p-2.5 rounded-lg border border-line">
+            <div className="text-sm text-ink break-words bg-surface p-3 rounded-lg">
               {previewFormattedText || (
                 <span className="text-muted italic font-sans text-xs">
                   (Tidak ada metode transfer bank/ewallet yang dipilih untuk sesi ini)

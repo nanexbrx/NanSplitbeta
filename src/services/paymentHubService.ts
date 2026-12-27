@@ -1964,6 +1964,9 @@ export function formatPaymentHubError(err: any, stageContext?: string): string {
   const prefix =
     stageContext && !rawMessage.startsWith(`${stageContext}:`) ? `${stageContext}: ` : '';
 
+  if (code === 'auth/network-request-failed') {
+    return 'Koneksi internet terputus. Coba lagi.';
+  }
   if (code === 'rtdb/not-found') {
     const suffix = rawMessage.includes('rtdb/not-found') ? '' : ' (rtdb/not-found)';
     return `${prefix}${rawMessage}${suffix}`;

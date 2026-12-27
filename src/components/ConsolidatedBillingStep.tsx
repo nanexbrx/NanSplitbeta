@@ -1,4 +1,4 @@
-import React, { useState, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useMemo, Suspense } from 'react';
 import {
   QrCode,
   Share2,
@@ -23,6 +23,8 @@ import { Collapsible } from './MotionKit';
 import { BillCard } from './BillCard';
 import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import { formatDateId } from '../utils/date';
+import { preloadInOrder } from '../utils/afterMotion';
+import { lazyReady } from '../utils/lazyReady';
 import { formatCurrency } from '../utils/currency';
 import { StorageService } from '../services/storage';
 import {
@@ -34,21 +36,25 @@ import {
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
 
-const QrisModal = lazy(() => import('./QrisModal').then((m) => ({ default: m.QrisModal })));
-const ShareBillModal = lazy(() => import('./ShareBillModal').then((m) => ({ default: m.ShareBillModal })));
-const TotalSummaryModal = lazy(() => import('./TotalSummaryModal').then((m) => ({ default: m.TotalSummaryModal })));
-const SessionPaymentMethodsModal = lazy(() =>
-  import('./SessionPaymentMethodsModal').then((m) => ({ default: m.SessionPaymentMethodsModal }))
-);
-const MemberDiscountModal = lazy(() =>
-  import('./MemberDiscountModal').then((m) => ({ default: m.MemberDiscountModal }))
-);
-const PaymentHubManageModal = lazy(() =>
-  import('./PaymentHubManageModal').then((m) => ({ default: m.PaymentHubManageModal }))
-);
-const ReceiptPhotoModal = lazy(() =>
-  import('./ReceiptPhotoModal').then((m) => ({ default: m.ReceiptPhotoModal }))
-);
+const QrisModal = lazyReady(() => import('./QrisModal').then((m) => m.QrisModal));
+const ShareBillModal = lazyReady(() => import('./ShareBillModal').then((m) => m.ShareBillModal));
+const TotalSummaryModal = lazyReady(() => import('./TotalSummaryModal').then((m) => m.TotalSummaryModal));
+const SessionPaymentMethodsModal = lazyReady(() => import('./SessionPaymentMethodsModal').then((m) => m.SessionPaymentMethodsModal));
+const MemberDiscountModal = lazyReady(() => import('./MemberDiscountModal').then((m) => m.MemberDiscountModal));
+const PaymentHubManageModal = lazyReady(() => import('./PaymentHubManageModal').then((m) => m.PaymentHubManageModal));
+const ReceiptPhotoModal = lazyReady(() => import('./ReceiptPhotoModal').then((m) => m.ReceiptPhotoModal));
+
+/** Isi lembar diunduh lebih dulu, supaya langsung terbuka saat tombolnya ditekan. */
+const billSheets = [
+  QrisModal.preload,
+  ShareBillModal.preload,
+  PaymentHubManageModal.preload,
+  SessionPaymentMethodsModal.preload,
+  MemberDiscountModal.preload,
+  TotalSummaryModal.preload,
+  ReceiptPhotoModal.preload,
+  () => import('../utils/qrisCardGenerator'),
+];
 
 interface ConsolidatedBillingStepProps {
   session: BillSession;
@@ -71,7 +77,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
   onRequestGoogleLogin,
   onPreviewPublicHub,
 }) => {
-  const [selectedMemberForQris, setSelectedMemberForQris] = useState<MemberConsolidatedBill | null>(null);
+  const [qrisMemberId, setQrisMemberId] = useState<string | null>(null);
   const [selectedMemberForShare, setSelectedMemberForShare] = useState<MemberConsolidatedBill | null>(null);
   const [showTotalSummaryModal, setShowTotalSummaryModal] = useState(false);
   const [showPaymentMethodsModal, setShowPaymentMethodsModal] = useState(false);
@@ -95,6 +101,8 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
   const latestOnUpdateSessionRef = React.useRef(onUpdateSession);
   latestSessionRef.current = session;
   latestOnUpdateSessionRef.current = onUpdateSession;
+
+  React.useEffect(() => preloadInOrder(billSheets), []);
 
   const isClosed = Boolean(session.paymentHub?.isClosed);
   const activeShareToken = session.paymentHub?.shareToken || '';
@@ -456,6 +464,9 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
     return { analyzingCount, autoApprovedCount, pendingReviewCount, failedAiCount };
   }, [activeShareToken, hubProofs, ownerAuthUid, session.paymentStatuses, session.payerMemberId, queueVersion]);
 
+  // Diambil dari hitungan terbaru, jadi kode QRIS ikut muncul setelah QRIS baru dinyalakan
+  const selectedMemberForQris = qrisMemberId ? memberBills.find((m) => m.memberId === qrisMemberId) : undefined;
+
   const visibleMemberBills = useMemo(
     () => (memberBills.length > visibleMemberCount ? memberBills.slice(0, visibleMemberCount) : memberBills),
     [memberBills, visibleMemberCount]
@@ -777,7 +788,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
                               if (!sessionPaymentMethods.includeQris) {
                                 onUpdateSession({ ...session, includeQris: true, updatedAt: Date.now() });
                               }
-                              setSelectedMemberForQris(member);
+                              setQrisMemberId(member.memberId);
                             }}
                             className={memberActionClass}
                           >
@@ -1144,7 +1155,7 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             member={selectedMemberForQris}
             merchantName={sessionPaymentMethods.qrisName || session.merchantQrisName || session.name || 'NanSplit Host'}
             currency={session.currency}
-            onClose={() => setSelectedMemberForQris(null)}
+            onClose={() => setQrisMemberId(null)}
             onMarkPaid={(id) => handleTogglePaidStatus(id)}
           />
         </Suspense>

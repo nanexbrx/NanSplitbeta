@@ -46,6 +46,8 @@ import {
   PaymentHubService,
   resolveProofVerificationLifecycle,
 } from '../services/paymentHubService';
+import { motionDone } from '../utils/afterMotion';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 import { extractQrisCardMetadata } from '../utils/qrisCardGenerator';
 import {
@@ -440,7 +442,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
     let cancelled = false;
     const fileName = buildQrisShareFileName(activeQris.name || activeQris.merchantName, 0);
-    const promise = import('../utils/qrisCardGenerator')
+    const promise = motionDone()
+      .then(() => import('../utils/qrisCardGenerator'))
       .then(({ createFramedQrisPngBlob }) =>
         createFramedQrisPngBlob({
           payload: activeQris.payload,
@@ -1672,7 +1675,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       <div className={`flex items-center gap-3 min-w-0 grow ${m.isPayer ? 'basis-0' : 'basis-full sm:basis-0'}`}>
                         <div
                           className="w-9 h-9 rounded-xl text-white font-semibold text-xs flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: m.color || '#8A5A5E' }}
+                          style={{ backgroundColor: avatarColor(m.color) }}
                         >
                           {(m.name || 'A').charAt(0).toUpperCase()}
                         </div>
@@ -1820,7 +1823,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         <div className="space-y-2 pt-2 border-t border-line">
                           <div className="flex items-center justify-between gap-2">
                             <div className="text-xs font-semibold text-ink-soft">
-                              Rincian Item &amp; Perhitungan Tagihan (Read-Only)
+                              Rincian pesanan
                             </div>
                             {detailError && (
                               <button

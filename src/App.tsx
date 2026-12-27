@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, Suspense } from 'react';
 import { BillSession, Member, Receipt, CurrencyCode } from './types';
 import { isHubSyncResult, keepSubscribed } from './services/sessionSync';
 import { StorageService } from './services/storage';
@@ -16,6 +16,8 @@ import { AccountScreen } from './components/AccountScreen';
 import { BottomNav } from './components/BottomNav';
 import { CircleUserRound, History, House, Plus, WalletCards } from 'lucide-react';
 
+import { preloadInOrder } from './utils/afterMotion';
+import { lazyReady } from './utils/lazyReady';
 import {
   detectPublicHubRoute,
   isPublicHubOnlyDeployment,
@@ -23,29 +25,28 @@ import {
 } from './utils/hubRoute';
 
 // Lazy load heavy secondary steps, modals, and Payment Hub routes
-const PaymentHubPage = lazy(() => import('./components/PaymentHubPage').then((m) => ({ default: m.PaymentHubPage })));
-const PublicHubPortal = lazy(() => import('./components/PublicHubPortal').then((m) => ({ default: m.PublicHubPortal })));
-const MembersStep = lazy(() => import('./components/MembersStep').then((m) => ({ default: m.MembersStep })));
-const ReceiptScannerStep = lazy(() => import('./components/ReceiptScannerStep').then((m) => ({ default: m.ReceiptScannerStep })));
-const ReceiptReviewStep = lazy(() => import('./components/ReceiptReviewStep').then((m) => ({ default: m.ReceiptReviewStep })));
-const ItemAllocationStep = lazy(() => import('./components/ItemAllocationStep').then((m) => ({ default: m.ItemAllocationStep })));
-const MultiReceiptOverview = lazy(() => import('./components/MultiReceiptOverview').then((m) => ({ default: m.MultiReceiptOverview })));
-const ConsolidatedBillingStep = lazy(() => import('./components/ConsolidatedBillingStep').then((m) => ({ default: m.ConsolidatedBillingStep })));
-const QrisSettingsModal = lazy(() => import('./components/QrisSettingsModal').then((m) => ({ default: m.QrisSettingsModal })));
-const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal').then((m) => ({ default: m.GoogleAuthModal })));
+const PaymentHubPage = lazyReady(() => import('./components/PaymentHubPage').then((m) => m.PaymentHubPage));
+const PublicHubPortal = lazyReady(() => import('./components/PublicHubPortal').then((m) => m.PublicHubPortal));
+const MembersStep = lazyReady(() => import('./components/MembersStep').then((m) => m.MembersStep));
+const ReceiptScannerStep = lazyReady(() => import('./components/ReceiptScannerStep').then((m) => m.ReceiptScannerStep));
+const ReceiptReviewStep = lazyReady(() => import('./components/ReceiptReviewStep').then((m) => m.ReceiptReviewStep));
+const ItemAllocationStep = lazyReady(() => import('./components/ItemAllocationStep').then((m) => m.ItemAllocationStep));
+const MultiReceiptOverview = lazyReady(() => import('./components/MultiReceiptOverview').then((m) => m.MultiReceiptOverview));
+const ConsolidatedBillingStep = lazyReady(() => import('./components/ConsolidatedBillingStep').then((m) => m.ConsolidatedBillingStep));
+const QrisSettingsModal = lazyReady(() => import('./components/QrisSettingsModal').then((m) => m.QrisSettingsModal));
+const GoogleAuthModal = lazyReady(() => import('./components/GoogleAuthModal').then((m) => m.GoogleAuthModal));
 
 /** Semua layar app diunduh saat browser senggang, supaya pindah layar tidak menunggu. */
-function preloadScreens() {
-  void Promise.allSettled([
-    import('./components/ConsolidatedBillingStep'),
-    import('./components/MembersStep'),
-    import('./components/ReceiptScannerStep'),
-    import('./components/ReceiptReviewStep'),
-    import('./components/ItemAllocationStep'),
-    import('./components/MultiReceiptOverview'),
-    import('./components/QrisSettingsModal'),
-  ]);
-}
+const appScreens = [
+  ConsolidatedBillingStep.preload,
+  MembersStep.preload,
+  QrisSettingsModal.preload,
+  ReceiptScannerStep.preload,
+  GoogleAuthModal.preload,
+  MultiReceiptOverview.preload,
+  ReceiptReviewStep.preload,
+  ItemAllocationStep.preload,
+];
 
 const StepLoadingFallback: React.FC = () => (
   <div className="max-w-xl mx-auto px-4 pt-6 space-y-6" role="status">
@@ -265,10 +266,7 @@ function OwnerSplitBillApp({
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [currentView]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(preloadScreens, 1500);
-    return () => window.clearTimeout(timer);
-  }, []);
+  useEffect(() => preloadInOrder(appScreens, 1000), []);
   const activeSessionRef = useRef<BillSession | null>(activeSession);
   activeSessionRef.current = activeSession;
   const hostQrisPayloadRef = useRef<string>(hostQrisPayload);

@@ -54,6 +54,7 @@ import {
 } from '../services/paymentHubService';
 import { FirebaseService } from '../services/firebase';
 import { createEnhancedProofInspectionDataUrl } from '../services/receiptScannerEnhancer';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
 import { Sheet } from './Sheet';
 
@@ -858,7 +859,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button aria-label="Tutup"
             type="button"
             onClick={onClose}
             className="p-1.5 text-muted hover:text-ink-soft rounded-xl hover:bg-raised-2 transition-colors"
@@ -2367,7 +2368,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: m.color }}
+                          style={{ backgroundColor: avatarColor(m.color) }}
                         />
                         <span className="font-semibold text-ink truncate">{m.memberName}</span>
                         <span className="text-muted">
@@ -2428,7 +2429,7 @@ export const PaymentHubManageModal: React.FC<PaymentHubManageModalProps> = ({
               <div className="text-sm font-semibold text-ink">
                 Bukti Transfer • {previewProofMeta.memberName}
               </div>
-              <button
+              <button aria-label="Tutup"
                 type="button"
                 onClick={() => {
                   setProofImagePreviewUrl(null);

@@ -8,6 +8,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { BillSession } from '../types';
+import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { calculateReceiptBill, calculateSessionBill } from '../services/calculationEngine';
 import { Sheet } from './Sheet';
@@ -273,7 +274,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button aria-label="Tutup"
             type="button"
             onClick={onClose}
             className="p-2 text-muted hover:text-ink-soft hover:bg-raised-2 rounded-xl transition-colors"
@@ -406,7 +407,7 @@ export const MemberDiscountModal: React.FC<MemberDiscountModalProps> = ({
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
                       className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-white shrink-0"
-                      style={{ backgroundColor: member.color || '#8A5A5E' }}
+                      style={{ backgroundColor: avatarColor(member.color) }}
                     >
                       {member.name.charAt(0).toUpperCase()}
                     </div>

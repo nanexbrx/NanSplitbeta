@@ -648,10 +648,10 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
             </div>
             <div className="min-w-0">
               <h3 className="font-extrabold text-ink text-sm sm:text-base truncate">
-                Kelola QRIS, Rekening &amp; E-Wallet (Payer)
+                Cara bayar
               </h3>
               <p className="text-xs text-muted truncate">
-                Aktifkan atau nonaktifkan metode untuk tagihan ini tanpa menghapus metode tersimpan di NanSplit.
+                Pilih yang dilihat temanmu.
               </p>
             </div>
           </div>
@@ -708,7 +708,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
 
               <button
                 type="button"
-                role="switch"
+                role="switch" aria-label="Sertakan QRIS"
                 aria-checked={includeQris}
                 onClick={() => {
                   const nextVal = !includeQris;
@@ -717,16 +717,9 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                     setEnabledQrisIds(new Set([qrisCatalog[0].id]));
                   }
                 }}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                  includeQris ? 'bg-brand' : 'bg-raised-2'
-                }`}
+                className="shrink-0 h-11 flex items-center cursor-pointer"
               >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface transition ${
-                    includeQris ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
+                <span className="switch" data-on={includeQris} aria-hidden="true" />
               </button>
             </div>
 
@@ -756,7 +749,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                         className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors ${
                           isActive
                             ? 'bg-surface border-brand-line'
-                            : 'bg-raised opacity-75'
+                            : 'bg-raised'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -925,7 +918,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
                           ? 'bg-surface border-brand-line'
-                          : 'bg-raised opacity-75'
+                          : 'bg-raised'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1113,7 +1106,7 @@ export const PayerPaymentMethodsModal: React.FC<PayerPaymentMethodsModalProps> =
                       className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
                         isActive
                           ? 'bg-surface border-success-line'
-                          : 'bg-raised opacity-75'
+                          : 'bg-raised'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">

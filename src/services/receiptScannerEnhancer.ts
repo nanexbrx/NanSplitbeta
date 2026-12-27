@@ -2919,7 +2919,7 @@ export function fuseAiAndLocalBoundary(params: {
       documentOrientation: aiResult?.documentOrientation || fallbackOrientation,
       lowConfidenceWarning:
         localBoundary.confidence < 0.70
-          ? 'Batas struk terdeteksi dengan keyakinan sedang. Periksa lewat "Atur 4 Sudut" bila tepi perlu disesuaikan.'
+          ? 'Batas struk terdeteksi dengan keyakinan sedang. Pakai "Atur sudut" kalau tepinya kurang pas.'
           : null,
     };
   }

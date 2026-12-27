@@ -2,12 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   X,
-  QrCode,
   Download,
   Share2,
   Loader2,
   CheckCircle2,
-  ShieldCheck,
   AlertCircle,
   Copy,
   Check,
@@ -26,6 +24,7 @@ import {
   triggerPngBlobDownload,
   type QrisShareFileResult,
 } from '../utils/qrisShare';
+import { afterMotion } from '../utils/afterMotion';
 import { Sheet } from './Sheet';
 
 interface QrisModalProps {
@@ -47,7 +46,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [verificationError, setVerificationError] = useState<string | null>(null);
-  const [encodedAmountVerified, setEncodedAmountVerified] = useState(false);
+  const [qrReady, setQrReady] = useState(false);
   const [sharingQris, setSharingQris] = useState(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const assetCacheRef = useRef<(QrisShareFileResult & { cacheKey: string }) | null>(null);
@@ -70,36 +69,44 @@ export const QrisModal: React.FC<QrisModalProps> = ({
 
       if (tag54Val !== finalAmount) {
         setVerificationError(
-          `Payload verification failed: Encoded amount (${tag54Val}) does not match member total (${finalAmount}).`
+          `Nominal di QRIS (${formatCurrency(tag54Val, currency)}) beda dengan tagihannya (${formatCurrency(finalAmount, currency)}). Jangan dipakai dulu.`
         );
-        setEncodedAmountVerified(false);
         return;
       }
 
-      setEncodedAmountVerified(true);
       setVerificationError(null);
 
-      // 2. Render crisp QR code onto canvas
-      if (canvasRef.current) {
-        QRCode.toCanvas(canvasRef.current, payload, {
-          width: isFullScreen ? 340 : 260,
-          margin: 2,
-          errorCorrectionLevel: 'M',
-          color: {
-            dark: '#0f172a',
-            light: '#ffffff',
-          },
-        });
-      }
     } catch (err: any) {
       console.error('QR rendering error:', err);
-      setVerificationError('Could not parse or render QR payload.');
+      setVerificationError('QRIS ini tidak bisa dibaca.');
+      return;
     }
-  }, [payload, finalAmount, isFullScreen]);
+
+    // 2. Gambar kode setelah lembar selesai naik. Sekali saja, ukurannya diatur lewat CSS.
+    setQrReady(false);
+    return afterMotion(() => {
+      if (!canvasRef.current) return;
+      QRCode.toCanvas(
+        canvasRef.current,
+        payload,
+        { width: 360, margin: 2, errorCorrectionLevel: 'M', color: { dark: '#0f172a', light: '#ffffff' } },
+        (err) => {
+          if (err) {
+            console.error('QR rendering error:', err);
+            setVerificationError('QRIS ini tidak bisa ditampilkan.');
+            return;
+          }
+          canvasRef.current?.removeAttribute('style');
+          setQrReady(true);
+        }
+      );
+    }, 400);
+  }, [payload, finalAmount, currency]);
 
   useEffect(() => {
     setShareNotice(null);
-    if (!payload || finalAmount <= 0 || verificationError) return;
+    // Menunggu kodenya tampil dulu, supaya tidak berebut dengan animasi
+    if (!payload || finalAmount <= 0 || verificationError || !qrReady) return;
     const cacheKey = `${payload}|${finalAmount}|${member.memberName}|${currency}|${merchantName}`;
     if (assetCacheRef.current?.cacheKey === cacheKey || assetPromiseRef.current?.cacheKey === cacheKey) {
       return;
@@ -136,7 +143,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [payload, finalAmount, member.memberName, currency, merchantName, verificationError]);
+  }, [payload, finalAmount, member.memberName, currency, merchantName, verificationError, qrReady]);
 
   const getOrBuildFramedAsset = async (): Promise<QrisShareFileResult | null> => {
     if (!payload) return null;
@@ -186,7 +193,7 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         triggerPngBlobDownload(asset.blob, asset.fileName);
         setShareNotice(
           isLikelyIosDevice()
-            ? 'File QRIS PNG disimpan. Buka Photos / File lalu pilih Share ke app bank atau e-wallet.'
+            ? 'File QRIS PNG disimpan. Buka Photos / File lalu bagikan ke app bank atau e-wallet.'
             : 'Browser tidak mendukung Share file langsung. File QRIS PNG berhasil diunduh.'
         );
         return;
@@ -199,8 +206,8 @@ export const QrisModal: React.FC<QrisModalProps> = ({
         if (err?.name === 'NotAllowedError') {
           setShareNotice(
             fromAsyncPrep
-              ? 'Gambar QRIS siap! Ketuk Share QRIS sekali lagi untuk membuka menu Share.'
-              : 'Menu Share memerlukan ketukan langsung. Ketuk Share QRIS sekali lagi.'
+              ? 'Gambar QRIS siap! Ketuk Kirim ke app bank sekali lagi untuk membuka menu Share.'
+              : 'Menu Share memerlukan ketukan langsung. Ketuk Kirim ke app bank sekali lagi.'
           );
           return;
         }
@@ -257,95 +264,53 @@ export const QrisModal: React.FC<QrisModalProps> = ({
 
   return (
     <Sheet label="QRIS" width="max-w-md" className="px-5 pb-5 sm:p-6 space-y-4 overflow-y-auto" onClose={onClose}>
-        {/* Modal Header */}
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm font-semibold shrink-0"
-              style={{ backgroundColor: member.color || '#8A5A5E' }}
-            >
-              {member.memberName.charAt(0).toUpperCase()}
-            </div>
-            <div>
-              <div className="text-xs font-semibold text-muted">
-                Tujuan transfer
-              </div>
-              <h3 className="font-semibold text-ink text-lg leading-tight">
-                {member.memberName}'s QRIS
-              </h3>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="min-w-0 truncate text-lg font-semibold text-ink">Tagihan {member.memberName}</h3>
+          <div className="flex items-center -mr-2 shrink-0">
             <button
               type="button"
               onClick={() => setIsFullScreen(!isFullScreen)}
-              className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
-              title={isFullScreen ? 'Perkecil' : 'Layar penuh'}
+              aria-label={isFullScreen ? 'Perkecil kode' : 'Perbesar kode'}
+              className="w-11 h-11 flex items-center justify-center text-muted rounded-full hover:bg-raised"
             >
-              {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isFullScreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-muted hover:text-ink-soft rounded-lg hover:bg-raised-2 transition-colors"
+              aria-label="Tutup"
+              className="w-11 h-11 flex items-center justify-center text-muted rounded-full hover:bg-raised"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {/* Amount Banner */}
-        <div className="bg-card text-white rounded-xl p-4 text-center space-y-1">
-          <span className="text-xs font-semibold text-muted">
-            Yang harus dibayar
-          </span>
-          <div className="text-2xl sm:text-3xl font-semibold text-brand-ink">
-            {formatCurrency(finalAmount, currency)}
-          </div>
-          <div className="text-xs text-muted font-medium truncate max-w-[260px] mx-auto">
-            Pay to: <strong className="text-white font-semibold">{merchantName}</strong>
-          </div>
+        <div className="bg-card rounded-2xl p-4 text-center">
+          <div className="text-3xl font-semibold text-white">{formatCurrency(finalAmount, currency)}</div>
+          <div className="mt-1 text-sm text-on-card truncate">ke {merchantName}</div>
         </div>
 
-        {/* QR Code Container */}
-        {verificationError ? (
-          <div className="bg-danger-soft border border-danger-line rounded-xl p-4 text-center space-y-2">
+        {verificationError || !payload ? (
+          <div role="alert" className="bg-danger-soft rounded-2xl p-4 text-center space-y-2">
             <AlertCircle className="w-8 h-8 text-danger mx-auto" />
-            <p className="text-xs text-danger font-medium leading-relaxed">
-              {verificationError}
+            <p className="text-sm text-danger">
+              {verificationError || 'QRIS belum tersedia untuk tagihan ini. Cek QRIS-nya di Rekening.'}
             </p>
           </div>
         ) : (
-          <div className="bg-white rounded-xl p-4 flex flex-col items-center justify-center space-y-2">
-            <div className="flex items-center justify-center mb-1">
-              <img
-                src={QRIS_LOGO_DATA_URI}
-                alt="QRIS"
-                className="h-5 w-auto object-contain"
+          <div className="flex flex-col items-center gap-3">
+            <img src={QRIS_LOGO_DATA_URI} alt="QRIS" className="h-5 w-auto object-contain" />
+            <div className={`relative w-full aspect-square ${isFullScreen ? 'max-w-[340px]' : 'max-w-[240px]'}`}>
+              {!qrReady && <div className="skeleton absolute inset-0 rounded-2xl" aria-hidden="true" />}
+              <canvas
+                ref={canvasRef}
+                role="img"
+                aria-label={`Kode QRIS ${formatCurrency(finalAmount, currency)}`}
+                className={`w-full h-full [image-rendering:pixelated] transition-opacity duration-200 ${qrReady ? '' : 'opacity-0'}`}
               />
             </div>
-            <canvas
-              ref={canvasRef}
-              className="rounded-lg bg-surface p-2"
-            />
-            <div className="font-semibold text-ink text-sm tracking-tight text-center mt-1">
-              {formatCurrency(finalAmount, currency)}
-            </div>
-            <div className="text-xs font-semibold text-muted text-center">
-              Scan QRIS di sini
-            </div>
-
-            {encodedAmountVerified && (
-              <div className="inline-flex items-center gap-1 text-xs font-semibold text-success bg-success-soft border border-success-line px-2 py-0.5 rounded-md mt-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-success" />
-                <span>Verified: Encoded amount matches {formatCurrency(finalAmount, currency)}</span>
-              </div>
-            )}
-
-            <p className="text-xs text-muted text-center max-w-[260px] pt-1">
-              Scan pakai m-banking atau e-wallet.
-            </p>
+            <p className="text-sm text-muted text-center">Scan pakai m-banking atau e-wallet.</p>
           </div>
         )}
 
@@ -356,32 +321,28 @@ export const QrisModal: React.FC<QrisModalProps> = ({
               type="button"
               onClick={handleShareQris}
               disabled={sharingQris}
-              className="w-full py-2.5 px-3 bg-brand hover:bg-card active:bg-card disabled:opacity-60 text-white text-xs font-semibold rounded-full transition-colors flex items-center justify-center gap-1.5"
+              className="w-full h-12 px-4 bg-brand hover:bg-card disabled:opacity-60 text-white text-sm font-semibold rounded-full flex items-center justify-center gap-2"
             >
-              {sharingQris ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Share2 className="w-3.5 h-3.5" />
-              )}
-              <span>Share QRIS (App Bank / E-Wallet)</span>
+              {sharingQris ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
+              <span>Kirim ke app bank</span>
             </button>
 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
+                className="h-11 px-3 bg-raised hover:bg-raised-2 text-ink text-sm font-medium rounded-full flex items-center justify-center gap-2"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-4 h-4" />
                 <span>Simpan gambar</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCopyPayload}
-                className="py-2 px-3 bg-surface hover:bg-raised active:bg-raised-2 text-ink-soft text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
+                className="h-11 px-3 bg-raised hover:bg-raised-2 text-ink text-sm font-medium rounded-full flex items-center justify-center gap-2"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4" />}
                 <span>{copied ? 'Tersalin' : 'Salin kode'}</span>
               </button>
             </div>
@@ -397,24 +358,17 @@ export const QrisModal: React.FC<QrisModalProps> = ({
           </div>
         )}
 
-        {/* Payment confirmation section */}
-        <div className="pt-2 border-t border-line space-y-2">
-          <button
-            type="button"
-            onClick={() => {
-              onMarkPaid(member.memberId);
-              onClose();
-            }}
-            className="w-full py-2.5 bg-brand hover:bg-card active:bg-card text-white text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>Tandai lunas</span>
-          </button>
-
-          <p className="text-xs text-muted text-center leading-tight">
-            * This confirmation is manual and has not been automatically verified by a payment gateway.
-          </p>
-        </div>
+        {!member.isPayer && <button
+          type="button"
+          onClick={() => {
+            onMarkPaid(member.memberId);
+            onClose();
+          }}
+          className="w-full h-11 text-brand-ink text-sm font-semibold rounded-full hover:bg-raised flex items-center justify-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{member.paymentStatus === 'manually_paid' ? 'Tandai belum bayar' : 'Tandai lunas'}</span>
+        </button>}
     </Sheet>
   );
 };

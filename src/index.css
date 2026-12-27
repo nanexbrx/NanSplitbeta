@@ -9,7 +9,7 @@
   --color-line: #e1e7e4;
   --color-ink: #14211e;
   --color-ink-soft: #3a4945;
-  --color-muted: #5b6a66;
+  --color-muted: #55635f;
   --color-card: #0f4a41;
   --color-on-card: #bfe3da;
   --color-card-ink: #0f4a41;
@@ -633,6 +633,13 @@ button.text-left:not(:disabled, .bill-card, .qris-card):active {
   margin-inline: auto;
   border-radius: 999px;
   background: var(--color-raised-2);
+}
+
+/* Di HP lembar selalu selebar layar, berapa pun lebar dialognya di laptop */
+@media (max-width: 39.99rem) {
+  .sheet-panel {
+    max-width: none;
+  }
 }
 
 @keyframes sheet-in {
