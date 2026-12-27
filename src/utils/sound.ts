@@ -46,7 +46,7 @@ export function playSound(name: SoundName): void {
     }
     // Belum diizinkan browser: lewatkan kalau izinnya telat, jangan bunyi belakangan
     const asked = Date.now();
-    audio.resume().then(() => Date.now() - asked < 400 && start()).catch(() => {});
+    audio.resume().then(() => Date.now() - asked < 700 && start()).catch(() => {});
   } catch {}
 }
 
@@ -54,14 +54,15 @@ const TAPS = new Set<string>(['pick', 'step', 'tap']);
 
 /** Bunyi ketukan: tombol dengan data-sound, dan semua saklar. */
 const playTap = (target: EventTarget | null) => {
-  // Audio belum siap: lewatkan, jangan sampai tombolnya tertahan
-  if (!enabled || !ctx || !(target instanceof Element)) return;
+  if (!enabled || !(target instanceof Element)) return;
   const button = target.closest('[data-sound], [role="switch"]');
   if (!button) return;
   const name = button.getAttribute('data-sound');
   if (name === 'none') return;
-  if (name && TAPS.has(name)) playSound(name as SoundName);
-  else playSound(button.getAttribute('aria-checked') === 'true' ? 'off' : 'on');
+  const sound = name && TAPS.has(name) ? (name as SoundName) : button.getAttribute('aria-checked') === 'true' ? 'off' : 'on';
+  if (ctx) playSound(sound);
+  // Audio belum siap: siapkan setelah layar menanggapi ketukan, supaya tombolnya tidak tertahan
+  else requestAnimationFrame(() => setTimeout(() => playSound(sound), 0));
 };
 
 /**
@@ -79,11 +80,16 @@ export function armSound(): void {
   }
   afterMotion(() => {
     if (enabled) getContext();
-  }, 2500);
+  }, 900);
+  const unlock = () => {
+    if (enabled && ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+  };
+  // touchend datang sebelum click, jadi di iPhone suaranya sudah siap saat tombolnya bekerja
+  document.addEventListener('touchend', unlock, { capture: true, passive: true });
   document.addEventListener(
     'click',
     (event) => {
-      if (enabled && ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+      unlock();
       playTap(event.target);
     },
     true
