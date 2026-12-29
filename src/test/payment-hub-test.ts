@@ -4579,11 +4579,11 @@ async function runDistinctPayerAndMemberDashboardTests() {
     'Kurang',
     'Perlu dicek',
     'Belum bayar',
-    'Nominal Terdeteksi',
-    'Nama Pengirim',
-    'Rekening / Merchant Tujuan',
-    'Referensi Transaksi',
-    'Waktu Transaksi Terdeteksi',
+    'Jumlah transfer',
+    'Pengirim',
+    'Transfer ke',
+    'Kode transaksi',
+    'Waktu transfer',
     'Budi Santoso',
     'REF-20261201-01',
     'Setujui, tandai lunas',
@@ -4676,7 +4676,7 @@ async function runMemberHubSimplificationTests() {
   assert.equal(memberModeSrc.includes('Kartu Tagihan Pribadi'), true);
   assert.equal(memberModeSrc.includes('Ganti Nama'), true);
   assert.equal(
-    /min-h-11[^"]*"\s*>\s*<span>Ganti Nama<\/span>/.test(memberModeSrc),
+    /min-h-11[^"]*(bg-white\/15|bg-raised)[^"]*rounded-full[^"]*"[\s\S]{0,160}Ganti Nama/.test(memberModeSrc),
     true,
     'Ganti Nama button must be a clear, ergonomic interactive button'
   );

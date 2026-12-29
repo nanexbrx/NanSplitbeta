@@ -1801,8 +1801,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               <button
                                 type="button"
                                 onClick={handleClearMemberSelection}
-                                className="min-h-11 px-4 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center cursor-pointer whitespace-nowrap transition-colors"
+                                className="min-h-11 px-4 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                               >
+                                <RotateCcw className="w-4 h-4 shrink-0" />
                                 <span>Ganti Nama</span>
                               </button>
                             </div>
@@ -1846,8 +1847,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                   if (isDetailReady && memberDetail) handleToggleMemberSelection(memberDetail.memberId);
                                   else handleClearMemberSelection();
                                 }}
-                                className="min-h-11 px-3 text-on-card hover:text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center cursor-pointer whitespace-nowrap"
+                                className="min-h-11 px-4 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-full shrink-0 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                               >
+                                <RotateCcw className="w-4 h-4 shrink-0" />
                                 <span>Ganti Nama</span>
                               </button>
                             </div>
@@ -2036,6 +2038,25 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             </p>
                           )}
                         </div>
+                        )}
+                        {!isSelectedMemberPaid && hasActiveQris && (safeBankAccounts.length + safeEWallets.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => goToTab('accounts')}
+                            className="w-full bg-surface border border-line rounded-3xl px-5 py-4 flex items-center gap-3 text-left cursor-pointer hover:bg-raised transition-colors"
+                          >
+                            <WalletCards className="w-5 h-5 text-brand-ink shrink-0" />
+                            <span className="flex-1 min-w-0">
+                              <span className="block text-base font-semibold text-ink">Atau transfer ke rekening</span>
+                              <span className="block text-sm text-muted truncate">
+                                {[
+                                  ...safeBankAccounts.map((b) => b.bankName),
+                                  ...safeEWallets.map((w) => w.walletType),
+                                ].join(' · ')}
+                              </span>
+                            </span>
+                            <ChevronRight className="w-5 h-5 text-muted shrink-0" />
+                          </button>
                         )}
                         {showPayBar && !hasActiveQris && (
                           <div className="flex gap-2">

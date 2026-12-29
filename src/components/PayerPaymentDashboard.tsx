@@ -1172,7 +1172,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             {/* Extracted Transaction Fields Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-base/90 border border-line rounded-xl p-2.5 text-xs">
               <div>
-                <span className="text-muted block">Nominal Terdeteksi</span>
+                <span className="text-muted block">Jumlah transfer</span>
                 <strong className=" text-ink tabular-nums">
                   {detectedNominal != null
                     ? formatCurrency(detectedNominal, report.extracted.currency || currency)
@@ -1180,25 +1180,25 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 </strong>
               </div>
               <div>
-                <span className="text-muted block">Nama Pengirim</span>
+                <span className="text-muted block">Pengirim</span>
                 <strong className="text-ink break-words">
                   {detectedSender || 'Tidak tercantum'}
                 </strong>
               </div>
               <div>
-                <span className="text-muted block">Rekening / Merchant Tujuan</span>
+                <span className="text-muted block">Transfer ke</span>
                 <strong className="text-ink break-words">
                   {detectedDest || 'Tidak tercantum'}
                 </strong>
               </div>
               <div>
-                <span className="text-muted block">Referensi Transaksi</span>
+                <span className="text-muted block">Kode transaksi</span>
                 <strong className=" text-ink break-all">
                   {detectedRef || 'Tidak tercantum'}
                 </strong>
               </div>
               <div className="sm:col-span-2">
-                <span className="text-muted block">Waktu Transaksi Terdeteksi</span>
+                <span className="text-muted block">Waktu transfer</span>
                 <strong className="text-ink tabular-nums">
                   {detectedTxTime || 'Tidak tercantum'}
                 </strong>
