@@ -34,6 +34,8 @@ export const BillCard: React.FC<BillCardProps> = ({
   children,
 }) => {
   const allPaid = memberCount > 0 && paidCount >= memberCount;
+  /** Struk sudah masuk, tapi belum ada orangnya */
+  const waitingForPeople = memberCount === 0 && total > 0;
   const fraction = memberCount > 0 ? paidCount / memberCount : 0;
 
   const Root = onOpen ? 'button' : 'section';
@@ -55,10 +57,10 @@ export const BillCard: React.FC<BillCardProps> = ({
       )}
       <span className="flex items-center gap-1.5 text-sm text-on-card">
         {allPaid && <CheckCircle2 className="w-5 h-5 text-white" />}
-        <span>{allPaid ? 'Semua sudah lunas' : 'Belum terkumpul'}</span>
+        <span>{allPaid ? 'Semua sudah lunas' : waitingForPeople ? 'Belum pilih orang' : 'Belum terkumpul'}</span>
       </span>
       <span className="block text-[clamp(1.75rem,9vw,2.5rem)] leading-[1.2] font-semibold tracking-tight">
-        {formatCurrency(allPaid ? total : remaining, currency)}
+        {formatCurrency(allPaid || waitingForPeople ? total : remaining, currency)}
       </span>
 
       {memberCount > 0 && (

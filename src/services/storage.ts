@@ -958,7 +958,37 @@ export const StorageService = {
     );
     writeSessionsForIdentity(merged, user.uid);
     await this.syncSettingsFromCloud();
+    this.releaseGuestPaymentMethods(user.uid);
     return merged;
+  },
+
+  /**
+   * Rekening mode tamu sudah jadi milik akun yang login, jadi dihapus dari mode tamu. Kalau tidak,
+   * akun berikutnya yang login di browser ini ikut mendapat rekening yang sama.
+   */
+  releaseGuestPaymentMethods(uid: string): void {
+    if (activeGoogleUid !== uid) return;
+    const missing = <T,>(own: T[], guest: T[], key: (x: T) => string) => {
+      const known = new Set(own.map(key));
+      return guest.filter((x) => !known.has(key(x)));
+    };
+    const banks = missing(this.getBankAccounts(), this.getBankAccountsForIdentity(null), (x) => x.id);
+    if (banks.length > 0) this.saveBankAccounts([...this.getBankAccounts(), ...banks]);
+    const wallets = missing(this.getEWallets(), this.getEWalletsForIdentity(null), (x) => x.id);
+    if (wallets.length > 0) this.saveEWallets([...this.getEWallets(), ...wallets]);
+    const qris = missing(this.getQrisAccounts(), this.getQrisAccountsForIdentity(null), (x) => x.payload);
+    qris.forEach((q) => this.addQrisAccount({ ...q, isDefault: undefined }));
+    for (const key of [
+      BASE_KEYS.BANK_ACCOUNTS,
+      BASE_KEYS.E_WALLETS,
+      BASE_KEYS.QRIS_ACCOUNTS,
+      BASE_KEYS.DEFAULT_QRIS,
+      BASE_KEYS.DEFAULT_QRIS_MERCHANT,
+      BASE_KEYS.DEFAULT_QRIS_ID,
+      BASE_KEYS.BANK_PAYMENT_INFO,
+    ]) {
+      removeCachedKey(nsKey(key, null));
+    }
   },
 
   // Get all saved sessions for active identity

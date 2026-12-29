@@ -5,7 +5,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowLeft,
-  Plus,
+  Pencil, Plus,
   Sliders,
   FileText,
   Lock,
@@ -41,7 +41,8 @@ interface ItemAllocationStepProps {
   onUpdateReceipt: (updatedReceipt: Receipt) => void;
   onAddAnotherReceipt: () => void;
   onFinishAndReviewBills: () => void;
-  onBackToReview: () => void;
+  onEditReceipt: () => void;
+  onBack: () => void;
 }
 
 export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
@@ -50,7 +51,8 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
   onUpdateReceipt,
   onAddAnotherReceipt,
   onFinishAndReviewBills,
-  onBackToReview,
+  onEditReceipt,
+  onBack,
 }) => {
   const members = session.members;
   const items = receipt.items || [];
@@ -436,6 +438,15 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              id="alloc-edit-receipt-btn"
+              type="button"
+              onClick={onEditReceipt}
+              className="px-3.5 py-2 min-h-11 bg-raised hover:bg-raised-2 text-ink-soft text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5"
+            >
+              <Pencil className="w-4 h-4 text-ink-soft shrink-0" />
+              <span>Ubah struk</span>
+            </button>
             {(receipt.hasReceiptImage || receipt.imageUrl) && (
               <button
                 type="button"
@@ -879,8 +890,7 @@ export const ItemAllocationStep: React.FC<ItemAllocationStepProps> = ({
 
       {/* Bottom Sticky Actions */}
       <StepBar
-        onBack={onBackToReview}
-        backLabel="Kembali ke struk"
+        onBack={onBack}
         nextLabel="Selesai"
         nextId="alloc-finish-btn"
         onNext={() => guardBeforeNavigate(onFinishAndReviewBills)}

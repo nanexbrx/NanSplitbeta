@@ -11,6 +11,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { PerfProfiler } from './utils/perfInstrumentation';
 import { MAX_RECEIPTS_PER_SESSION } from './utils/billLimits';
 import { applyCatalogToSession, type PaymentCatalog } from './utils/paymentCatalog';
+import { finalizeReceipt } from './utils/receiptDraft';
 import { inspectMerchantQris } from './services/qrisEngine';
 import { HistoryScreen } from './components/HistoryScreen';
 import { AccountScreen } from './components/AccountScreen';
@@ -39,10 +40,10 @@ const GoogleAuthModal = lazyReady(() => import('./components/GoogleAuthModal').t
 
 /** Semua layar app diunduh saat browser senggang, supaya pindah layar tidak menunggu. */
 const appScreens = [
+  ReceiptScannerStep.preload,
   ConsolidatedBillingStep.preload,
   MembersStep.preload,
   QrisSettingsModal.preload,
-  ReceiptScannerStep.preload,
   GoogleAuthModal.preload,
   MultiReceiptOverview.preload,
   ReceiptReviewStep.preload,
@@ -80,13 +81,13 @@ const VIEW_ORDER: ViewMode[] = [
   'history',
   'payments',
   'account',
-  'setup',
-  'members',
   'add_receipt',
+  'members',
   'review_receipt',
   'allocate',
   'multi_receipts',
   'consolidated_billing',
+  'setup',
 ];
 
 const TABS: { key: TabView; label: string; icon: typeof House }[] = [
@@ -97,13 +98,35 @@ const TABS: { key: TabView; label: string; icon: typeof House }[] = [
 ];
 
 const STEPS: Partial<Record<ViewMode, { title: string; progress: number }>> = {
-  setup: { title: 'Tagihan baru', progress: 0.15 },
-  members: { title: 'Teman', progress: 0.3 },
-  add_receipt: { title: 'Struk', progress: 0.5 },
+  add_receipt: { title: 'Struk', progress: 0.2 },
+  members: { title: 'Teman', progress: 0.4 },
   review_receipt: { title: 'Cek struk', progress: 0.65 },
   multi_receipts: { title: 'Semua struk', progress: 0.75 },
   allocate: { title: 'Bagi pesanan', progress: 0.85 },
   consolidated_billing: { title: 'Tagihan', progress: 1 },
+  setup: { title: 'Detail tagihan', progress: 1 },
+};
+
+const isSplit = (session: BillSession) =>
+  session.receipts.some((r) => r.items.some((item) => (item.allocations || []).length > 0));
+
+/** Rekening dan QRIS yang ikut tersimpan di tagihan. Tanpa pilihan khusus, semuanya ikut. */
+const withPaymentMethods = (session: BillSession, defaultQrisPayload: string): BillSession => {
+  const banks = StorageService.getBankAccounts();
+  const wallets = StorageService.getEWallets();
+  const bankIds = session.selectedBankAccountIds;
+  const walletIds = session.selectedEWalletIds;
+  const bankAccounts = bankIds ? banks.filter((b) => bankIds.includes(b.id)) : session.bankAccounts || banks;
+  const eWallets = walletIds ? wallets.filter((w) => walletIds.includes(w.id)) : session.eWallets || wallets;
+  const merchantQrisPayload = session.merchantQrisPayload ?? defaultQrisPayload;
+  return {
+    ...session,
+    bankAccounts,
+    eWallets,
+    bankPaymentInfo: StorageService.formatPaymentSummary(bankAccounts, eWallets),
+    merchantQrisPayload,
+    includeQris: session.includeQris ?? Boolean(merchantQrisPayload || StorageService.getDefaultQris()),
+  };
 };
 
 export default function App() {
@@ -240,6 +263,11 @@ function OwnerSplitBillApp({
 
   // Currently editing receipt inside session
   const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
+  // Struk yang hasil bacanya sudah pasti cocok, jadi layar "Cek struk" dilewati
+  const [trustedReceiptId, setTrustedReceiptId] = useState<string | null>(null);
+  // Layar asal, supaya tombol kembali selalu ke tempat sebelumnya
+  const [reviewBack, setReviewBack] = useState<ViewMode>('members');
+  const [allocateBack, setAllocateBack] = useState<ViewMode>('members');
 
   // Host QRIS configuration (empty by default until configured by user)
   const [hostQrisPayload, setHostQrisPayload] = useState<string>('');
@@ -262,8 +290,19 @@ function OwnerSplitBillApp({
   }
   const activeTab = TABS.find((tab) => tab.key === currentView)?.key ?? null;
 
+  // Ketukan kedua yang telat tidak boleh mengenai tombol di layar yang baru muncul
+  const viewChangedAtRef = useRef(-Infinity);
+  const shownViewRef = useRef(currentView);
+  const swallowGhostTap = (e: React.MouseEvent) => {
+    if (e.detail === 0 || performance.now() - viewChangedAtRef.current > 350) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   // Layar baru selalu mulai dari atas
   useLayoutEffect(() => {
+    if (shownViewRef.current !== currentView) viewChangedAtRef.current = performance.now();
+    shownViewRef.current = currentView;
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [currentView]);
 
@@ -273,6 +312,7 @@ function OwnerSplitBillApp({
   const hostQrisPayloadRef = useRef<string>(hostQrisPayload);
   hostQrisPayloadRef.current = hostQrisPayload;
   const lastStartNewAtRef = useRef<number>(0);
+  const accountUidRef = useRef<string | null>(StorageService.getActiveGoogleUid());
   const loadedPaymentHubRef = useRef<typeof import('./services/paymentHubService') | null>(null);
 
   const getReceiptImagesSig = (sess?: BillSession | null): string => {
@@ -398,6 +438,16 @@ function OwnerSplitBillApp({
             }
             didPushMergedSettings = false;
 
+            const previousUid = accountUidRef.current;
+            if (fbUser || !StorageService.getUserProfile()) accountUidRef.current = fbUser?.uid ?? null;
+            if (previousUid && previousUid !== accountUidRef.current) {
+              // Akun lain: jangan tinggalkan tagihan akun sebelumnya di layar
+              activeSessionRef.current = null;
+              setActiveSession(null);
+              setUnsavedBill(null);
+              setCurrentView('home');
+            }
+
             if (fbUser && !fbUser.isAnonymous) {
               const profile = {
                 uid: fbUser.uid,
@@ -410,6 +460,10 @@ function OwnerSplitBillApp({
               setCloudSyncError(null);
               setCloudSyncStatus('syncing');
               StorageService.saveUserProfile(profile);
+              if (previousUid && previousUid !== profile.uid) {
+                setSessions(StorageService.getSessions());
+                setHostQrisPayload(StorageService.getDefaultQris());
+              }
 
               // Safety guard so cloudSyncStatus never gets stuck animating if network drops
               syncSafetyTimer = setTimeout(() => {
@@ -660,7 +714,7 @@ function OwnerSplitBillApp({
 
     // Prevent rapid double-taps on mobile Safari from re-initializing fresh sessions repeatedly
     if (
-      currentViewRef.current === 'setup' &&
+      currentViewRef.current === 'add_receipt' &&
       existingActive &&
       existingActive.members.length === 0 &&
       existingActive.receipts.length === 0 &&
@@ -694,24 +748,13 @@ function OwnerSplitBillApp({
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    currentViewRef.current = 'setup';
+    currentViewRef.current = 'add_receipt';
     activeSessionRef.current = freshSession;
     setActiveSession(freshSession);
     setActiveReceiptId(null);
-    setCurrentView('setup');
+    setCurrentView('add_receipt');
     PerfProfiler.markStartNewHandlerDone(startTs);
   }, []);
-
-  const handleResumeSession = (session: BillSession) => {
-    setActiveSession(session);
-    if (session.receipts.length > 0) {
-      setCurrentView('consolidated_billing');
-    } else if (session.members.length > 0) {
-      setCurrentView('add_receipt');
-    } else {
-      setCurrentView('members');
-    }
-  };
 
   const handleDeleteSession = async (sessionId: string): Promise<void> => {
     const target =
@@ -741,7 +784,7 @@ function OwnerSplitBillApp({
     }
   };
 
-  // Step 1: Save Setup
+  // Nama, tempat, tanggal, mata uang, dan rekening, dibuka dari layar tagihan
   const handleSaveSetup = (data: {
     name: string;
     location?: string;
@@ -754,40 +797,26 @@ function OwnerSplitBillApp({
   }) => {
     if (!activeSession) return;
 
-    const allBanks = StorageService.getBankAccounts();
-    const allWallets = StorageService.getEWallets();
-    const selectedBankIds = data.selectedBankAccountIds ?? activeSession.selectedBankAccountIds;
-    const selectedWalletIds = data.selectedEWalletIds ?? activeSession.selectedEWalletIds;
-
-    const activeBanks = selectedBankIds !== undefined
-      ? allBanks.filter((b) => selectedBankIds.includes(b.id))
-      : activeSession.bankAccounts || allBanks;
-    const activeWallets = selectedWalletIds !== undefined
-      ? allWallets.filter((w) => selectedWalletIds.includes(w.id))
-      : activeSession.eWallets || allWallets;
-
-    const formattedInfo = StorageService.formatPaymentSummary(activeBanks, activeWallets);
-
     const updated: BillSession = {
       ...activeSession,
-      name: data.name,
+      name: data.name || activeSession.name,
       location: data.location,
-      date: data.date,
+      date: data.date || activeSession.date,
       currency: data.currency,
+      receipts:
+        data.currency === activeSession.currency
+          ? activeSession.receipts
+          : activeSession.receipts.map((r) => ({ ...r, currency: data.currency })),
       ...(data.memberGlobalDiscounts !== undefined
         ? { memberGlobalDiscounts: data.memberGlobalDiscounts, globalDiscount: 0 }
         : {}),
-      selectedBankAccountIds: selectedBankIds,
-      selectedEWalletIds: selectedWalletIds,
-      bankAccounts: activeBanks,
-      eWallets: activeWallets,
-      bankPaymentInfo: formattedInfo,
-      merchantQrisPayload: activeSession.merchantQrisPayload ?? hostQrisPayload,
+      selectedBankAccountIds: data.selectedBankAccountIds ?? activeSession.selectedBankAccountIds,
+      selectedEWalletIds: data.selectedEWalletIds ?? activeSession.selectedEWalletIds,
       includeQris: data.includeQris ?? activeSession.includeQris,
       updatedAt: Date.now(),
     };
-    handleUpdateActiveSession(updated);
-    setCurrentView('members');
+    handleUpdateActiveSession(withPaymentMethods(updated, hostQrisPayload));
+    setCurrentView('consolidated_billing');
   };
 
   // Step 2: Save Members
@@ -813,6 +842,18 @@ function OwnerSplitBillApp({
     handleUpdateActiveSession(updated);
   };
 
+  const openReview = (receiptId: string, back: ViewMode) => {
+    setActiveReceiptId(receiptId);
+    setReviewBack(back);
+    setCurrentView('review_receipt');
+  };
+
+  const openAllocate = (receiptId: string, back: ViewMode) => {
+    setActiveReceiptId(receiptId);
+    setAllocateBack(back);
+    setCurrentView('allocate');
+  };
+
   const handleFinishMembers = () => {
     const latest = activeSessionRef.current;
     if (!latest || latest.members.length === 0) {
@@ -828,16 +869,28 @@ function OwnerSplitBillApp({
       });
     }
 
-    if (latest.receipts.length > 0) {
-      setCurrentView('multi_receipts');
-    } else {
+    if (latest.receipts.length === 0) {
       setCurrentView('add_receipt');
+    } else if (latest.receipts.length === 1) {
+      const receipt = latest.receipts[0];
+      if (isSplit(latest) || receipt.id === trustedReceiptId) openAllocate(receipt.id, 'members');
+      else openReview(receipt.id, 'members');
+    } else {
+      setCurrentView('multi_receipts');
     }
   };
 
-  // Step 3: Receipt Ready from Scanner / Demo / Manual
-  const handleReceiptReady = (receipt: Receipt) => {
+  const handleBackFromMembers = () => {
+    const latest = activeSessionRef.current;
+    if (!latest || latest.receipts.length === 0) setCurrentView('add_receipt');
+    else setCurrentView(isSplit(latest) ? 'consolidated_billing' : 'multi_receipts');
+  };
+
+  // Step 1: Receipt Ready from Scanner / Demo / Manual
+  const handleReceiptReady = (scanned: Receipt, trusted: boolean) => {
     if (!activeSession) return;
+    const finalized = trusted ? finalizeReceipt(scanned) : null;
+    const receipt = finalized ?? scanned;
 
     // Check if receipt already exists or is new
     const existingIndex = activeSession.receipts.findIndex((r) => r.id === receipt.id);
@@ -878,20 +931,25 @@ function OwnerSplitBillApp({
       ? activeSession.location
       : (validMerchant || activeSession.location);
 
+    const isFirstReceipt = activeSession.receipts.length === 0;
     const updatedSession: BillSession = {
       ...activeSession,
       name: updatedSessionName,
       location: updatedLocation,
+      date: (isFirstReceipt && receipt.date) || activeSession.date,
       receipts: updatedReceipts,
       updatedAt: Date.now(),
     };
 
     setActiveReceiptId(receipt.id);
-    handleUpdateActiveSession(updatedSession);
-    setCurrentView('review_receipt');
+    handleUpdateActiveSession(isFirstReceipt ? withPaymentMethods(updatedSession, hostQrisPayload) : updatedSession);
+    setTrustedReceiptId(finalized ? receipt.id : null);
+    if (activeSession.members.length === 0) setCurrentView('members');
+    else if (finalized) openAllocate(receipt.id, 'multi_receipts');
+    else openReview(receipt.id, 'multi_receipts');
   };
 
-  // Step 4: Receipt Reviewed and Confirmed
+  // Step 3: Receipt Reviewed and Confirmed
   const handleSaveReviewedReceipt = (reviewedReceipt: Receipt) => {
     if (!activeSession) return;
 
@@ -909,19 +967,25 @@ function OwnerSplitBillApp({
       updatedSessionName = reviewedReceipt.merchantName;
     }
 
+    // Tanggal tagihan ikut struk pertama selama belum diubah sendiri
+    const followsReceiptDate = activeSession.receipts.length === 1 && prevReceipt?.date === activeSession.date;
+
     const updatedSession: BillSession = {
       ...activeSession,
       name: updatedSessionName,
+      date: (followsReceiptDate && reviewedReceipt.date) || activeSession.date,
       receipts: updatedReceipts,
       updatedAt: Date.now(),
     };
 
     setActiveReceiptId(reviewedReceipt.id);
     handleUpdateActiveSession(updatedSession);
-    setCurrentView('allocate');
+    setTrustedReceiptId(reviewedReceipt.id);
+    if (activeSession.members.length === 0) setCurrentView('members');
+    else openAllocate(reviewedReceipt.id, reviewBack === 'allocate' ? allocateBack : 'review_receipt');
   };
 
-  // Step 5: Updating Allocations
+  // Step 4: Updating Allocations
   const handleUpdateReceiptInSession = (updatedReceipt: Receipt) => {
     if (!activeSession) return;
 
@@ -979,8 +1043,10 @@ function OwnerSplitBillApp({
   const handleOpenQrisSettings = useCallback(() => setShowQrisSettings(true), []);
   const handleHomeResumeSession = useCallback((session: BillSession) => {
     setActiveSession(session);
-    if (session.receipts.length === 0 && session.members.length > 0) {
+    if (session.receipts.length === 0) {
       setCurrentView('add_receipt');
+    } else if (session.members.length === 0) {
+      setCurrentView('members');
     } else {
       setCurrentView('consolidated_billing');
     }
@@ -1023,7 +1089,7 @@ function OwnerSplitBillApp({
       )}
 
       {/* Main View Router */}
-      <main className="flex-1">
+      <main className="flex-1" onClickCapture={swallowGhostTap}>
         <div
           key={currentView}
           className="screen-enter"
@@ -1063,7 +1129,7 @@ function OwnerSplitBillApp({
           <SessionSetupStep
             initialSession={activeSession}
             onSave={handleSaveSetup}
-            onCancel={() => setCurrentView('home')}
+            onCancel={() => setCurrentView('consolidated_billing')}
             onOpenPaymentSettings={handleOpenQrisSettings}
           />
         )}
@@ -1084,7 +1150,7 @@ function OwnerSplitBillApp({
               onUpdateMembers={handleUpdateMembers}
               onUpdatePayer={handleUpdatePayer}
               onContinue={handleFinishMembers}
-              onBack={() => setCurrentView('setup')}
+              onBack={handleBackFromMembers}
             />
           )}
 
@@ -1097,7 +1163,7 @@ function OwnerSplitBillApp({
                 if (activeSession.receipts.length > 0) {
                   setCurrentView('multi_receipts');
                 } else {
-                  setCurrentView('members');
+                  setCurrentView('home');
                 }
               }}
             />
@@ -1116,7 +1182,7 @@ function OwnerSplitBillApp({
               )}
               onSaveReceipt={handleSaveReviewedReceipt}
               onUpdateReceipt={handleUpdateReceiptInSession}
-              onBack={handleAddAnotherReceipt}
+              onBack={() => setCurrentView(reviewBack)}
             />
           )}
 
@@ -1127,7 +1193,8 @@ function OwnerSplitBillApp({
               onUpdateReceipt={handleUpdateReceiptInSession}
               onAddAnotherReceipt={handleAddAnotherReceipt}
               onFinishAndReviewBills={() => setCurrentView('consolidated_billing')}
-              onBackToReview={() => setCurrentView('review_receipt')}
+              onEditReceipt={() => openReview(currentReceipt.id, 'allocate')}
+              onBack={() => setCurrentView(allocateBack)}
             />
           )}
 
@@ -1135,13 +1202,10 @@ function OwnerSplitBillApp({
             <MultiReceiptOverview
               session={activeSession}
               onAddReceipt={handleAddAnotherReceipt}
-              onEditReceipt={(recId) => {
-                setActiveReceiptId(recId);
-                setCurrentView('review_receipt');
-              }}
+              onEditReceipt={(recId) => openReview(recId, 'multi_receipts')}
               onAllocateReceipt={(recId) => {
-                setActiveReceiptId(recId);
-                setCurrentView('allocate');
+                if (activeSession.members.length > 0) openAllocate(recId, 'multi_receipts');
+                else setCurrentView('members');
               }}
               onDeleteReceipt={(recId) => {
                 const updated = activeSession.receipts.filter((r) => r.id !== recId);
@@ -1151,8 +1215,8 @@ function OwnerSplitBillApp({
                 );
               }}
               onUpdateReceipt={handleUpdateReceiptInSession}
-              onContinueToBilling={() => setCurrentView('consolidated_billing')}
-              onBack={() => setCurrentView('members')}
+              onContinue={() => setCurrentView(activeSession.members.length > 0 ? 'consolidated_billing' : 'members')}
+              onBack={() => setCurrentView(isSplit(activeSession) ? 'consolidated_billing' : 'home')}
             />
           )}
 
@@ -1163,6 +1227,7 @@ function OwnerSplitBillApp({
                 merchantQrisPayload: activeSession.merchantQrisPayload || hostQrisPayload,
               }}
               onUpdateSession={handleUpdateActiveSession}
+              onEditDetails={() => setCurrentView('setup')}
               onEditMembers={() => setCurrentView('members')}
               onEditReceipts={() => setCurrentView('multi_receipts')}
               onNewSplit={handleStartNewSplit}
@@ -1212,6 +1277,7 @@ function OwnerSplitBillApp({
                 setHostQrisPayload(StorageService.getDefaultQris());
               }}
               onLogoutSuccess={() => {
+                accountUidRef.current = null;
                 setCurrentUser(null);
                 setAuthNeedsRelogin(false);
                 setCloudSyncError(null);

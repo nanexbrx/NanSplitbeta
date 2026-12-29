@@ -1,10 +1,9 @@
-import React, { useState, useMemo, useRef, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { MapPin, Calendar, DollarSign, ArrowRight, CreditCard, Building, Wallet, SlidersHorizontal, QrCode, ChevronDown } from 'lucide-react';
 import { BillSession, Member, CurrencyCode } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
 import { PerfProfiler } from '../utils/perfInstrumentation';
-import { useSafeAutoFocus } from '../utils/safeAutoFocus';
 import { StepBar } from './StepBar';
 import { SearchList } from './SearchList';
 
@@ -45,17 +44,6 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
   onOpenPaymentSettings,
 }) => {
   PerfProfiler.recordRender('SessionSetupStep');
-  const nameInputRef = useRef<HTMLInputElement>(null);
-  useSafeAutoFocus(nameInputRef, true);
-
-  useEffect(() => {
-    PerfProfiler.markSetupMounted();
-    // Preload MembersStep chunk gently during idle so Step 1 -> Step 2 is instant
-    const timer = setTimeout(() => {
-      import('./MembersStep').catch(() => {});
-    }, 350);
-    return () => clearTimeout(timer);
-  }, []);
   const [name, setName] = useState(initialSession.name || '');
   const [location, setLocation] = useState(initialSession.location || '');
   const [date, setDate] = useState(
@@ -136,7 +124,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
     <div className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Tagihan baru</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Detail tagihan</h1>
       </div>
 
       <form id="setup-form" onSubmit={handleSubmit} className="bg-surface p-5 rounded-3xl space-y-5">
@@ -149,7 +137,6 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
           </div>
           <div className="relative">
             <input
-              ref={nameInputRef}
               id="session-name-input"
               type="text"
               value={name}
@@ -158,9 +145,6 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
               className="w-full px-4 py-2.5 bg-surface border border-line rounded-lg text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand transition-all text-sm sm:text-base font-medium"
             />
           </div>
-          <p className="text-xs text-muted leading-relaxed">
-            Boleh kosong. Nanti diisi nama tempat dari struk.
-          </p>
 
           {/* Emoji Quick Picker */}
           <div className="flex items-center gap-1.5 flex-wrap pt-1">
@@ -405,7 +389,7 @@ export const SessionSetupStep: React.FC<SessionSetupStepProps> = ({
         {/* Buttons */}
       </form>
 
-      <StepBar onBack={onCancel} backLabel="Batal" nextLabel="Lanjut" nextId="session-setup-continue-btn" form="setup-form" />
+      <StepBar onBack={onCancel} backLabel="Batal" nextLabel="Simpan" nextId="session-setup-continue-btn" form="setup-form" />
 
       {/* Modal for choosing payment methods for this session */}
       {showPaymentModal && (

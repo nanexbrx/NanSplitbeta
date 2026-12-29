@@ -19,7 +19,7 @@ interface MultiReceiptOverviewProps {
   onAllocateReceipt: (receiptId: string) => void;
   onDeleteReceipt: (receiptId: string) => void;
   onUpdateReceipt?: (updatedReceipt: Receipt) => void;
-  onContinueToBilling: () => void;
+  onContinue: () => void;
   onBack: () => void;
 }
 
@@ -30,7 +30,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
   onAllocateReceipt,
   onDeleteReceipt,
   onUpdateReceipt,
-  onContinueToBilling,
+  onContinue,
   onBack,
 }) => {
   const [receiptPendingDelete, setReceiptPendingDelete] = useState<string | null>(null);
@@ -241,7 +241,7 @@ export const MultiReceiptOverview: React.FC<MultiReceiptOverviewProps> = ({
       </div>
 
       {/* Fixed bottom action */}
-      <StepBar onBack={onBack} nextLabel="Lihat tagihan" nextId="multi-continue-to-billing" onNext={onContinueToBilling} />
+      <StepBar onBack={onBack} nextLabel={members.length > 0 ? 'Lihat tagihan' : 'Pilih orang'} nextId="multi-continue-to-billing" onNext={onContinue} disabled={receipts.length === 0} />
 
       {viewingReceiptForPhoto && (
         <Suspense fallback={null}>

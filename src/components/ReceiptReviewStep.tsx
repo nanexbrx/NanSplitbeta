@@ -21,6 +21,7 @@ import {
   reconcileReceiptDiscounts,
 } from '../services/calculationEngine';
 import { formatCurrency, parseCurrencyInput } from '../utils/currency';
+import { finalizeReceipt } from '../utils/receiptDraft';
 import { StepBar } from './StepBar';
 import { SearchList } from './SearchList';
 
@@ -436,80 +437,27 @@ export const ReceiptReviewStep: React.FC<ReceiptReviewStepProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const cleanedItems = items
-      .filter((i) => i.name.trim() || i.totalPrice > 0 || getItemDiscountTotal(i) > 0)
-      .map((i) => {
-        const cleanedEntries = getItemDiscountEntries(i).filter(
-          (e) => e.name.trim() || e.amount > 0 || e.ocrStatus !== 'identified'
-        );
-        const baseGross = getItemGrossTotal(i);
-        return normalizeReceiptItemDiscounts({
-          ...i,
-          name: i.name.trim() || 'Untitled Item',
-          ...(cleanedEntries.length > 0
-            ? { grossTotalPrice: baseGross, discountEntries: cleanedEntries }
-            : { discountEntries: undefined, grossTotalPrice: undefined, totalPrice: baseGross }),
-        });
-      });
+    const finalMerchant = merchantName.trim() || 'Merchant';
+    const updatedReceipt = finalizeReceipt(
+      {
+        ...initialReceipt,
+        hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
+        scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
+        merchantName: finalMerchant,
+        name: receiptName.trim() || finalMerchant,
+        date: receiptDate.trim() || initialReceipt.date,
+        ...(paymentMethod.trim() ? { paymentMethod: paymentMethod.trim() } : {}),
+        items,
+        memberDiscounts,
+      },
+      charges
+    );
 
-    if (cleanedItems.length === 0) {
+    if (!updatedReceipt) {
       setFormError('Mohon tambahkan minimal 1 item belanjaan untuk struk ini.');
       return;
     }
     setFormError(null);
-
-    const finalMerchant = merchantName.trim() || 'Merchant';
-    const finalReceiptName = receiptName.trim() || finalMerchant;
-
-    // Filter and clean charges
-    const cleanedCharges: ReceiptCharge[] = charges
-      .filter((c) => c.name.trim() || c.amount > 0)
-      .map((c) => ({
-        ...c,
-        name: c.name.trim() || 'Biaya Struk',
-        amount: Math.abs(Number(c.amount) || 0),
-        distributionMethod: c.distributionMethod || 'proportional',
-      }));
-
-    // Synchronize legacy fields for full backwards compatibility
-    const synchedTax = cleanedCharges
-      .filter((c) => c.category === 'tax' && !c.isInclusive)
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    const synchedService = cleanedCharges
-      .filter((c) => c.category === 'service_charge' && c.type === 'charge' && !c.isInclusive)
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    const synchedDiscount = cleanedCharges
-      .filter((c) => c.type === 'discount' || c.category === 'discount')
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    const synchedAdditional = cleanedCharges
-      .filter((c) => (c.category === 'additional_fee' || c.category === 'rounding' || c.category === 'other_charge') && c.type === 'charge' && !c.isInclusive)
-      .reduce((sum, c) => sum + c.amount, 0);
-
-    const updatedReceipt: Receipt = {
-      ...initialReceipt,
-      hasReceiptImage: receiptMediaState.hasReceiptImage ?? initialReceipt.hasReceiptImage,
-      scanImageStatus: receiptMediaState.scanImageStatus ?? initialReceipt.scanImageStatus,
-      merchantName: finalMerchant,
-      name: finalReceiptName,
-      date: receiptDate.trim() || initialReceipt.date,
-      ...(paymentMethod.trim() ? { paymentMethod: paymentMethod.trim() } : {}),
-      items: cleanedItems,
-      subtotal: computedSubtotal,
-      charges: cleanedCharges,
-      tax: synchedTax,
-      serviceCharge: synchedService,
-      discount: synchedDiscount,
-      memberDiscounts,
-      additionalFees: synchedAdditional,
-      grandTotal: computedGrandTotal,
-      feeDistribution: initialReceipt.feeDistribution || 'proportional',
-      discountDistribution: initialReceipt.discountDistribution || 'proportional',
-      userContext: initialReceipt.userContext,
-      aiInterpretations: initialReceipt.aiInterpretations,
-    };
 
     onSaveReceipt(updatedReceipt);
   };

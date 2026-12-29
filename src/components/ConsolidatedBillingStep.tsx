@@ -62,6 +62,7 @@ const billSheets = [
 interface ConsolidatedBillingStepProps {
   session: BillSession;
   onUpdateSession: (updatedSession: BillSession) => void;
+  onEditDetails: () => void;
   onEditMembers: () => void;
   onEditReceipts: () => void;
   onNewSplit: () => void;
@@ -73,6 +74,7 @@ interface ConsolidatedBillingStepProps {
 export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = ({
   session,
   onUpdateSession,
+  onEditDetails,
   onEditMembers,
   onEditReceipts,
   onNewSplit,
@@ -1099,6 +1101,10 @@ export const ConsolidatedBillingStep: React.FC<ConsolidatedBillingStepProps> = (
             </div>
                 </div>
               )}
+              <button id="billing-edit-details-btn" type="button" onClick={onEditDetails} className={settingRowClass}>
+                <span>Ubah detail tagihan</span>
+                <span className="text-sm text-muted">{session.currency}</span>
+              </button>
               <button type="button" onClick={onEditMembers} className={settingRowClass}>
                 <span>Ubah anggota</span>
                 <span className="text-sm text-muted">{totalMembers} orang</span>

@@ -359,6 +359,46 @@ await check('An empty or cut-off server list never wipes the bills on a device',
   on(phone, () => assert.equal(has('w1') && has('w2'), true));
 });
 
+await check('Payment accounts typed as a guest go to the first login only, never to the next one', async () => {
+  const original = { ...FirebaseService };
+  Object.assign(FirebaseService, {
+    getSessionsWithResult: async () => ({ sessions: [] }),
+    saveSessionsBatch: async (list: BillSession[]) => ({ succeededIds: list.map((s) => s.id), failedIds: [], errors: {} }),
+    getUserSettings: async () => null,
+  });
+  try {
+    current = newDevice();
+    const bank = (id: string) => ({ id, bankName: 'BCA', accountNumber: id, accountHolder: 'X' }) as any;
+    const ids = () => StorageService.getBankAccounts().map((b) => b.id);
+    StorageService.saveUserProfile(null);
+    StorageService.saveBankAccounts([bank('guest')]);
+    StorageService.addQrisAccount({ name: 'Q', payload: 'PAYLOAD-GUEST' });
+    StorageService.saveSession({ ...makeBill('guestBill'), userId: undefined });
+
+    await StorageService.migrateGuestDataToGoogleUser({ uid: 'A' });
+    assert.deepEqual(ids(), ['guest']);
+    assert.equal(StorageService.getQrisAccounts().length, 1);
+    assert.equal(has('guestBill'), true);
+
+    StorageService.onUserLogout();
+    assert.deepEqual(ids(), []);
+    assert.equal(StorageService.getQrisAccounts().length, 0);
+
+    await StorageService.migrateGuestDataToGoogleUser({ uid: 'B' });
+    assert.deepEqual(ids(), [], 'the second account must not see the first one\'s bank account');
+    assert.equal(StorageService.getQrisAccounts().length, 0);
+    assert.equal(has('guestBill'), false);
+
+    // An account that already has its own keeps both
+    StorageService.onUserLogout();
+    StorageService.saveBankAccounts([bank('guest2')]);
+    await StorageService.migrateGuestDataToGoogleUser({ uid: 'A' });
+    assert.deepEqual(ids(), ['guest', 'guest2']);
+  } finally {
+    Object.assign(FirebaseService, original);
+  }
+});
+
 Date.now = realNow;
 if (failures.length) {
   console.error(`${failures.length} check(s) failed`);

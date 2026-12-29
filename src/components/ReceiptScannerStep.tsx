@@ -38,6 +38,8 @@ import {
   ReceiptScanQueue,
 } from '../services/receiptOcrJobStore';
 import { Sheet } from './Sheet';
+import { isScanTrusted } from '../utils/receiptDraft';
+import { PerfProfiler } from '../utils/perfInstrumentation';
 
 const SCAN_MODE_OPTIONS: Array<{
   id: ReceiptScanMode;
@@ -64,7 +66,8 @@ const SCAN_MODE_OPTIONS: Array<{
 interface ReceiptScannerStepProps {
   session: BillSession;
   receiptNumber: number;
-  onReceiptReady: (receipt: Receipt) => void;
+  /** `trusted`: tidak perlu dicek lagi sebelum dibagi */
+  onReceiptReady: (receipt: Receipt, trusted: boolean) => void;
   onBack: () => void;
 }
 
@@ -131,6 +134,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
   };
 
   useEffect(() => {
+    PerfProfiler.markSetupMounted();
     isMountedRef.current = true;
     isUnloadingRef.current = false;
     const handleUnload = () => {
@@ -139,6 +143,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     window.addEventListener('beforeunload', handleUnload);
     window.addEventListener('pagehide', handleUnload);
     const preloadTimer = window.setTimeout(() => {
+      import('./MembersStep').catch(() => {});
       import('./ReceiptReviewStep').catch(() => {});
     }, 350);
     return () => {
@@ -478,7 +483,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     setOcrJobStatus('completed');
     setIsPreScanStage(false);
     playSound('ready');
-    onReceiptReady(newReceipt);
+    onReceiptReady(newReceipt, isScanTrusted(newReceipt));
   };
 
   // Triggered when user clicks "Simpan & Proses Struk", "Coba lagi", "Proses Ulang", or Layer 5 auto-recovery
@@ -646,7 +651,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
           // 4. Multi-Provider Intelligent Fallback Routing (Layers 1-4)
           setOcrJobStatus('analyzing');
           setOcrStatusBadge('Gemini • AI Utama');
-          setScanStepMessage('Membaca struk dengan Gemini...');
+          setScanStepMessage('Memproses struk...');
           saveJobSnapshot({
             status: 'analyzing',
             attempts: currentRetryIndex + 1,
@@ -753,7 +758,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                   } else {
                     setOcrJobStatus('analyzing');
                     setOcrStatusBadge(ev.model ? `Gemini • ${ev.model}` : 'Gemini AI');
-                    setScanStepMessage('Membaca struk dengan Gemini...');
+                    setScanStepMessage('Memproses struk...');
                   }
                 } else if (ev.type === 'result') {
                   finalOutcome = {
@@ -1120,7 +1125,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
     ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
     setShowPasteModal(false);
     setIsPreScanStage(false);
-    onReceiptReady(newReceipt);
+    onReceiptReady(newReceipt, true);
   };
 
   // Manual entry fallback
@@ -1166,7 +1171,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
 
     ReceiptOcrJobStore.clearJob(session.id, receiptNumber);
     setIsPreScanStage(false);
-    onReceiptReady(emptyReceipt);
+    onReceiptReady(emptyReceipt, false);
   };
 
   return (
@@ -1241,7 +1246,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
                       ? 'Memvalidasi hasil pembacaan...'
                       : ocrJobStatus === 'queued'
                         ? 'Menunggu antrean pemrosesan struk...'
-                        : 'Membaca struk dengan Gemini...'}
+                        : 'Memproses struk...'}
             </h3>
             <p className="text-sm text-on-card mt-1">{scanStepMessage}</p>
             {compressionMetrics && (
@@ -1650,7 +1655,7 @@ export const ReceiptScannerStep: React.FC<ReceiptScannerStepProps> = ({
               className="px-5 py-2.5 bg-brand hover:bg-card disabled:opacity-50 active:bg-card text-white font-semibold text-xs rounded-full transition-all flex items-center gap-2 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
-              <span>Baca struk</span>
+              <span>Proses struk</span>
             </button>
           </div>
         </div>
