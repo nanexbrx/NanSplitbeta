@@ -1867,8 +1867,9 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               {isDetailReady && !isSelectedMemberPaid && (
                                 <CopyTextButton
                                   text={String(Math.round(amountToPay))}
-                                  compactIconOnly
-                                  className="min-h-11 min-w-11 shrink-0 rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors flex items-center justify-center cursor-pointer"
+                                  label="Salin nominal"
+                                  copiedLabel="Tersalin"
+                                  className="min-h-11 px-4 shrink-0 rounded-full bg-white/15 hover:bg-white/25 text-white text-sm font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                                   title="Salin nominal pas"
                                 />
                               )}
