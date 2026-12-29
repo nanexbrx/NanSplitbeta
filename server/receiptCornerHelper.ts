@@ -34,9 +34,93 @@ export interface AiReceiptCornerDetectionResult {
   confidence: number;
   documentOrientation: DocumentOrientation;
   corners: NormalizedReceiptQuad | null;
+  /** Corners come from the bounding box, because the paper edges were not clear enough */
+  isApproximate: boolean;
+  /** How many receipts are in the photo. Null when the AI did not say. */
+  receiptCount: number | null;
   qualityIssues: ReceiptQualityIssues;
   notes: string;
 }
+
+/**
+ * Short on purpose, and used without a response schema: a deep schema made flash-lite take 13-25s,
+ * so detection often timed out and the photo was never cropped.
+ */
+export const RECEIPT_LOCATOR_PROMPT = `Locate ONE purchase receipt (or handwritten bill / order sheet) in this photo.
+The photo may be cluttered: plates, phones, hands, bags, menus, cards, other papers. Ignore all of them.
+A receipt lists bought items with prices and usually a total. If there are several receipts, pick the most complete and readable one, preferring the largest.
+All coordinates are integers 0-1000 relative to the full image.
+
+Return ONLY this JSON:
+{"receiptCount":1,"box_2d":[ymin,xmin,ymax,xmax],"corners":[[y,x],[y,x],[y,x],[y,x]],"edgesClear":true,"confidence":0.95,"screenshot":false,"textRotation":0,"coveredText":""}
+
+- receiptCount: number of separate receipts visible. 0 when there is none; then box_2d and corners are null.
+- box_2d: tight box around the whole chosen receipt. Always give it when there is a receipt, even if edges are folded, blurry, cut off, covered or the same color as the table. Include every line of printed text.
+- corners: the 4 outer paper corners in clockwise order. Never the corners of a printed frame inside the paper. Use null when you cannot see where the paper ends.
+- edgesClear: false when any corner is a guess.
+- confidence: 0-1, how sure you are that this is the receipt and that no printed text is left out.
+- screenshot: true only for a digital receipt that already fills the whole image.
+- textRotation: how far the text is turned clockwise from upright: 0, 90, 180 or 270.
+- coveredText: in Indonesian, which part of the text is hidden by a finger or object. Empty when nothing is.`;
+
+/** Turns the compact answer of RECEIPT_LOCATOR_PROMPT into the field names used below */
+function expandCompactAnswer(obj: Record<string, any>): Record<string, any> {
+  if (!('box_2d' in obj) && !('receiptCount' in obj)) return obj;
+  const corners = Array.isArray(obj.corners) && obj.corners.length === 4 ? obj.corners : [];
+  const point = (i: number) =>
+    Array.isArray(corners[i]) ? { y: Number(corners[i][0]) / 1000, x: Number(corners[i][1]) / 1000 } : null;
+  const coveredText = typeof obj.coveredText === 'string' ? obj.coveredText.trim() : '';
+  const rotation = Number(obj.textRotation) || 0;
+  return {
+    ...obj,
+    detectionStatus: obj.screenshot === true ? 'full_frame_digital' : obj.receiptCount === 0 ? 'uncertain' : 'detected',
+    documentOrientation: [90, 180, 270].includes(rotation) ? `rotated_${rotation}` : undefined,
+    topLeft: point(0),
+    topRight: point(1),
+    bottomRight: point(2),
+    bottomLeft: point(3),
+    qualityIssues: { hasFingerCoveringText: coveredText.length > 0, occludedTextWarning: coveredText },
+  };
+}
+
+function parseBox2d(raw: unknown): NormalizedReceiptQuad | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const [y0, x0, y1, x1] = raw.map((v) => Number(v) / 1000);
+  if (![y0, x0, y1, x1].every((v) => Number.isFinite(v) && v >= 0 && v <= 1.001)) return null;
+  // A little room, so text near an unclear edge is never cut off
+  const px = Math.abs(x1 - x0) * 0.03;
+  const py = Math.abs(y1 - y0) * 0.03;
+  const left = clamp01(Math.min(x0, x1) - px);
+  const right = clamp01(Math.max(x0, x1) + px);
+  const top = clamp01(Math.min(y0, y1) - py);
+  const bottom = clamp01(Math.max(y0, y1) + py);
+  if (right - left < MIN_SIDE || bottom - top < MIN_SIDE) return null;
+  return {
+    tl: { x: left, y: top },
+    tr: { x: right, y: top },
+    br: { x: right, y: bottom },
+    bl: { x: left, y: bottom },
+  };
+}
+
+/** The corners must describe the same thing as the box. If not, one of them is wrong. */
+function cornersMatchBox(q: NormalizedReceiptQuad, box: NormalizedReceiptQuad): boolean {
+  const xs = [q.tl.x, q.tr.x, q.br.x, q.bl.x];
+  const ys = [q.tl.y, q.tr.y, q.br.y, q.bl.y];
+  const l = Math.min(...xs);
+  const r = Math.max(...xs);
+  const t = Math.min(...ys);
+  const b = Math.max(...ys);
+  const overlap =
+    Math.max(0, Math.min(r, box.tr.x) - Math.max(l, box.tl.x)) *
+    Math.max(0, Math.min(b, box.bl.y) - Math.max(t, box.tl.y));
+  const union = (r - l) * (b - t) + (box.tr.x - box.tl.x) * (box.bl.y - box.tl.y) - overlap;
+  return union > 0 && overlap / union >= 0.6;
+}
+
+/** A narrow receipt photographed from far away is still a receipt */
+const MIN_AREA = 0.012;
+const MIN_SIDE = 0.035;
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -105,7 +189,7 @@ function orderNormalizedQuad(pts: NormalizedPoint2D[]): NormalizedReceiptQuad {
 function validateNormalizedQuad(q: NormalizedReceiptQuad): boolean {
   const pts = [q.tl, q.tr, q.br, q.bl];
   const area = quadArea(pts);
-  if (!Number.isFinite(area) || area < 0.08 || area > 0.99) {
+  if (!Number.isFinite(area) || area < MIN_AREA || area > 0.99) {
     return false;
   }
 
@@ -130,7 +214,7 @@ function validateNormalizedQuad(q: NormalizedReceiptQuad): boolean {
     Math.hypot(q.bl.x - q.br.x, q.bl.y - q.br.y),
     Math.hypot(q.tl.x - q.bl.x, q.tl.y - q.bl.y)
   );
-  return minSide >= 0.08;
+  return minSide >= MIN_SIDE;
 }
 
 function parseRawPoint(rawPt: any): NormalizedPoint2D | null {
@@ -183,7 +267,10 @@ function normalizeDocumentOrientation(
  * convexity/area validation, document orientation, and safe uncertainty downgrade.
  */
 export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerDetectionResult {
-  const obj = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+  const obj = expandCompactAnswer(raw && typeof raw === 'object' ? (raw as Record<string, any>) : {});
+  const rawCount = Number(obj.receiptCount);
+  const receiptCount =
+    obj.receiptCount != null && Number.isFinite(rawCount) ? Math.max(0, Math.round(rawCount)) : null;
 
   const rawIssues =
     obj.qualityIssues && typeof obj.qualityIssues === 'object' ? obj.qualityIssues : {};
@@ -227,6 +314,8 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
         qualityIssues.isTilted
       ),
       corners: null,
+      isApproximate: false,
+      receiptCount,
       qualityIssues,
       notes,
     };
@@ -259,6 +348,15 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
     }
   }
 
+  const box = parseBox2d(obj.box_2d);
+  const cornersUsable =
+    normalizedCorners !== null &&
+    obj.edgesClear !== false &&
+    confidence >= 0.58 &&
+    (!box || cornersMatchBox(normalizedCorners, box));
+  const isApproximate = !cornersUsable && box !== null;
+  if (isApproximate) normalizedCorners = box;
+
   const wantsDetected =
     rawStatus === 'detected' || (rawStatus === '' && obj.detected === true);
 
@@ -273,6 +371,8 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
         qualityIssues.isTilted
       ),
       corners: normalizedCorners,
+      isApproximate,
+      receiptCount,
       qualityIssues,
       notes,
     };
@@ -288,6 +388,8 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
       qualityIssues.isTilted
     ),
     corners: null,
+    isApproximate: false,
+    receiptCount,
     qualityIssues,
     notes,
   };

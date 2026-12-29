@@ -20,7 +20,7 @@ import {
   type ProofVerificationReport,
   type RawAiProofVerificationInput,
 } from './server/paymentHubHelpers.js';
-import { normalizeAiCornerDetectionResult } from './server/receiptCornerHelper.js';
+import { normalizeAiCornerDetectionResult, RECEIPT_LOCATOR_PROMPT } from './server/receiptCornerHelper.js';
 import {
   classifyReceiptOcrError,
   buildOcrRequestSignature,
@@ -1626,7 +1626,7 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
   const safeMime =
     mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
 
-  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v3__');
+  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v4__');
   const cached = cornerDetectionCoordinator.getCachedResult(signature);
   if (cached) {
     return res.json({
@@ -1647,111 +1647,11 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
 
   try {
     const { promise } = cornerDetectionCoordinator.runSingleFlight(signature, async () => {
-      const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
+      const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-
-      const systemInstruction = `You are a precision Computer Vision document boundary, orientation, and scan-quality detector for NanSplit.
-Your target documents include:
-- Thermal paper receipts (white, off-white, faint print, long narrow strips)
-- Colored/cream/yellow restaurant menus & order sheets with decorative borders, tables, or colorful logos
-- Tilted, skewed, slightly curved/wavy, or shadowed documents over complex/patterned desks, tiles, wood, or fabric
-- Digital screenshots (full-bleed or wrapped in dark/white phone/gallery UI bars)
-
-CRITICAL BOUNDARY RULES:
-1. Locate the EXACT 4 outer physical paper corners (topLeft, topRight, bottomRight, bottomLeft) in normalized coordinates (x in 0.0..1.0 left-to-right, y in 0.0..1.0 top-to-bottom).
-2. Always capture the FULL physical paper sheet including outer decorative frames, header logos, edge columns, totals, and paper margins — NEVER shrink inward onto an inner text box or inner printed border!
-3. If paper has mild curvature or perspective distortion, pick the 4 corner vertices of the tightest enclosing quadrilateral around the physical paper sheet so NO printed border, logo, item text, or price near any edge is ever clipped.
-4. EXCLUDE background desk/table/floor, patterned cloth, dark phone/gallery UI bars, and fingers/hands gripping outside edges.
-5. Determine documentOrientation accurately from where the upright readable top of text is:
-   - "portrait": upright tall document
-   - "landscape": upright wide document
-   - "rotated_90": text rotated 90 degrees clockwise
-   - "rotated_180": document is upside-down
-   - "rotated_270": text rotated 90 degrees counter-clockwise
-   - "skewed": upright document photographed at an oblique angle / diagonal tilt
-6. If the image is already a full-bleed digital e-receipt screenshot filling the canvas with zero external desk/UI bars to crop, set detectionStatus="full_frame_digital", detected=false, and topLeft/topRight/bottomRight/bottomLeft=null.
-7. Only set detectionStatus="uncertain" when document edges are genuinely cut off ambiguously or too blurry to locate 4 corners. If the physical paper is visible (even tilted, shadowed, or gripped by fingers outside text), set detectionStatus="detected" and provide ALL FOUR corners!
-8. NEVER invent or guess covered/occluded text. If fingers/objects cover printed text or prices inside the paper, set hasFingerCoveringText=true and describe which region is covered in Indonesian in occludedTextWarning.`;
-
-      const prompt = `Analyze this receipt or menu image and detect:
-1. The exact 4 outer physical corners of the entire paper document (topLeft, topRight, bottomRight, bottomLeft) in normalized 0.0..1.0 coordinates, excluding background table/desk/UI bars/outer fingers while preserving all decorative borders, logos, and edge text. Whenever detectionStatus is "detected", you MUST provide ALL FOUR non-null corner points: topLeft, topRight, bottomRight, and bottomLeft.
-2. documentOrientation (portrait, landscape, rotated_90, rotated_180, rotated_270, or skewed).
-3. Confidence score (0.0..1.0) and visual qualityIssues (tilt, folds/wrinkles, blur, uneven lighting/shadow, fingers touching edge outside paper, fingers covering text).`;
-
-      const responseSchema = {
-        type: Type.OBJECT,
-        properties: {
-          detectionStatus: {
-            type: Type.STRING,
-            description: 'One of: detected, full_frame_digital, uncertain',
-          },
-          detected: { type: Type.BOOLEAN },
-          confidence: { type: Type.NUMBER, description: '0.0 to 1.0' },
-          documentOrientation: {
-            type: Type.STRING,
-            description: 'One of: portrait, landscape, rotated_90, rotated_180, rotated_270, skewed',
-          },
-          topLeft: {
-            type: Type.OBJECT,
-            nullable: true,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          topRight: {
-            type: Type.OBJECT,
-            nullable: true,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          bottomRight: {
-            type: Type.OBJECT,
-            nullable: true,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          bottomLeft: {
-            type: Type.OBJECT,
-            nullable: true,
-            properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-            required: ['x', 'y'],
-          },
-          qualityIssues: {
-            type: Type.OBJECT,
-            properties: {
-              isTilted: { type: Type.BOOLEAN },
-              isFoldedOrWrinkled: { type: Type.BOOLEAN },
-              isBlurry: { type: Type.BOOLEAN },
-              hasUnevenLightingOrShadow: { type: Type.BOOLEAN },
-              hasFingerOutsideEdge: { type: Type.BOOLEAN },
-              hasFingerCoveringText: { type: Type.BOOLEAN },
-              occludedTextWarning: { type: Type.STRING },
-            },
-            required: [
-              'isTilted',
-              'isFoldedOrWrinkled',
-              'isBlurry',
-              'hasUnevenLightingOrShadow',
-              'hasFingerOutsideEdge',
-              'hasFingerCoveringText',
-            ],
-          },
-          notes: { type: Type.STRING },
-        },
-        required: [
-          'detectionStatus',
-          'detected',
-          'confidence',
-          'documentOrientation',
-          'topLeft',
-          'topRight',
-          'bottomRight',
-          'bottomLeft',
-          'qualityIssues',
-        ],
-      };
 
       // Reserve 20-RPD models (3.6-flash, 3.5-flash, 4-hydrogen) strictly for Receipt OCR;
       // corner detection runs fast on flash-lite and gracefully falls back to local CV contour if busy.
@@ -1761,71 +1661,80 @@ CRITICAL BOUNDARY RULES:
       let usedModel = '';
       let lastCode: ReceiptOcrErrorCode = 'unknown';
 
-      for (const target of models) {
-        if (parsedRaw || routeAbort.signal.aborted) break;
-        const cooldown = cornerDetectionCoordinator.getActiveCooldown(target.name);
-        if (cooldown) {
-          lastCode = cooldown.code;
-          continue;
-        }
-
-        const attemptController = new AbortController();
-        const onOuterAbort = () => attemptController.abort(routeAbort.signal.reason);
-        routeAbort.signal.addEventListener('abort', onOuterAbort, { once: true });
-
-        let timer: any;
-        try {
-          const timeoutMs = Math.min(target.timeoutMs || 12000, 12000);
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              const err = new Error('Corner detection timeout');
-              attemptController.abort(err);
-              reject(err);
-            }, timeoutMs);
-          });
-
-          const callConfig: any = {
-            systemInstruction,
+      const runModel = async (target: (typeof models)[number], signal: AbortSignal) => {
+        const response: any = await ai.models.generateContent({
+          model: target.name,
+          contents: {
+            parts: [{ inlineData: { mimeType: safeMime, data: cleanBase64 } }, { text: RECEIPT_LOCATOR_PROMPT }],
+          },
+          config: {
             responseMimeType: 'application/json',
-            responseSchema,
-            abortSignal: attemptController.signal,
+            maxOutputTokens: 2048,
+            abortSignal: signal,
+            ...(target.thinkingLevel === 'MINIMAL'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+              : {}),
+          },
+        });
+        const parsed = JSON.parse(response?.text?.trim() || 'null');
+        if (!parsed || typeof parsed !== 'object') throw new Error('Empty corner detection answer');
+        return Array.isArray(parsed) ? parsed[0] : parsed;
+      };
+
+      // The second model joins when the first is slow or fails; the first good answer wins
+      const ready = models.filter((m) => {
+        const cooldown = cornerDetectionCoordinator.getActiveCooldown(m.name);
+        if (cooldown) lastCode = cooldown.code;
+        return !cooldown;
+      });
+      if (ready.length > 0 && !routeAbort.signal.aborted) {
+        const race = new AbortController();
+        const stop = () => race.abort(new Error('Corner detection stopped'));
+        routeAbort.signal.addEventListener('abort', stop, { once: true });
+        await new Promise<void>((resolve) => {
+          let running = 0;
+          let next = 0;
+          let hedge: any;
+          const deadline = setTimeout(() => {
+            lastCode = 'timeout';
+            resolve();
+          }, 14000);
+          race.signal.addEventListener('abort', () => resolve(), { once: true });
+          const startNext = () => {
+            clearTimeout(hedge);
+            const target = ready[next++];
+            if (!target || parsedRaw || race.signal.aborted) {
+              if (running === 0) {
+                clearTimeout(deadline);
+                resolve();
+              }
+              return;
+            }
+            running++;
+            if (next < ready.length) hedge = setTimeout(startNext, 4500);
+            runModel(target, race.signal)
+              .then((raw) => {
+                if (parsedRaw) return;
+                parsedRaw = raw;
+                usedModel = target.name;
+                cornerDetectionCoordinator.clearModelCooldown(target.name);
+                clearTimeout(hedge);
+                clearTimeout(deadline);
+                resolve();
+              })
+              .catch((err) => {
+                if (parsedRaw || race.signal.aborted) return;
+                const classified = classifyReceiptOcrError(err);
+                lastCode = classified.code;
+                cornerDetectionCoordinator.recordModelFailure(target.name, classified);
+                running--;
+                startNext();
+              });
           };
-          if (target.thinkingLevel === 'MINIMAL') {
-            callConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-          }
-
-          const response: any = await Promise.race([
-            ai.models.generateContent({
-              model: target.name,
-              contents: {
-                parts: [
-                  { inlineData: { mimeType: safeMime, data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-              config: callConfig,
-            }),
-            timeoutPromise,
-          ]);
-
-          const rawText = response?.text?.trim();
-          if (rawText) {
-            parsedRaw = JSON.parse(rawText);
-            usedModel = target.name;
-            cornerDetectionCoordinator.clearModelCooldown(target.name);
-            break;
-          }
-        } catch (err: any) {
-          const classified = classifyReceiptOcrError(err);
-          lastCode = classified.code;
-          cornerDetectionCoordinator.recordModelFailure(target.name, classified);
-          if (classified.code === 'auth' || routeAbort.signal.aborted) {
-            break;
-          }
-        } finally {
-          clearTimeout(timer);
-          routeAbort.signal.removeEventListener('abort', onOuterAbort);
-        }
+          startNext();
+        });
+        routeAbort.signal.removeEventListener('abort', stop);
+        stop();
       }
 
       if (!parsedRaw) {

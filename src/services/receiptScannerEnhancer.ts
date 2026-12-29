@@ -82,6 +82,12 @@ export interface ReceiptScanDraft {
   aiQualityIssues?: ReceiptQualityIssues;
   lowConfidenceWarning?: string | null;
   sourcePreviewDataUrl: string;
+  /** Tepi struk tidak jelas, jadi potongannya kotak perkiraan AI */
+  isApproximateCrop?: boolean;
+  /** Banyaknya struk di foto menurut AI */
+  receiptCount?: number | null;
+  /** Bagian struk dari foto asli, lebih tajam daripada srcRgba. Hanya untuk potongan otomatis. */
+  detail?: { rgba: Uint8ClampedArray; w: number; h: number; quad: ReceiptQuad };
 }
 
 export interface EnhancementMetrics {
@@ -141,8 +147,10 @@ export function validateReceiptQuad(
   const quadArea = polygonArea(pts);
   const areaRatio = quadArea / totalArea;
 
-  if (areaRatio < 0.12) {
-    return { valid: false, areaRatio, reason: 'Detected region too small (<12%)' };
+  // Contour guesses must be large to be believed. A choice by the AI or the user may be small.
+  const chosen = Boolean(options?.allowFullFrame);
+  if (areaRatio < (chosen ? 0.012 : 0.12)) {
+    return { valid: false, areaRatio, reason: 'Detected region too small' };
   }
   if (!options?.allowFullFrame && areaRatio > 0.965) {
     return { valid: false, areaRatio, reason: 'Receipt already covers full frame' };
@@ -174,7 +182,7 @@ export function validateReceiptQuad(
   const leftH = dist(quad.tl, quad.bl);
   const rightH = dist(quad.tr, quad.br);
 
-  const minSide = Math.min(imgW, imgH) * 0.16;
+  const minSide = Math.min(imgW, imgH) * (chosen ? 0.035 : 0.16);
   if (topW < minSide || botW < minSide || leftH < minSide || rightH < minSide) {
     return { valid: false, areaRatio, reason: 'Quad edge too narrow' };
   }
@@ -2836,6 +2844,28 @@ export function refineAiQuadHybrid(
   return candidate;
 }
 
+/** Tebakan kontur sering kena tulisan di pinggir struk yang panjang, jadi keempat sisinya dilebarkan. */
+function widenContourQuad(q: ReceiptQuad, w: number, h: number): ReceiptQuad {
+  const across = (dist(q.tl, q.tr) + dist(q.bl, q.br)) / 2;
+  const down = (dist(q.tl, q.bl) + dist(q.tr, q.br)) / 2;
+  const pad = Math.min(across, down) * 0.08;
+  // Titik digeser menjauh dari kedua tetangganya
+  const push = (p: Point2D, a: Point2D, b: Point2D): Point2D => {
+    const da = dist(p, a) || 1;
+    const db = dist(p, b) || 1;
+    return {
+      x: clamp(p.x + ((p.x - a.x) / da + (p.x - b.x) / db) * pad, 0, w - 1),
+      y: clamp(p.y + ((p.y - a.y) / da + (p.y - b.y) / db) * pad, 0, h - 1),
+    };
+  };
+  return {
+    tl: push(q.tl, q.tr, q.bl),
+    tr: push(q.tr, q.tl, q.br),
+    br: push(q.br, q.bl, q.tr),
+    bl: push(q.bl, q.br, q.tl),
+  };
+}
+
 /**
  * Pure fusion of server Gemini Vision corner detection + hybrid CV edge refinement + local contour fallback.
  * Keeps AI accuracy priority when confident (>= 0.58), refines borders cleanly onto physical paper edges,
@@ -2874,14 +2904,16 @@ export function fuseAiAndLocalBoundary(params: {
       };
     }
 
-    if (aiResult.detectionStatus === 'detected' && aiResult.corners && aiResult.confidence >= 0.58) {
+    if (aiResult.detectionStatus === 'detected' && aiResult.corners && aiResult.confidence >= (aiResult.isApproximate ? 0.4 : 0.58)) {
       const aiPixelQuad = scaleNormalizedQuadToPixels(aiResult.corners, workW, workH);
       const val = validateReceiptQuad(aiPixelQuad, workW, workH, { allowFullFrame: true });
       if (val.valid) {
-        const refinedRawQuad = srcRgba
+        const refinedRawQuad = srcRgba && !aiResult.isApproximate
           ? refineAiQuadHybrid(aiPixelQuad, srcRgba, workW, workH)
           : aiPixelQuad;
-        const safeQuad = applyFingerSafeOuterMargin(refinedRawQuad, workW, workH, srcRgba);
+        const safeQuad = aiResult.isApproximate
+          ? refinedRawQuad
+          : applyFingerSafeOuterMargin(refinedRawQuad, workW, workH, srcRgba);
         return {
           detectedQuad: safeQuad,
           rawDetectedQuad: refinedRawQuad,
@@ -2909,9 +2941,10 @@ export function fuseAiAndLocalBoundary(params: {
   }
 
   const localThreshold = aiResult?.detectionStatus === 'uncertain' ? 0.72 : 0.55;
-  if (localQuad && localBoundary.confidence >= localThreshold) {
+  // Kalau AI yakin tidak ada struk, bentuk yang ditemukan kontur pasti benda lain
+  if (localQuad && localBoundary.confidence >= localThreshold && aiResult?.receiptCount !== 0) {
     return {
-      detectedQuad: localQuad,
+      detectedQuad: widenContourQuad(localQuad, workW, workH),
       rawDetectedQuad: localRawQuad,
       isAlreadyTightFrame: false,
       detectionConfidence: localBoundary.confidence,
@@ -3010,6 +3043,48 @@ async function requestAiCornerDetection(
 
   clientCornerInFlight.set(key, runPromise);
   return runPromise;
+}
+
+/** Mengambil ulang bagian struk dari foto asli, supaya struk kecil di foto besar tetap tajam. */
+function cropReceiptDetail(
+  drawable: CanvasImageSource,
+  natW: number,
+  natH: number,
+  workW: number,
+  workH: number,
+  quad: ReceiptQuad
+): ReceiptScanDraft['detail'] {
+  const toNatX = natW / workW;
+  const toNatY = natH / workH;
+  const xs = [quad.tl.x, quad.tr.x, quad.br.x, quad.bl.x];
+  const ys = [quad.tl.y, quad.tr.y, quad.br.y, quad.bl.y];
+  const padX = (Math.max(...xs) - Math.min(...xs)) * 0.05 + 4;
+  const padY = (Math.max(...ys) - Math.min(...ys)) * 0.05 + 4;
+  const x0 = Math.max(0, Math.floor((Math.min(...xs) - padX) * toNatX));
+  const y0 = Math.max(0, Math.floor((Math.min(...ys) - padY) * toNatY));
+  const cropW = Math.min(natW, Math.ceil((Math.max(...xs) + padX) * toNatX)) - x0;
+  const cropH = Math.min(natH, Math.ceil((Math.max(...ys) + padY) * toNatY)) - y0;
+  if (cropW < 60 || cropH < 60) return undefined;
+  const scale = Math.min(1, 1600 / Math.max(cropW, cropH), Math.sqrt(1_650_000 / (cropW * cropH)));
+  if (scale * toNatX < 1.2) return undefined; // Tidak lebih tajam daripada yang sudah ada
+  const w = Math.round(cropW * scale);
+  const h = Math.round(cropH * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.drawImage(drawable, x0, y0, cropW, cropH, 0, 0, w, h);
+  const map = (p: Point2D): Point2D => ({
+    x: clamp((p.x * toNatX - x0) * scale, 0, w - 1),
+    y: clamp((p.y * toNatY - y0) * scale, 0, h - 1),
+  });
+  return {
+    rgba: ctx.getImageData(0, 0, w, h).data,
+    w,
+    h,
+    quad: { tl: map(quad.tl), tr: map(quad.tr), br: map(quad.br), bl: map(quad.bl) },
+  };
 }
 
 /**
@@ -3121,6 +3196,9 @@ export async function prepareReceiptScanDraft(
     });
 
     const sourcePreviewDataUrl = srcCanvas.toDataURL('image/jpeg', 0.88);
+    const detail = fused.detectedQuad
+      ? cropReceiptDetail(decoded.drawable, natW, natH, workW, workH, fused.detectedQuad)
+      : undefined;
 
     return {
       workW,
@@ -3139,6 +3217,9 @@ export async function prepareReceiptScanDraft(
       ...(aiResult ? { aiQualityIssues: aiResult.qualityIssues } : {}),
       lowConfidenceWarning: fused.lowConfidenceWarning,
       sourcePreviewDataUrl,
+      isApproximateCrop: fused.detectionSource === 'local_contour' || Boolean(fused.detectedQuad && aiResult?.isApproximate),
+      receiptCount: aiResult?.receiptCount ?? null,
+      ...(detail ? { detail } : {}),
     };
   } finally {
     decoded.cleanup();
@@ -3189,7 +3270,11 @@ export async function renderReceiptScanDraft(
 
   try {
     // Copy draft buffer before transferring so draft.srcRgba stays intact across mode/corner edits
-    const srcCopy = new Uint8ClampedArray(draft.srcRgba);
+    const detail = requestedQuad && requestedQuad === draft.detectedQuad ? draft.detail : undefined;
+    const src = detail
+      ? { rgba: detail.rgba, w: detail.w, h: detail.h, quad: detail.quad }
+      : { rgba: draft.srcRgba, w: draft.workW, h: draft.workH, quad: requestedQuad };
+    const srcCopy = new Uint8ClampedArray(src.rgba);
     let processed = await callImageWorker<{
       ok: boolean;
       buffer?: ArrayBuffer;
@@ -3202,10 +3287,10 @@ export async function renderReceiptScanDraft(
       {
         type: 'process_scan',
         buffer: srcCopy.buffer,
-        workW: draft.workW,
-        workH: draft.workH,
+        workW: src.w,
+        workH: src.h,
         mode,
-        requestedQuad,
+        requestedQuad: src.quad,
         orientation: effectiveOrientation,
       },
       [srcCopy.buffer]
@@ -3229,11 +3314,11 @@ export async function renderReceiptScanDraft(
       usedQuad = processed.usedQuad;
     } else {
       const syncResult = processReceiptScanPixels(
-        draft.srcRgba,
-        draft.workW,
-        draft.workH,
+        src.rgba,
+        src.w,
+        src.h,
         mode,
-        requestedQuad,
+        src.quad,
         effectiveOrientation
       );
       ok = syncResult.ok;
@@ -3244,6 +3329,8 @@ export async function renderReceiptScanDraft(
       wasDeskewed = syncResult.wasDeskewed;
       usedQuad = syncResult.usedQuad;
     }
+
+    if (wasCropped) usedQuad = requestedQuad ?? null;
 
     if (!ok || !outPixels) {
       return {

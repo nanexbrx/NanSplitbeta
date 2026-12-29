@@ -892,6 +892,65 @@ function runScannerQualitySuite() {
     console.log('PASS 16. 0..1000 box coordinate normalization verified');
   }
 
+  // Condition 17: Compact AI answer. Cluttered photo, unclear edges, several receipts or none
+  {
+    const noLocal: BoundaryDetectionOutput = {
+      quad: null,
+      rawQuad: null,
+      isAlreadyTightFrame: false,
+      paperCoverageRatio: 0.3,
+      confidence: 0.2,
+      method: 'none',
+    };
+    const fuse = (aiResult: ReturnType<typeof normalizeAiCornerDetectionResult>) =>
+      fuseAiAndLocalBoundary({
+        aiResult,
+        localQuad: null,
+        localRawQuad: null,
+        localBoundary: noLocal,
+        workW: 1200,
+        workH: 1600,
+      });
+
+    // Small receipt far from the camera (about 4% of the photo) is still cropped
+    const small = normalizeAiCornerDetectionResult({
+      receiptCount: 1,
+      box_2d: [440, 360, 660, 560],
+      corners: [[440, 370], [450, 560], [660, 550], [650, 360]],
+      edgesClear: true,
+      confidence: 0.95,
+      textRotation: 0,
+    });
+    assert.equal(small.isApproximate, false);
+    assert.ok(Math.abs(small.corners!.tl.x - 0.37) < 1e-6 && Math.abs(small.corners!.tl.y - 0.44) < 1e-6);
+    assert.ok(fuse(small).detectedQuad, 'A small receipt must be cropped, not ignored');
+
+    // No corners, corners that are a guess, or corners somewhere else: use the box with a little room
+    const box = [200, 300, 800, 700];
+    for (const answer of [
+      { corners: null, edgesClear: false },
+      { corners: [[210, 310], [205, 690], [790, 695], [795, 305]], edgesClear: false },
+      { corners: [[10, 10], [10, 200], [200, 200], [200, 10]], edgesClear: true },
+    ]) {
+      const approx = normalizeAiCornerDetectionResult({ receiptCount: 2, box_2d: box, confidence: 0.7, ...answer });
+      assert.equal(approx.isApproximate, true);
+      assert.equal(approx.receiptCount, 2);
+      assert.ok(approx.corners!.tl.x < 0.3 && approx.corners!.br.x > 0.7, 'Text at an unclear edge must not be cut');
+      assert.ok(approx.corners!.tl.y < 0.2 && approx.corners!.br.y > 0.8);
+      assert.equal(fuse(approx).detectionSource, 'gemini_vision');
+    }
+
+    const none = normalizeAiCornerDetectionResult({ receiptCount: 0, box_2d: null, corners: null, confidence: 0.9 });
+    assert.equal(none.receiptCount, 0);
+    assert.equal(none.corners, null);
+    assert.equal(fuse(none).detectedQuad, null);
+
+    const covered = normalizeAiCornerDetectionResult({ receiptCount: 1, box_2d: box, confidence: 0.8, coveredText: 'Harga', textRotation: 90 });
+    assert.equal(covered.qualityIssues.hasFingerCoveringText, true);
+    assert.equal(covered.documentOrientation, 'rotated_90');
+    console.log('PASS 17. Cluttered photo, unclear edges, several receipts and no receipt verified');
+  }
+
   console.log('ALL RECEIPT SCANNER QUALITY TESTS PASSED.');
 }
 

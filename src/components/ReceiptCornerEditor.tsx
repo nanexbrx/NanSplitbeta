@@ -1,6 +1,7 @@
 import { playSound } from '../utils/sound';
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw, Maximize2, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
+import { RotateCcw, Maximize2, AlertTriangle, Loader2 } from 'lucide-react';
+import { BottomBar, barPrimaryClass, barSecondaryClass } from './BottomBar';
 import type { ReceiptQuad, Point2D } from '../services/receiptScannerEnhancer';
 import { validateReceiptQuad } from '../services/receiptScannerEnhancer';
 
@@ -95,31 +96,26 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="text-xs font-bold text-ink">
-          Seret 4 sudut biru agar pas mengelilingi kertas struk:
-        </div>
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-center gap-2">
           {hasAutoDetectedQuad && (
             <button
               type="button"
               onClick={() => setQuad(onAutoDetect())}
-              className="px-2.5 py-1 text-xs font-bold bg-raised hover:bg-raised-2 text-ink-soft rounded-lg inline-flex items-center gap-1 cursor-pointer"
+              className="px-4 min-h-11 text-sm font-medium bg-raised hover:bg-raised-2 text-ink rounded-full inline-flex items-center gap-2 cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
-              <span>Auto Deteksi</span>
+              <RotateCcw className="w-4 h-4" />
+              <span>Otomatis</span>
             </button>
           )}
           <button
             type="button"
             disabled={isRendering}
             onClick={onUseFullFrame}
-            className="px-2.5 py-1 text-xs font-bold bg-raised hover:bg-raised-2 text-ink-soft rounded-lg inline-flex items-center gap-1 cursor-pointer"
+            className="px-4 min-h-11 text-sm font-medium bg-raised hover:bg-raised-2 text-ink rounded-full inline-flex items-center gap-2 cursor-pointer"
           >
-            <Maximize2 className="w-3 h-3" />
-            <span>Full Frame</span>
+            <Maximize2 className="w-4 h-4" />
+            <span>Seluruh foto</span>
           </button>
-        </div>
       </div>
 
       {/* Exact aspect-matched canvas wrapper so SVG viewBox maps 1:1 to image pixels */}
@@ -262,29 +258,27 @@ export const ReceiptCornerEditor: React.FC<ReceiptCornerEditorProps> = ({
       {!validation.valid && (
         <div className="p-2.5 rounded-xl bg-danger-soft border border-danger-line text-danger text-xs font-medium flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-danger" />
-          <span>Bentuk 4 sudut tidak valid atau saling menyilang. Geser sudut hingga membentuk segi empat wajar.</span>
+          <span>Titiknya bersilangan atau terlalu rapat. Geser sampai jadi segi empat.</span>
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-raised-2 rounded-xl inline-flex items-center gap-1 cursor-pointer"
-        >
-          <X className="w-3.5 h-3.5" />
-          <span>Batal</span>
-        </button>
-        <button
-          type="button"
-          disabled={!validation.valid || isRendering}
-          onClick={() => onApply(quad)}
-          className="px-4 py-1.5 bg-raised-2 hover:bg-raised-2 disabled:opacity-50 text-ink text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          {isRendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-          <span>Terapkan Sudut</span>
-        </button>
-      </div>
+      <BottomBar>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onCancel} className={barSecondaryClass}>
+            Batal
+          </button>
+          <button
+            id="scan-crop-save"
+            type="button"
+            disabled={!validation.valid || isRendering}
+            onClick={() => onApply(quad)}
+            className={barPrimaryClass}
+          >
+            {isRendering && <Loader2 className="w-5 h-5 animate-spin" />}
+            <span>Simpan</span>
+          </button>
+        </div>
+      </BottomBar>
     </div>
   );
 };
