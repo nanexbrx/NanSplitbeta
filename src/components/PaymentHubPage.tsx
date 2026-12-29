@@ -1853,27 +1853,25 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                                 <span>Ganti Nama</span>
                               </button>
                             </div>
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-h-11 flex items-center text-[clamp(1.75rem,8.5vw,2.25rem)] leading-[1.2] font-semibold tracking-tight">
-                                {isDetailReady || selectedMemberSummary ? (
-                                  formatCurrency(
-                                    isDetailReady ? amountToPay : (selectedMemberSummary?.finalTotal ?? 0),
-                                    hub.currency || 'IDR'
-                                  )
-                                ) : (
-                                  <span className="skeleton skeleton-on-card h-8 w-44 rounded-xl" />
-                                )}
-                              </div>
-                              {isDetailReady && !isSelectedMemberPaid && (
-                                <CopyTextButton
-                                  text={String(Math.round(amountToPay))}
-                                  label="Salin nominal"
-                                  copiedLabel="Tersalin"
-                                  className="min-h-11 px-4 shrink-0 rounded-full bg-white/15 hover:bg-white/25 text-white text-sm font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                                  title="Salin nominal pas"
-                                />
+                            <div className="min-h-11 flex items-center text-[clamp(1.75rem,8.5vw,2.25rem)] leading-[1.2] font-semibold tracking-tight break-all">
+                              {isDetailReady || selectedMemberSummary ? (
+                                formatCurrency(
+                                  isDetailReady ? amountToPay : (selectedMemberSummary?.finalTotal ?? 0),
+                                  hub.currency || 'IDR'
+                                )
+                              ) : (
+                                <span className="skeleton skeleton-on-card h-8 w-44 rounded-xl" />
                               )}
                             </div>
+                            {isDetailReady && !isSelectedMemberPaid && (
+                              <CopyTextButton
+                                text={String(Math.round(amountToPay))}
+                                label="Salin nominal"
+                                copiedLabel="Tersalin"
+                                className="mt-1 min-h-11 px-4 self-start rounded-full bg-white/15 hover:bg-white/25 text-white text-sm font-medium transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                title="Salin nominal pas"
+                              />
+                            )}
                             <div className="mt-1 min-h-6 pr-2 flex items-center gap-2 text-sm text-on-card">
                               {isDetailReady && (
                                 <PaidMark
