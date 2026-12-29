@@ -14,7 +14,7 @@ export const BottomBar: React.FC<{
 );
 
 export const barPrimaryClass =
-  'flex-1 min-h-13 px-4 bg-brand hover:bg-card disabled:opacity-60 text-white text-base font-semibold rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer';
+  'press-squish flex-1 min-h-13 px-4 bg-brand hover:bg-card disabled:opacity-60 text-white text-base font-semibold rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer';
 
 export const barSecondaryClass =
-  'flex-1 min-h-13 px-4 bg-raised hover:bg-raised-2 disabled:opacity-60 text-ink text-base font-medium rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer';
+  'press-squish flex-1 min-h-13 px-4 bg-raised hover:bg-raised-2 disabled:opacity-60 text-ink text-base font-medium rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer';

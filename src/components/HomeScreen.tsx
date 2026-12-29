@@ -9,7 +9,7 @@ import { DeleteBillSheet } from './DeleteBillSheet';
 import { GoogleIcon } from './GoogleIcon';
 import { SnapRow } from './SnapRow';
 import { PerfProfiler } from '../utils/perfInstrumentation';
-import { NoResults, SearchField } from './SearchList';
+import { ExpandingSearch, NoResults } from './SearchList';
 import { SEARCH_FROM, billMatchHint, billSearchText, useSearch } from '../utils/search';
 
 interface HomeScreenProps {
@@ -110,7 +110,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
       )}
 
       {sessions.length >= SEARCH_FROM && (
-        <SearchField value={query} onChange={setQuery} label="Cari tagihan, orang, atau menu" count={found.length} />
+        <ExpandingSearch value={query} onChange={setQuery} label="Cari tagihan, orang, atau menu" count={found.length} />
       )}
 
       {searching ? (

@@ -59,7 +59,7 @@ import {
   triggerPngBlobDownload,
   type QrisShareFileResult,
 } from '../utils/qrisShare';
-import { Collapsible, IconSwap } from './MotionKit';
+import { Collapsible, IconSwap, Odometer, RingCheck, TextMorph } from './MotionKit';
 import { formatDateId } from '../utils/date';
 import { BlurredProofThumbnailButton } from './BlurredProofThumbnailButton';
 import { HubReceiptGallery } from './HubReceiptGallery';
@@ -301,6 +301,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
   useErrorSound(actionError);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
+  // Memicu animasi centang melengkung (arc) saat tagihan ditandai lunas
+  const [paidBurst, setPaidBurst] = useState(0);
   const [expandedReportIds, setExpandedReportIds] = useState<Record<string, boolean>>({});
   const [expandedOcrIds, setExpandedOcrIds] = useState<Record<string, boolean>>({});
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
@@ -818,6 +820,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           ? 'Sudah ditandai lunas.'
           : 'Dikembalikan jadi belum bayar.'
       );
+      if (nextStatus === 'manually_paid') setPaidBurst((n) => n + 1);
     } catch (err: any) {
       setActionError(err?.message || 'Gagal memperbarui status pembayaran anggota.');
     } finally {
@@ -852,6 +855,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
         onHubUpdated(updatedHub);
         playSound(paidSound(updatedHub));
         showSuccess(`Bukti ${proof.memberName} disetujui & status tagihan ditandai LUNAS.`);
+        setPaidBurst((n) => n + 1);
       } else {
         if (decision === 'rejected') playSound('rejected');
         showSuccess(
@@ -1481,6 +1485,16 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
 
   return (
     <div className="space-y-5">
+      {paidBurst > 0 && (
+        <span
+          key={paidBurst}
+          aria-hidden="true"
+          className="arc-fly fixed left-1/2 bottom-28 z-50 -ml-5 text-success-strong"
+          style={{ ['--arc-x' as string]: '0px', ['--arc-y' as string]: '-40vh' }}
+        >
+          <CheckCircle2 className="w-10 h-10" />
+        </span>
+      )}
       {/* A. Ringkasan (MODE PAYER) */}
       <section className="space-y-4">
         <div>
@@ -1502,7 +1516,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             )}
           </div>
           <div className="text-[clamp(1.875rem,10.5vw,2.75rem)] leading-[1.2] font-semibold tracking-tight tabular-nums">
-            {formatCurrency(metrics.paidSum, currency)}
+            <Odometer text={formatCurrency(metrics.paidSum, currency)} />
           </div>
           <div className="text-sm text-on-card tabular-nums">dari {formatCurrency(metrics.totalBill, currency)}</div>
           <div className="mt-5 h-2 rounded-full bg-white/20 overflow-hidden" aria-hidden="true">
@@ -1513,7 +1527,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
           </div>
           <div className="mt-3 flex items-center justify-between gap-3 flex-wrap text-sm text-on-card tabular-nums">
             <span>
-              {metrics.paidCount} dari {metrics.totalCount} orang lunas
+              <TextMorph morphKey={metrics.paidCount}>{metrics.paidCount}</TextMorph> dari {metrics.totalCount} orang lunas
             </span>
             {metrics.unpaidSum > 0 && <span>Kurang {formatCurrency(metrics.unpaidSum, currency)}</span>}
           </div>
@@ -1622,8 +1636,8 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               Tidak ada nama di sini.
             </div>
           ) : (
-            <div className="divide-y divide-line border border-line rounded-2xl overflow-hidden">
-              {shown.map((m) => {
+            <div className="stagger divide-y divide-line border border-line rounded-2xl overflow-hidden">
+              {shown.map((m, mi) => {
                 const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                 const memberProofs = proofsByMember.get(m.memberId) || [];
                 const latestProof = memberProofs[0] || null;
@@ -1658,7 +1672,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         : 'bg-danger-soft text-danger border border-danger-line';
 
                 return (
-                  <div key={m.memberId} className="bg-surface">
+                  <div key={m.memberId} className="bg-surface" style={{ ['--i' as string]: mi }}>
                     <div
                       role="button"
                       tabIndex={0}
@@ -1694,6 +1708,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
+                            {isPaid && <RingCheck checked className="w-5 h-5 shrink-0" title="Lunas" />}
                             <span className="font-semibold text-ink text-sm truncate">
                               {m.name}
                             </span>

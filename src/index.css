@@ -819,3 +819,131 @@ input[type="radio"] {
   flex-shrink: 0;
   accent-color: var(--color-brand);
 }
+
+/* ===== Gerak tambahan (squash/stretch, stagger, genie, arc, text morph, odometer, ring) ===== */
+
+/* Squash & stretch saat ditekan */
+.press-squish {
+  transition: transform 130ms var(--ease-out);
+}
+.press-squish:active {
+  transform: scale(0.96);
+}
+
+/* Masuk berurutan (stagger): tiap anak set style --i */
+.stagger > * {
+  animation: rise-in 320ms var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+
+/* Genie: muncul mengembang dari satu titik */
+.genie {
+  animation: genie-in 300ms var(--ease-move) backwards;
+  transform-origin: var(--genie-origin, bottom center);
+}
+@keyframes genie-in {
+  from {
+    opacity: 0;
+    transform: scale(0.55) translateY(10px);
+  }
+}
+
+/* Text morph: nilai baru masuk dengan blur naik */
+.text-morph {
+  display: inline-block;
+  animation: text-morph-in 340ms var(--ease-out);
+}
+@keyframes text-morph-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(5px);
+  }
+}
+
+/* Arc: terbang menyusuri lintasan melengkung lalu memudar */
+.arc-fly {
+  animation: arc-fly 620ms var(--ease-out) forwards;
+  pointer-events: none;
+}
+@keyframes arc-fly {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(calc(var(--arc-x) * 0.5), calc(var(--arc-y) - 54px)) scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--arc-x), var(--arc-y)) scale(0.35);
+  }
+}
+
+/* Odometer: kolom angka yang bergeser */
+.odo {
+  display: inline-flex;
+  overflow: hidden;
+  line-height: 1;
+}
+.odo-col {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+  vertical-align: top;
+}
+.odo-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 560ms var(--ease-move);
+}
+.odo-strip > span {
+  height: 1em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Ring menjadi centang */
+.ringcheck circle {
+  transition:
+    stroke-dashoffset 360ms var(--ease-out),
+    fill 260ms var(--ease-out);
+}
+.ringcheck path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 300ms var(--ease-out) 140ms;
+}
+.ringcheck[data-checked='true'] path {
+  stroke-dashoffset: 0;
+}
+
+/* Icon jadi search bar: lebar memanjang */
+.search-grow {
+  transition:
+    width 300ms var(--ease-move),
+    background-color 200ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stagger > *,
+  .genie,
+  .text-morph {
+    animation-duration: 1ms;
+    animation-delay: 0ms;
+  }
+  .press-squish:active {
+    transform: none;
+  }
+  .odo-strip,
+  .ringcheck circle,
+  .ringcheck path,
+  .search-grow {
+    transition-duration: 1ms;
+  }
+  .arc-fly {
+    display: none;
+  }
+}

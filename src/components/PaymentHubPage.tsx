@@ -31,7 +31,7 @@ import {
 import { Logo } from './Logo';
 import { Sheet } from './Sheet';
 import { BottomNav, type BottomNavItem } from './BottomNav';
-import { Collapsible, IconSwap, Morph } from './MotionKit';
+import { Collapsible, IconSwap, Morph, Odometer, TextMorph } from './MotionKit';
 import { PaidMark } from './PaidMark';
 import { HubSkeleton } from './HubSkeleton';
 import { barPrimaryClass, barSecondaryClass } from './BottomBar';
@@ -1741,14 +1741,15 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
 
                       <SearchList<(typeof safeMembersSummary)[number]> items={safeMembersSummary} idOf={(m) => m.memberId} textOf={(m) => m.name} label="Cari namamu">
                       {(shown) => (
-                      <div className="rounded-3xl bg-surface border border-line divide-y divide-line overflow-hidden">
-                        {shown.map((m) => {
+                      <div className="stagger rounded-3xl bg-surface border border-line divide-y divide-line overflow-hidden">
+                        {shown.map((m, mi) => {
                           const isPaid = m.paymentStatus === 'manually_paid' || Boolean(m.isPayer);
                           return (
                             <Morph key={m.memberId} name={`tagihan-${m.memberId}`} default="none" share="card-morph">
                             <button
                               type="button"
                               onClick={() => handleToggleMemberSelection(m.memberId)}
+                              style={{ ['--i' as string]: mi }}
                               className="w-full min-h-16 px-4 py-3 text-left hover:bg-raised transition-colors flex items-center gap-3 cursor-pointer"
                             >
                               <span
@@ -1793,7 +1794,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                       onResetAction={() => setDetailRetryNonce((n) => n + 1)}
                     >
                       <Morph name={`tagihan-${selectedMemberId}`} default="none" share="card-morph">
-                      <section className="bg-card text-white rounded-3xl pl-5 pr-3 pt-2 pb-4">
+                      <section className="genie bg-card text-white rounded-3xl pl-5 pr-3 pt-2 pb-4">
                         {!isDetailPending && !isDetailReady ? (
                           <div className="space-y-3">
                             <div className="flex items-center justify-between gap-2">
@@ -1855,10 +1856,12 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                             </div>
                             <div className="min-h-11 flex items-center text-[clamp(1.75rem,8.5vw,2.25rem)] leading-[1.2] font-semibold tracking-tight break-all">
                               {isDetailReady || selectedMemberSummary ? (
-                                formatCurrency(
-                                  isDetailReady ? amountToPay : (selectedMemberSummary?.finalTotal ?? 0),
-                                  hub.currency || 'IDR'
-                                )
+                                <Odometer
+                                  text={formatCurrency(
+                                    isDetailReady ? amountToPay : (selectedMemberSummary?.finalTotal ?? 0),
+                                    hub.currency || 'IDR'
+                                  )}
+                                />
                               ) : (
                                 <span className="skeleton skeleton-on-card h-8 w-44 rounded-xl" />
                               )}
@@ -1883,7 +1886,7 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                               <span
                                 key={`${isDetailPending}-${isSelectedMemberPaid}-${isAiCurrentlyActive}-${ownSubmittedProofForSelected?.status ?? 'none'}`}
                                 role="status"
-                                className="rise-in"
+                                className="text-morph"
                               >
                                 {isDetailPending
                                   ? 'Menyiapkan rincian...'
@@ -2042,19 +2045,21 @@ export const PaymentHubPage: React.FC<PaymentHubPageProps> = ({
                           <button
                             type="button"
                             onClick={() => goToTab('accounts')}
-                            className="w-full bg-surface border border-line rounded-3xl px-5 py-4 flex items-center gap-3 text-left cursor-pointer hover:bg-raised transition-colors"
+                            className="press-squish w-full bg-brand-soft border border-brand-line rounded-3xl px-4 py-4 flex items-center gap-3 text-left cursor-pointer hover:bg-brand-soft transition-colors"
                           >
-                            <WalletCards className="w-5 h-5 text-brand-ink shrink-0" />
+                            <span className="w-11 h-11 rounded-full bg-brand text-white flex items-center justify-center shrink-0">
+                              <WalletCards className="w-5 h-5" />
+                            </span>
                             <span className="flex-1 min-w-0">
-                              <span className="block text-base font-semibold text-ink">Atau transfer ke rekening</span>
-                              <span className="block text-sm text-muted truncate">
+                              <span className="block text-base font-semibold text-brand-ink">Atau transfer ke rekening</span>
+                              <span className="block text-sm text-brand-ink/75 truncate">
                                 {[
                                   ...safeBankAccounts.map((b) => b.bankName),
                                   ...safeEWallets.map((w) => w.walletType),
                                 ].join(' · ')}
                               </span>
                             </span>
-                            <ChevronRight className="w-5 h-5 text-muted shrink-0" />
+                            <ChevronRight className="w-5 h-5 text-brand-ink shrink-0" />
                           </button>
                         )}
                         {showPayBar && !hasActiveQris && (

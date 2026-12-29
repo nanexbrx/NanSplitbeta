@@ -3,6 +3,7 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { Member } from '../types';
 import { avatarColor } from '../utils/avatarColor';
 import { formatCurrency } from '../utils/currency';
+import { Odometer } from './MotionKit';
 
 const MAX_SEGMENTS = 12;
 
@@ -60,7 +61,7 @@ export const BillCard: React.FC<BillCardProps> = ({
         <span>{allPaid ? 'Semua sudah lunas' : waitingForPeople ? 'Belum pilih orang' : 'Belum terkumpul'}</span>
       </span>
       <span className="block text-[clamp(1.75rem,9vw,2.5rem)] leading-[1.2] font-semibold tracking-tight">
-        {formatCurrency(allPaid || waitingForPeople ? total : remaining, currency)}
+        <Odometer text={formatCurrency(allPaid || waitingForPeople ? total : remaining, currency)} />
       </span>
 
       {memberCount > 0 && (

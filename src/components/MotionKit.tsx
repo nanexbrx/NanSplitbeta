@@ -49,3 +49,79 @@ export const Collapsible: React.FC<{ open: boolean; children: React.ReactNode }>
     </div>
   );
 };
+
+/** Angka berjalan (odometer): tiap digit bergeser ke nilai barunya saat berubah. */
+export const Odometer: React.FC<{ text: string; className?: string }> = ({ text, className }) => {
+  const prefersReduced =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (prefersReduced) return <span className={className}>{text}</span>;
+  return (
+    <span className={`odo ${className || ''}`} aria-label={text} role="text">
+      {text.split('').map((ch, i) =>
+        /[0-9]/.test(ch) ? (
+          <span key={i} className="odo-col" aria-hidden="true">
+            <span className="odo-strip" style={{ transform: `translateY(-${Number(ch)}em)` }}>
+              {Array.from({ length: 10 }, (_, d) => (
+                <span key={d}>{d}</span>
+              ))}
+            </span>
+          </span>
+        ) : (
+          <span key={i} aria-hidden="true">
+            {ch === ' ' ? '\u00A0' : ch}
+          </span>
+        )
+      )}
+    </span>
+  );
+};
+
+/** Teks yang berganti dengan transisi blur naik. */
+export const TextMorph: React.FC<{ children: React.ReactNode; morphKey: string | number; className?: string }> = ({
+  children,
+  morphKey,
+  className,
+}) => (
+  <span key={morphKey} className={`text-morph ${className || ''}`}>
+    {children}
+  </span>
+);
+
+/** Lingkaran yang menjadi centang saat `checked`. */
+export const RingCheck: React.FC<{ checked: boolean; className?: string; title?: string }> = ({
+  checked,
+  className,
+  title,
+}) => {
+  const c = 2 * Math.PI * 10;
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`ringcheck ${className || ''}`}
+      data-checked={checked}
+      role="img"
+      aria-label={title}
+      fill="none"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="10"
+        strokeWidth="2.5"
+        className={checked ? 'stroke-success-strong' : 'stroke-line'}
+        fill={checked ? 'var(--color-success-strong)' : 'transparent'}
+        strokeDasharray={c}
+        strokeDashoffset={checked ? 0 : c * 0.0001}
+      />
+      <path
+        d="M7.5 12.5l3 3 6-6.5"
+        stroke="#fff"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+};
