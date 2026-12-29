@@ -1135,7 +1135,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                   </span>
                 </span>
                 <span className="text-xs font-semibold text-ink-soft tabular-nums">
-                  Skor Risiko: {report.riskScore}% · OCR: {report.confidenceScore}%
+                  Kecocokan {report.confidenceScore}%
                 </span>
               </div>
 
@@ -1273,7 +1273,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       className="px-2.5 py-1.5 bg-surface rounded-lg text-xs font-semibold text-ink-soft inline-flex items-center gap-1 cursor-pointer"
                     >
                       <FileText className="w-3 h-3" />
-                      <span>{ocrExpanded ? 'Sembunyikan Teks OCR' : 'Lihat Teks OCR'}</span>
+                      <span>{ocrExpanded ? 'Sembunyikan teks bukti' : 'Lihat teks bukti'}</span>
                     </button>
                   )}
                   {report.analysisHistory && report.analysisHistory.length > 0 && (
@@ -1429,52 +1429,50 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
             className="w-full min-h-11 bg-raised border border-line rounded-xl px-3 py-2 text-xs text-ink focus:outline-hidden focus:ring-2 focus:ring-brand focus:border-brand"
           />
 
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="space-y-2">
+            {!isMemberPayer && !isMemberPaid && (
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => handleReviewProof(proof, 'approved', true)}
+                className="w-full min-h-12 px-4 rounded-full text-sm font-semibold bg-success-strong hover:bg-success-strong text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {busyKey === `rev_${proof.proofId}_approved_lunas` ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>Setujui, tandai lunas</span>
+              </button>
+            )}
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={Boolean(busyKey)}
                 onClick={() => handleReviewProof(proof, 'approved', false)}
-                className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                className={`flex-1 min-h-11 px-3 rounded-full text-xs font-semibold border inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                   proof.status === 'approved'
                     ? 'bg-success-soft text-success border-success-line'
                     : 'bg-surface hover:bg-success-soft text-success border-success-line'
                 }`}
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{proof.status === 'approved' ? 'Bukti disetujui' : 'Setujui'}</span>
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{proof.status === 'approved' ? 'Bukti disetujui' : 'Setujui saja'}</span>
               </button>
-
-              {!isMemberPayer && !isMemberPaid && (
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => handleReviewProof(proof, 'approved', true)}
-                  className="min-h-11 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-success-strong hover:bg-success-strong text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {busyKey === `rev_${proof.proofId}_approved_lunas` ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Check className="w-3.5 h-3.5" />
-                  )}
-                  <span>Setujui, tandai lunas</span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => handleReviewProof(proof, 'rejected', false)}
+                className={`flex-1 min-h-11 px-3 rounded-full text-xs font-semibold border inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  proof.status === 'rejected'
+                    ? 'bg-danger-strong text-white border-danger-line'
+                    : 'bg-danger-soft hover:bg-danger-soft text-danger border-danger-line'
+                }`}
+              >
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{proof.status === 'rejected' ? 'Ditolak' : 'Tolak'}</span>
+              </button>
             </div>
-
-            <button
-              type="button"
-              disabled={Boolean(busyKey)}
-              onClick={() => handleReviewProof(proof, 'rejected', false)}
-              className={`min-h-11 px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
-                proof.status === 'rejected'
-                  ? 'bg-danger-strong text-white border-danger-line'
-                  : 'bg-danger-soft hover:bg-danger-soft text-danger border-danger-line'
-              }`}
-            >
-              <XCircle className="w-3.5 h-3.5" />
-              <span>{proof.status === 'rejected' ? 'Ditolak' : 'Tolak'}</span>
-            </button>
           </div>
         </div>
       </article>
@@ -1588,7 +1586,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-1 bg-raised p-1 rounded-xl text-xs font-semibold overflow-x-auto max-w-full">
+            <div className="flex flex-wrap items-center gap-1 bg-raised p-1 rounded-xl text-xs font-semibold max-w-full">
               {(
                 [
                   ['all', `Semua (${metrics.totalCount})`],
@@ -1726,7 +1724,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 ml-auto">
-                        {!m.isPayer && (
+                        {!m.isPayer && !isExpanded && (
                           <button
                             type="button"
                             disabled={isBusyMember}
@@ -1767,7 +1765,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                           <div className="text-xs font-semibold text-brand-ink">
                             Detail Pembayaran · {m.name}
                           </div>
-                          {!m.isPayer && (
+                          {!m.isPayer && (isPaid || effectiveProofStatus !== 'pending_review') && (
                             <button
                               type="button"
                               disabled={isBusyMember}
@@ -1985,7 +1983,7 @@ export const PayerPaymentDashboard: React.FC<PayerPaymentDashboardProps> = ({
                 Cek fotonya, lalu setujui atau tolak.
               </p>
             </div>
-            <div className="flex items-center gap-1 bg-raised p-1 rounded-xl text-xs font-semibold overflow-x-auto max-w-full">
+            <div className="flex flex-wrap items-center gap-1 bg-raised p-1 rounded-xl text-xs font-semibold max-w-full">
               {(
                 [
                   ['all', `Semua (${proofCounts.total})`],
