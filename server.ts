@@ -1626,7 +1626,7 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
   const safeMime =
     mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
 
-  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v4__');
+  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v5__');
   const cached = cornerDetectionCoordinator.getCachedResult(signature);
   if (cached) {
     return res.json({

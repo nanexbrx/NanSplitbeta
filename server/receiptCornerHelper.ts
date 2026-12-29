@@ -49,14 +49,13 @@ export interface AiReceiptCornerDetectionResult {
 export const RECEIPT_LOCATOR_PROMPT = `Locate ONE purchase receipt (or handwritten bill / order sheet) in this photo.
 The photo may be cluttered: plates, phones, hands, bags, menus, cards, other papers. Ignore all of them.
 A receipt lists bought items with prices and usually a total. If there are several receipts, pick the most complete and readable one, preferring the largest.
-All coordinates are integers 0-1000 relative to the full image.
 
 Return ONLY this JSON:
-{"receiptCount":1,"box_2d":[ymin,xmin,ymax,xmax],"corners":[[y,x],[y,x],[y,x],[y,x]],"edgesClear":true,"confidence":0.95,"screenshot":false,"textRotation":0,"coveredText":""}
+{"receiptCount":1,"box_2d":[ymin,xmin,ymax,xmax],"topLeft":{"x":0.0,"y":0.0},"topRight":{"x":0.0,"y":0.0},"bottomRight":{"x":0.0,"y":0.0},"bottomLeft":{"x":0.0,"y":0.0},"edgesClear":true,"confidence":0.95,"screenshot":false,"textRotation":0,"coveredText":""}
 
-- receiptCount: number of separate receipts visible. 0 when there is none; then box_2d and corners are null.
-- box_2d: tight box around the whole chosen receipt. Always give it when there is a receipt, even if edges are folded, blurry, cut off, covered or the same color as the table. Include every line of printed text.
-- corners: the 4 outer paper corners in clockwise order. Never the corners of a printed frame inside the paper. Use null when you cannot see where the paper ends.
+- receiptCount: number of separate receipts visible. 0 when there is none; then box_2d and all corners are null.
+- box_2d: integers 0-1000. Tight box around the whole chosen receipt. Always give it when there is a receipt, even if edges are folded, blurry, cut off, covered or the same color as the table. Include every line of printed text.
+- topLeft, topRight, bottomRight, bottomLeft: the exact 4 outer physical corners of the paper, x from left and y from top, decimals 0.0-1.0. On tilted paper each corner lies on a different side of box_2d. Never the corners of box_2d itself or of a printed frame inside the paper. Use null when you cannot see where the paper ends.
 - edgesClear: false when any corner is a guess.
 - confidence: 0-1, how sure you are that this is the receipt and that no printed text is left out.
 - screenshot: true only for a digital receipt that already fills the whole image.
@@ -66,19 +65,12 @@ Return ONLY this JSON:
 /** Turns the compact answer of RECEIPT_LOCATOR_PROMPT into the field names used below */
 function expandCompactAnswer(obj: Record<string, any>): Record<string, any> {
   if (!('box_2d' in obj) && !('receiptCount' in obj)) return obj;
-  const corners = Array.isArray(obj.corners) && obj.corners.length === 4 ? obj.corners : [];
-  const point = (i: number) =>
-    Array.isArray(corners[i]) ? { y: Number(corners[i][0]) / 1000, x: Number(corners[i][1]) / 1000 } : null;
   const coveredText = typeof obj.coveredText === 'string' ? obj.coveredText.trim() : '';
   const rotation = Number(obj.textRotation) || 0;
   return {
     ...obj,
     detectionStatus: obj.screenshot === true ? 'full_frame_digital' : obj.receiptCount === 0 ? 'uncertain' : 'detected',
     documentOrientation: [90, 180, 270].includes(rotation) ? `rotated_${rotation}` : undefined,
-    topLeft: point(0),
-    topRight: point(1),
-    bottomRight: point(2),
-    bottomLeft: point(3),
     qualityIssues: { hasFingerCoveringText: coveredText.length > 0, occludedTextWarning: coveredText },
   };
 }
@@ -103,6 +95,16 @@ function parseBox2d(raw: unknown): NormalizedReceiptQuad | null {
   };
 }
 
+/**
+ * Paper seen from an angle keeps opposite sides close in length. When they differ a lot, a corner is
+ * misplaced and the crop would cut off text.
+ */
+function looksLikePaper(q: NormalizedReceiptQuad): boolean {
+  const side = (a: NormalizedPoint2D, b: NormalizedPoint2D) => Math.hypot(a.x - b.x, a.y - b.y);
+  const similar = (a: number, b: number) => Math.min(a, b) / Math.max(a, b) >= 0.62;
+  return similar(side(q.tl, q.tr), side(q.bl, q.br)) && similar(side(q.tl, q.bl), side(q.tr, q.br));
+}
+
 /** The corners must describe the same thing as the box. If not, one of them is wrong. */
 function cornersMatchBox(q: NormalizedReceiptQuad, box: NormalizedReceiptQuad): boolean {
   const xs = [q.tl.x, q.tr.x, q.br.x, q.bl.x];
@@ -115,7 +117,7 @@ function cornersMatchBox(q: NormalizedReceiptQuad, box: NormalizedReceiptQuad): 
     Math.max(0, Math.min(r, box.tr.x) - Math.max(l, box.tl.x)) *
     Math.max(0, Math.min(b, box.bl.y) - Math.max(t, box.tl.y));
   const union = (r - l) * (b - t) + (box.tr.x - box.tl.x) * (box.bl.y - box.tl.y) - overlap;
-  return union > 0 && overlap / union >= 0.6;
+  return union > 0 && overlap / union >= 0.75;
 }
 
 /** A narrow receipt photographed from far away is still a receipt */
@@ -353,7 +355,7 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
     normalizedCorners !== null &&
     obj.edgesClear !== false &&
     confidence >= 0.58 &&
-    (!box || cornersMatchBox(normalizedCorners, box));
+    (!box || (looksLikePaper(normalizedCorners) && cornersMatchBox(normalizedCorners, box)));
   const isApproximate = !cornersUsable && box !== null;
   if (isApproximate) normalizedCorners = box;
 

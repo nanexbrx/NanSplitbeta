@@ -972,11 +972,11 @@ export const StorageService = {
       const known = new Set(own.map(key));
       return guest.filter((x) => !known.has(key(x)));
     };
-    const banks = missing(this.getBankAccounts(), this.getBankAccountsForIdentity(null), (x) => x.id);
+    const banks = missing<BankAccount>(this.getBankAccounts(), this.getBankAccountsForIdentity(null), (x) => x.id);
     if (banks.length > 0) this.saveBankAccounts([...this.getBankAccounts(), ...banks]);
-    const wallets = missing(this.getEWallets(), this.getEWalletsForIdentity(null), (x) => x.id);
+    const wallets = missing<EWalletAccount>(this.getEWallets(), this.getEWalletsForIdentity(null), (x) => x.id);
     if (wallets.length > 0) this.saveEWallets([...this.getEWallets(), ...wallets]);
-    const qris = missing(this.getQrisAccounts(), this.getQrisAccountsForIdentity(null), (x) => x.payload);
+    const qris = missing<SavedQrisAccount>(this.getQrisAccounts(), this.getQrisAccountsForIdentity(null), (x) => x.payload);
     qris.forEach((q) => this.addQrisAccount({ ...q, isDefault: undefined }));
     for (const key of [
       BASE_KEYS.BANK_ACCOUNTS,

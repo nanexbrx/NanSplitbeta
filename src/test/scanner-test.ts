@@ -912,11 +912,19 @@ function runScannerQualitySuite() {
         workH: 1600,
       });
 
+    type XY = [number, number];
+    const at = (tl: XY, tr: XY, br: XY, bl: XY) => ({
+      topLeft: { x: tl[0], y: tl[1] },
+      topRight: { x: tr[0], y: tr[1] },
+      bottomRight: { x: br[0], y: br[1] },
+      bottomLeft: { x: bl[0], y: bl[1] },
+    });
+
     // Small receipt far from the camera (about 4% of the photo) is still cropped
     const small = normalizeAiCornerDetectionResult({
       receiptCount: 1,
       box_2d: [440, 360, 660, 560],
-      corners: [[440, 370], [450, 560], [660, 550], [650, 360]],
+      ...at([0.37, 0.44], [0.56, 0.45], [0.55, 0.66], [0.36, 0.65]),
       edgesClear: true,
       confidence: 0.95,
       textRotation: 0,
@@ -928,9 +936,11 @@ function runScannerQualitySuite() {
     // No corners, corners that are a guess, or corners somewhere else: use the box with a little room
     const box = [200, 300, 800, 700];
     for (const answer of [
-      { corners: null, edgesClear: false },
-      { corners: [[210, 310], [205, 690], [790, 695], [795, 305]], edgesClear: false },
-      { corners: [[10, 10], [10, 200], [200, 200], [200, 10]], edgesClear: true },
+      { topLeft: null, topRight: null, bottomRight: null, bottomLeft: null, edgesClear: false },
+      { ...at([0.31, 0.21], [0.69, 0.205], [0.695, 0.79], [0.305, 0.795]), edgesClear: false },
+      { ...at([0.01, 0.01], [0.2, 0.01], [0.2, 0.2], [0.01, 0.2]), edgesClear: true },
+      // Real wrong answer: one side twice as long as the other, which cut off prices
+      { ...at([0.3, 0.34], [0.47, 0.2], [0.7, 0.4], [0.62, 0.8]), edgesClear: true },
     ]) {
       const approx = normalizeAiCornerDetectionResult({ receiptCount: 2, box_2d: box, confidence: 0.7, ...answer });
       assert.equal(approx.isApproximate, true);
@@ -940,7 +950,7 @@ function runScannerQualitySuite() {
       assert.equal(fuse(approx).detectionSource, 'gemini_vision');
     }
 
-    const none = normalizeAiCornerDetectionResult({ receiptCount: 0, box_2d: null, corners: null, confidence: 0.9 });
+    const none = normalizeAiCornerDetectionResult({ receiptCount: 0, box_2d: null, confidence: 0.9 });
     assert.equal(none.receiptCount, 0);
     assert.equal(none.corners, null);
     assert.equal(fuse(none).detectedQuad, null);
