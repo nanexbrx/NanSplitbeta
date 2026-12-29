@@ -363,10 +363,11 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           </div>
           <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name}>
           {(shown) => (
-          <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
-            {shown.map((member) => (
+          <div className="stagger bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
+            {shown.map((member, i) => (
               <SwipeMemberRow
                 key={member.id}
+                index={i}
                 name={member.name}
                 color={member.color}
                 isPayer={member.id === payerMemberId}

@@ -3,14 +3,17 @@ import { Crown, MoreHorizontal, Trash2 } from 'lucide-react';
 import { avatarColor } from '../utils/avatarColor';
 import { playSound } from '../utils/sound';
 
-/** Jarak geser untuk memicu aksi */
-const COMMIT = 92;
-/** Lebih dari batas ini, geseran jadi berat supaya tidak lepas terlalu jauh */
-const MAX = 150;
+/** Lebar panel aksi yang terbuka */
+const PANEL = 116;
+/** Geser sejauh ini untuk membuka panel */
+const OPEN_AT = 46;
+/** Lebih dari ini, geseran jadi berat */
+const MAX = PANEL + 28;
 
 /**
- * Baris anggota yang bisa digeser: ke kanan untuk menjadikannya penalang (Nalangin),
- * ke kiri untuk menghapus. Ketukan biasa membuka menu edit.
+ * Baris anggota yang bisa digeser untuk MEMUNCULKAN tombol aksi, bukan langsung melakukannya.
+ * Geser ke kanan membuka tombol "Nalangin" (jadikan penalang), geser ke kiri membuka tombol
+ * "Hapus". Aksi baru berjalan setelah tombolnya ditap. Ketukan biasa membuka menu edit.
  */
 export const SwipeMemberRow: React.FC<{
   name: string;
@@ -20,96 +23,99 @@ export const SwipeMemberRow: React.FC<{
   onOpen: () => void;
   onDelete: () => void;
   onSetPayer: () => void;
-}> = ({ name, color, isPayer, itemCount, onOpen, onDelete, onSetPayer }) => {
+  index?: number;
+}> = ({ name, color, isPayer, itemCount, onOpen, onDelete, onSetPayer, index = 0 }) => {
   const [dx, setDx] = useState(0);
-  const [snapping, setSnapping] = useState(false);
+  const [open, setOpen] = useState<'none' | 'left' | 'right'>('none');
+  const [snapping, setSnapping] = useState(true);
   const [removing, setRemoving] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number; lock: null | 'h' | 'v'; moved: boolean; buzzed: boolean }>({
-    x: 0,
-    y: 0,
-    lock: null,
-    moved: false,
-    buzzed: false,
+  const drag = useRef<{ x: number; y: number; start: number; lock: null | 'h' | 'v'; moved: boolean }>({
+    x: 0, y: 0, start: 0, lock: null, moved: false,
   });
 
-  // Geseran ke kanan (dx > 0) hanya untuk anggota yang belum menalangi
+  // Hanya anggota yang belum menalangi bisa dibuka ke kanan (Nalangin)
   const canPay = !isPayer;
 
-  const resist = (raw: number): number => {
-    const clampedDir = raw > 0 && !canPay ? Math.min(raw, COMMIT * 0.5) : raw;
-    const sign = Math.sign(clampedDir);
-    const abs = Math.abs(clampedDir);
-    if (abs <= MAX) return clampedDir;
-    return sign * (MAX + (abs - MAX) * 0.2);
+  const clamp = (v: number) => {
+    const min = -MAX;
+    const max = canPay ? MAX : 0;
+    let c = Math.max(min, Math.min(max, v));
+    // Lewat lebar panel, tahan supaya tidak lepas terlalu jauh
+    if (c > PANEL) c = PANEL + (c - PANEL) * 0.25;
+    if (c < -PANEL) c = -PANEL + (c + PANEL) * 0.25;
+    return c;
+  };
+
+  const snapTo = (next: 'none' | 'left' | 'right') => {
+    setSnapping(true);
+    setOpen(next);
+    setDx(next === 'left' ? PANEL : next === 'right' ? -PANEL : 0);
+  };
+
+  const close = (silent = false) => {
+    if (open !== 'none' && !silent) playSound('swipeBack');
+    snapTo('none');
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (removing) return;
-    drag.current = { x: e.clientX, y: e.clientY, lock: null, moved: false, buzzed: false };
+    drag.current = { x: e.clientX, y: e.clientY, start: dx, lock: null, moved: false };
     setSnapping(false);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (d.lock === 'v') return;
+    if (d.lock === 'v' || removing) return;
     const rawX = e.clientX - d.x;
     const rawY = e.clientY - d.y;
     if (d.lock === null) {
       if (Math.abs(rawX) < 6 && Math.abs(rawY) < 6) return;
       d.lock = Math.abs(rawX) > Math.abs(rawY) ? 'h' : 'v';
       if (d.lock === 'h') {
-        try {
-          (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-        } catch {}
-      } else {
-        return;
-      }
+        try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch {}
+      } else return;
     }
     d.moved = true;
-    const next = resist(rawX);
-    setDx(next);
-    const past = Math.abs(next) >= COMMIT && (next < 0 || canPay);
-    if (past && !d.buzzed) {
-      d.buzzed = true;
-      playSound('tap');
-    } else if (!past && d.buzzed) {
-      d.buzzed = false;
-    }
-  };
-
-  const settle = (committed: 'delete' | 'pay' | null) => {
-    setSnapping(true);
-    if (committed === 'delete') {
-      playSound('delete');
-      setRemoving(true);
-      setDx(-(rowRef.current?.offsetWidth || MAX * 3));
-      window.setTimeout(onDelete, 190);
-    } else if (committed === 'pay') {
-      playSound('on');
-      onSetPayer();
-      setDx(0);
-    } else {
-      if (Math.abs(dx) > 4) playSound('back');
-      setDx(0);
-    }
+    setDx(clamp(d.start + rawX));
   };
 
   const onPointerUp = () => {
     const d = drag.current;
-    if (d.lock !== 'h') {
-      drag.current.lock = null;
-      return;
+    if (d.lock !== 'h') { d.lock = null; return; }
+    d.lock = null;
+    const wasOpen = open !== 'none';
+    if (dx <= -OPEN_AT) {
+      if (open !== 'right') playSound('swipe');
+      snapTo('right');
+    } else if (dx >= OPEN_AT && canPay) {
+      if (open !== 'left') playSound('swipe');
+      snapTo('left');
+    } else {
+      if (wasOpen) playSound('swipeBack');
+      snapTo('none');
     }
-    if (dx <= -COMMIT) settle('delete');
-    else if (dx >= COMMIT && canPay) settle('pay');
-    else settle(null);
-    drag.current.lock = null;
   };
 
-  const showLeft = dx > 0; // reveals Nalangin (left side)
-  const showRight = dx < 0; // reveals Hapus (right side)
-  const intensity = Math.min(1, Math.abs(dx) / COMMIT);
+  const handleDelete = () => {
+    playSound('delete');
+    setRemoving(true);
+    setSnapping(true);
+    setDx(-(rowRef.current?.offsetWidth || 400));
+    window.setTimeout(onDelete, 200);
+  };
+
+  const handlePay = () => {
+    playSound('on');
+    onSetPayer();
+    snapTo('none');
+  };
+
+  const handleRowClick = () => {
+    if (drag.current.moved) return;
+    if (open !== 'none') { close(); return; }
+    onOpen();
+  };
 
   return (
     <div
@@ -118,41 +124,48 @@ export const SwipeMemberRow: React.FC<{
       style={{
         touchAction: 'pan-y',
         height: removing ? 0 : undefined,
-        transition: removing ? 'height 190ms var(--ease-out)' : undefined,
+        transition: removing ? 'height 200ms var(--ease-out)' : undefined,
+        ['--i' as string]: index,
       }}
     >
-      {/* Aksi di belakang baris */}
-      <div className="absolute inset-0 flex items-center justify-between" aria-hidden="true">
-        <span
-          className="h-full px-5 flex items-center gap-2 text-sm font-semibold text-warn bg-warn-soft"
-          style={{ opacity: showLeft ? 1 : 0 }}
+      {/* Tombol aksi di belakang baris; muncul saat baris digeser, dijalankan dengan tap */}
+      <div className="absolute inset-0 flex items-stretch justify-between" aria-hidden={open === 'none'}>
+        <button
+          type="button"
+          tabIndex={open === 'left' ? 0 : -1}
+          onClick={handlePay}
+          aria-label={`Jadikan ${name} penalang`}
+          className="w-[116px] shrink-0 flex items-center justify-center gap-1.5 text-sm font-semibold text-warn bg-warn-soft cursor-pointer"
+          style={{ opacity: dx > 2 ? 1 : 0, pointerEvents: open === 'left' ? 'auto' : 'none' }}
         >
-          <Crown className="w-5 h-5 shrink-0" style={{ transform: `scale(${0.85 + intensity * 0.3})` }} />
+          <Crown className="w-5 h-5 shrink-0" />
           <span>Nalangin</span>
-        </span>
-        <span
-          className="h-full px-5 flex items-center gap-2 text-sm font-semibold text-white bg-danger-strong ml-auto"
-          style={{ opacity: showRight ? 1 : 0 }}
+        </button>
+        <button
+          type="button"
+          tabIndex={open === 'right' ? 0 : -1}
+          onClick={handleDelete}
+          aria-label={`Hapus ${name}`}
+          className="w-[116px] shrink-0 ml-auto flex items-center justify-center gap-1.5 text-sm font-semibold text-white bg-danger-strong cursor-pointer"
+          style={{ opacity: dx < -2 ? 1 : 0, pointerEvents: open === 'right' ? 'auto' : 'none' }}
         >
+          <Trash2 className="w-5 h-5 shrink-0" />
           <span>Hapus</span>
-          <Trash2 className="w-5 h-5 shrink-0" style={{ transform: `scale(${0.85 + intensity * 0.3})` }} />
-        </span>
+        </button>
       </div>
 
-      {/* Baris yang digeser */}
+      {/* Baris yang digeser (di atas tombol aksi) */}
       <button
         type="button"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onClick={() => {
-          if (!drag.current.moved) onOpen();
-        }}
-        className="relative w-full h-14 px-4 bg-surface text-left flex items-center gap-3 cursor-pointer select-none"
+        onClick={handleRowClick}
+        className="relative z-10 w-full h-14 px-4 bg-surface text-left flex items-center gap-3 cursor-pointer select-none"
         style={{
           transform: `translateX(${dx}px)`,
-          transition: snapping ? 'transform 220ms var(--ease-out)' : 'none',
+          transition: snapping ? 'transform 240ms var(--ease-out)' : 'none',
           willChange: 'transform',
         }}
       >
