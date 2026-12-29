@@ -22,6 +22,7 @@ import { MAX_MEMBERS_PER_SESSION } from '../utils/billLimits';
 import { Sheet } from './Sheet';
 import { StepBar } from './StepBar';
 import { SearchList } from './SearchList';
+import { SwipeMemberRow } from './SwipeMemberRow';
 import { matchesSearch } from '../utils/search';
 
 interface MembersStepProps {
@@ -363,34 +364,29 @@ export const MembersStep: React.FC<MembersStepProps> = ({
           <SearchList<Member> items={members} idOf={(m) => m.id} textOf={(m) => m.name}>
           {(shown) => (
           <div className="bg-surface border border-line rounded-3xl divide-y divide-line overflow-hidden">
-            {shown.map((member) => {
-              const itemCount = checkMemberHasAllocations(member.id);
-              return (
-                <button
-                  key={member.id}
-                  type="button"
-                  onClick={() => {
-                    setEditingMember(member);
-                    setEditName(member.name);
-                  }}
-                  className="rise-in w-full h-14 px-4 text-left flex items-center gap-3 cursor-pointer"
-                >
-                  {avatar(member.name, member.color, 'w-8 h-8 text-sm')}
-                  <span className="flex-1 min-w-0 text-base font-medium text-ink truncate">{member.name}</span>
-                  <span className="text-sm text-muted whitespace-nowrap">
-                    {member.id === payerMemberId ? (
-                      <span className="text-warn font-medium">Nalangin</span>
-                    ) : itemCount > 0 ? (
-                      `${itemCount} menu`
-                    ) : null}
-                  </span>
-                  <MoreHorizontal className="w-5 h-5 text-muted shrink-0" aria-hidden="true" />
-                </button>
-              );
-            })}
+            {shown.map((member) => (
+              <SwipeMemberRow
+                key={member.id}
+                name={member.name}
+                color={member.color}
+                isPayer={member.id === payerMemberId}
+                itemCount={checkMemberHasAllocations(member.id)}
+                onOpen={() => {
+                  setEditingMember(member);
+                  setEditName(member.name);
+                }}
+                onDelete={() => requestDeleteMember(member)}
+                onSetPayer={() => {
+                  if (member.id !== payerMemberId) handleTogglePayer(member.id);
+                }}
+              />
+            ))}
           </div>
           )}
           </SearchList>
+          {members.length > 0 && (
+            <p className="text-xs text-muted text-center">Geser baris: kanan Nalangin, kiri Hapus</p>
+          )}
 
           <button
             type="button"
