@@ -1626,7 +1626,7 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
   const safeMime =
     mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
 
-  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v5__');
+  const signature = buildOcrRequestSignature(cleanBase64, '__corner_detect_v6__');
   const cached = cornerDetectionCoordinator.getCachedResult(signature);
   if (cached) {
     return res.json({
@@ -1678,7 +1678,9 @@ app.post('/api/detect-receipt-corners', async (req, res) => {
         });
         const parsed = JSON.parse(response?.text?.trim() || 'null');
         if (!parsed || typeof parsed !== 'object') throw new Error('Empty corner detection answer');
-        return Array.isArray(parsed) ? parsed[0] : parsed;
+        if (!Array.isArray(parsed)) return parsed;
+        // One object per receipt: keep the first, with every box so the largest can be chosen
+        return { ...parsed[0], receiptCount: Math.max(parsed.length, Number(parsed[0]?.receiptCount) || 0), ...(parsed.length > 1 ? { box_2d: parsed.map((r) => r?.box_2d) } : {}) };
       };
 
       // The second model joins when the first is slow or fails; the first good answer wins

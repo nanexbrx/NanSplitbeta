@@ -950,6 +950,12 @@ function runScannerQualitySuite() {
       assert.equal(fuse(approx).detectionSource, 'gemini_vision');
     }
 
+    // Other shapes the live model may answer with
+    for (const box_2d of [[0.2, 0.3, 0.8, 0.7], [[10, 10, 100, 100], [200, 300, 800, 700]]]) {
+      const r = normalizeAiCornerDetectionResult({ receiptCount: 2, box_2d, confidence: 0.9 });
+      assert.ok(r.isApproximate && Math.abs(r.corners!.tl.x - 0.288) < 1e-6 && Math.abs(r.corners!.br.y - 0.818) < 1e-6);
+    }
+
     const none = normalizeAiCornerDetectionResult({ receiptCount: 0, box_2d: null, confidence: 0.9 });
     assert.equal(none.receiptCount, 0);
     assert.equal(none.corners, null);

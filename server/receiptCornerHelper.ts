@@ -76,8 +76,18 @@ function expandCompactAnswer(obj: Record<string, any>): Record<string, any> {
 }
 
 function parseBox2d(raw: unknown): NormalizedReceiptQuad | null {
-  if (!Array.isArray(raw) || raw.length !== 4) return null;
-  const [y0, x0, y1, x1] = raw.map((v) => Number(v) / 1000);
+  if (!Array.isArray(raw)) return null;
+  if (Array.isArray(raw[0])) {
+    // One box per receipt: use the largest
+    const boxes = raw.map(parseBox2d).filter((b): b is NormalizedReceiptQuad => b !== null);
+    const size = (b: NormalizedReceiptQuad) => quadArea([b.tl, b.tr, b.br, b.bl]);
+    return boxes.sort((a, b) => size(b) - size(a))[0] ?? null;
+  }
+  if (raw.length !== 4) return null;
+  const values = raw.map(Number);
+  // The model sometimes answers in 0-1 instead of 0-1000
+  const scale = Math.max(...values) <= 1.05 ? 1 : 1000;
+  const [y0, x0, y1, x1] = values.map((v) => v / scale);
   if (![y0, x0, y1, x1].every((v) => Number.isFinite(v) && v >= 0 && v <= 1.001)) return null;
   // A little room, so text near an unclear edge is never cut off
   const px = Math.abs(x1 - x0) * 0.03;
@@ -350,7 +360,7 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
     }
   }
 
-  const box = parseBox2d(obj.box_2d);
+  const box = parseBox2d(obj.box_2d ?? obj.box ?? obj.boundingBox);
   const cornersUsable =
     normalizedCorners !== null &&
     obj.edgesClear !== false &&
@@ -393,6 +403,7 @@ export function normalizeAiCornerDetectionResult(raw: unknown): AiReceiptCornerD
     isApproximate: false,
     receiptCount,
     qualityIssues,
-    notes,
+    // Coordinates only, to see why an answer could not be used
+    notes: notes || JSON.stringify({ box: obj.box_2d, tl: obj.topLeft, br: obj.bottomRight }).slice(0, 240),
   };
 }
