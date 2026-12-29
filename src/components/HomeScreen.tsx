@@ -68,13 +68,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   return (
     <div className="max-w-xl mx-auto px-4 pt-3 pb-nav space-y-8">
-      {/* Akun yang sedang login, supaya langsung ketahuan kalau perangkat ini salah akun */}
-      {currentUser?.email && !searching && (
-        <p className="-mt-1 text-xs text-muted truncate">
-          Masuk sebagai <span className="font-medium text-ink">{currentUser.email}</span>
-        </p>
-      )}
-
       {/* Cloud Sync Error / Token Refresh Notice (never wipes local bill data) */}
       {(authNeedsRelogin || cloudSyncError) && (
         <div className="bg-warn-soft rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
