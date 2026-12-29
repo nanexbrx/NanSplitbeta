@@ -399,6 +399,20 @@ await check('Payment accounts typed as a guest go to the first login only, never
   }
 });
 
+await check('A bill owned by another Google account never shows in mine', () => {
+  current = newDevice();
+  StorageService.saveUserProfile({ uid: 'U' });
+  StorageService.saveSession({ ...makeBill('mine'), userId: 'U' });
+  StorageService.saveSession({ ...makeBill('theirs'), userId: 'OTHER' });
+  const ids = () => StorageService.getSessions().map((s) => s.id);
+  assert.equal(ids().includes('mine'), true);
+  assert.equal(ids().includes('theirs'), false);
+  // Tagihan mode tamu (tanpa pemilik atau diawali user_) tetap tampil
+  StorageService.saveSession({ ...makeBill('guest'), userId: undefined });
+  StorageService.saveSession({ ...makeBill('legacy'), userId: 'user_device_abc' });
+  assert.equal(ids().includes('guest') && ids().includes('legacy'), true);
+});
+
 Date.now = realNow;
 if (failures.length) {
   console.error(`${failures.length} check(s) failed`);

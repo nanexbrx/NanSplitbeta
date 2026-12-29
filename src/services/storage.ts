@@ -757,6 +757,16 @@ function parseSessionList(raw: string): BillSession[] | null {
   }
 }
 
+/**
+ * Sebuah tagihan milik identitas ini bila belum punya pemilik, masih milik mode tamu (userId diawali
+ * "user_"), atau userId-nya sama dengan akun Google yang sedang dibaca. Tagihan milik akun Google lain
+ * tidak pernah ikut ditampilkan, berapa pun isinya, sebagai pengaman kalau namespace sempat tercampur.
+ */
+function sessionBelongsToIdentity(userId: string | undefined, googleUid: string | null): boolean {
+  if (!userId || userId.startsWith('user_')) return true;
+  return userId === googleUid;
+}
+
 function readSessionsForIdentity(googleUid: string | null): BillSession[] {
   const t0 = performance.now();
   PerfProfiler.incrementCounter('ls_read_sessions');
@@ -993,7 +1003,10 @@ export const StorageService = {
 
   // Get all saved sessions for active identity
   getSessions(): BillSession[] {
-    return readSessionsForIdentity(activeGoogleUid);
+    // Pengaman tampil: tagihan milik akun Google lain tidak pernah ikut, walau namespace sempat tercampur
+    return readSessionsForIdentity(activeGoogleUid).filter((s) =>
+      sessionBelongsToIdentity(s.userId, activeGoogleUid)
+    );
   },
 
   saveSessions(
